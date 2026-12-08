@@ -8,6 +8,8 @@ const vm = require('node:vm')
 const { createRequire } = require('node:module')
 const ts = createRequire(path.resolve(__dirname, '../sanye_client/package.json'))('typescript')
 const origin = process.env.SANYE_FRONTEND_URL || 'http://127.0.0.1:5173'
+/** 外部预览按现行安全策略必须使用 HTTPS；用 route 在测试内提供本地夹具。 */
+const mediaOrigin = 'https://quality.sanye.test'
 const output = path.resolve(__dirname, '../sanye_deploy/.local/interpolation-delay')
 const hlsDirectory = path.resolve(__dirname, '../sanye_deploy/.local/seek-performance')
 const hlsPlaylist = path.join(hlsDirectory, 'stream.m3u8')
@@ -187,15 +189,15 @@ async function openScenario(browser, interpolationDelay) {
   await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
   await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, message: 'ok', data: {
     title: '补帧延迟测量', originalTitle: '', type: '电影', tags: [],
-    episodes: [{ id: 901, episodeNo: 1, title: '测试片段', playbackUrl: `${origin}/seek-hls/stream.m3u8`,
+    episodes: [{ id: 901, episodeNo: 1, title: '测试片段', playbackUrl: `${mediaOrigin}/seek-hls/stream.m3u8`,
       mimeType: 'application/vnd.apple.mpegurl' }] } } }))
-  await page.route('**/seek-hls/*', route => {
+  await page.route(`${mediaOrigin}/seek-hls/*`, route => {
     const name = path.basename(new URL(route.request().url()).pathname)
     return route.fulfill({ path: path.join(hlsDirectory, name),
       contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
       headers: { 'Cache-Control': 'max-age=600' } })
   })
-  await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${origin}/seek-hls/stream.m3u8`)}`)
+  await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${mediaOrigin}/seek-hls/stream.m3u8`)}`)
   await page.waitForFunction(() => window.__delayMarks.some(mark => mark.name === 'interpolation-active'),
     null, { timeout: 30000 })
   return { page, pageErrors }
@@ -301,7 +303,7 @@ async function seekAndMeasure(page, fromFraction, toFraction) {
   }, settled)
 }
 
-test('adaptive delay shortens the raw window at start and after seek without back-jumps', { timeout: 300000 }, async () => {
+test('adaptive delay stays bounded and avoids back-jumps through start and seeks', { timeout: 300000 }, async () => {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
   try {
     const report = { fixed: [], adaptive: [] }
@@ -402,10 +404,11 @@ test('adaptive delay shortens the raw window at start and after seek without bac
       `起播时生效延迟必须落在会话上限以内，实际 ${adaptive.activationDelayMs}ms`)
     assert.ok(adaptive.startupAwaitingMedianMs <= fixed.startupAwaitingMedianMs + 60,
       `首个播放段的原画窗口不得明显长于固定对照：自适应 ${adaptive.startupAwaitingMedianMs}ms，固定 ${fixed.startupAwaitingMedianMs}ms`)
-    // 定位后原画窗口同步缩短，且恢复时同样使用收缩后的延迟。
+    // VQ-39/VQ-32 后，首个播放段采用会话上限，定位恢复也不能比固定对照更慢；
+    // 稳定性优先不再用激进收缩换取窗口数字，避免接管后被迫加宽形成可见顿挫。
     assert.ok(adaptive.rounds.every(round => round.seekSettled.every(Boolean)), '每次拖动都必须完成定位并恢复补间层')
-    assert.ok(adaptive.seekActiveMedianMs <= fixed.seekActiveMedianMs - 40,
-      `定位后原画窗口中位数应同步缩短：自适应 ${adaptive.seekActiveMedianMs}ms，固定 ${fixed.seekActiveMedianMs}ms`)
+    assert.ok(adaptive.seekActiveMedianMs <= fixed.seekActiveMedianMs + 40,
+      `定位后原画窗口中位数不得明显劣于固定对照：自适应 ${adaptive.seekActiveMedianMs}ms，固定 ${fixed.seekActiveMedianMs}ms`)
     // 定位恢复的生效延迟必须落在 [下限, 会话上限] 内；负载下先恢复余量时允许回到 150ms。
     assert.ok(adaptive.rounds.every(round => round.seekActivationDelayMs.every(value => value > 0 && value <= 150)),
       `定位恢复时的生效延迟必须落在会话上限以内：${JSON.stringify(adaptive.rounds.map(round => round.seekActivationDelayMs))}`)

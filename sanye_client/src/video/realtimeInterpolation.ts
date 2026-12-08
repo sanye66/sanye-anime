@@ -89,7 +89,9 @@ export interface InterpolationStats {
   /** 延迟预算（VQ-29）：自适应模式的起播/加宽/收缩与回跳计数，或固定延迟对照的等价字段。 */
   interpolationDelay?: InterpolationDelayStats
   qualityFallbacks?: { from: Anime4KProfile | 'off'; to: Anime4KProfile | 'off'; reason: string; atMs: number }[]
-  resources?: { textures: number; pooledFrames: number; ownedTextureBytes: number; textureAllocations: number; textureUpdates: number }
+  resources?: { textures: number; pooledFrames: number; poolLimit: number; ownedTextureBytes: number; textureAllocations: number; textureUpdates: number }
+  /** 按当前源分辨率计算的帧队列和纹理池上限。 */
+  resourcePolicy?: { budgetBytes: number; estimatedFrameBytes: number; queueFrames: number; poolFrames: number }
   /**
    * 呈现分层（VQ-31）：源帧、生成帧、合成器提交与可观察呈现分开记录，并标注物理呈现未验证。
    * 由渲染 Worker 的生成帧/提交计数与页面的源帧/可观察呈现计数合并而成。
@@ -169,6 +171,8 @@ export async function startRealtimeInterpolation(video: HTMLVideoElement, option
   let staleStreak = 0
   let presentationStaleNow = false
   let lastStaleCheck = 0
+  /** 呈现表面或源分辨率正在切换时，不让短暂缺帧触发回退到原视频。 */
+  let judgementGraceUntil = 0
   let presentationDelaySeconds = interpolation ? INTERPOLATION_DELAY_SECONDS : 0
   const refreshPresentationLayer = () => {
     player.classList.toggle('sanye-realtime-interpolation-active', workerActive && !presentationStaleNow)
@@ -223,7 +227,7 @@ export async function startRealtimeInterpolation(video: HTMLVideoElement, option
     if (captureHandle) video.cancelVideoFrameCallback(captureHandle)
     if (displayHandle) cancelAnimationFrame(displayHandle)
     captureHandle = displayHandle = 0
-    workerActive = false; drawnTime = null; staleStreak = 0; presentationStaleNow = false
+    workerActive = false; drawnTime = null; staleStreak = 0; presentationStaleNow = false; judgementGraceUntil = 0
     player.classList.remove('sanye-realtime-interpolation-active'); setDelay(0)
     worker.postMessage({ type: 'reset', generation, resetAnalysis: event?.type === 'emptied' || event?.type === 'ratechange' })
   }
@@ -342,20 +346,24 @@ export async function startRealtimeInterpolation(video: HTMLVideoElement, option
         if (!usable()) { displayHandle = 0; return }
         if (now - lastStaleCheck > 250) {
           lastStaleCheck = now
-          const stale = presentationStale({ currentTime: video.currentTime, drawnTime,
-            playing: !video.paused && !video.ended, delayMs: presentationDelaySeconds * 1000 })
-          // 迟滞：连续两次判定落后才交回原视频，恢复一次就立刻交还画布，避免两层反复切换。
-          staleStreak = stale ? Math.min(3, staleStreak + 1) : 0
-          const nextStale = staleStreak >= 2
-          if (nextStale !== presentationStaleNow) {
-            presentationStaleNow = nextStale
-            refreshPresentationLayer()
-            // 画面卡住往往伴随采集回调停止：补一次采集请求，让管线有机会自己恢复。
-            if (presentationStaleNow) {
-              if (captureHandle) video.cancelVideoFrameCallback(captureHandle)
-              captureHandle = 0
-              resume()
+          if (now >= judgementGraceUntil) {
+            const stale = presentationStale({ currentTime: video.currentTime, drawnTime,
+              playing: !video.paused && !video.ended, delayMs: presentationDelaySeconds * 1000 })
+            // 迟滞：连续两次判定落后才交回原视频，恢复一次就立刻交还画布，避免两层反复切换。
+            staleStreak = stale ? Math.min(3, staleStreak + 1) : 0
+            const nextStale = staleStreak >= 2
+            if (nextStale !== presentationStaleNow) {
+              presentationStaleNow = nextStale
+              refreshPresentationLayer()
+              // 画面卡住往往伴随采集回调停止：补一次采集请求，让管线有机会自己恢复。
+              if (presentationStaleNow) {
+                if (captureHandle) video.cancelVideoFrameCallback(captureHandle)
+                captureHandle = 0
+                resume()
+              }
             }
+          } else {
+            staleStreak = 0
           }
         }
         if (previousDisplayAt) displayIntervals.push(now - previousDisplayAt)
@@ -383,7 +391,12 @@ export async function startRealtimeInterpolation(video: HTMLVideoElement, option
    * 请求一段判定静默窗口（VQ-51）：放大/退出放大、旋转、窗口尺寸变化后呈现表面会重建，
    * 这段时间的丢帧不代表持续不足，交给 Worker 清计数而不降档。
    */
-  const deferJudgement = (ms: number, rearm = false) => { if (!stopped) worker.postMessage({ type: 'grace', ms, rearm }) }
+  const deferJudgement = (ms: number, rearm = false) => {
+    if (stopped) return
+    judgementGraceUntil = Math.max(judgementGraceUntil, performance.now() + Math.max(0, ms))
+    staleStreak = 0
+    worker.postMessage({ type: 'grace', ms, rearm })
+  }
   /**
    * 原地换档（VQ-59）：切档与降级不再走「停会话再重建」。重建会把画布移除又插回、把音频延迟
    * 清零再抬回，用户看到画面跳一下、听到声音抖一下；重配置只换渲染器里的档位链路。

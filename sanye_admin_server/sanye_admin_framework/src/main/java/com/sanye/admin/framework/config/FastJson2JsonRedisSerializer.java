@@ -47,6 +47,13 @@ public class FastJson2JsonRedisSerializer<T> implements RedisSerializer<T>
         }
         String str = new String(bytes, DEFAULT_CHARSET);
 
-        return JSON.parseObject(str, clazz, AUTO_TYPE_FILTER);
+        try
+        {
+            return JSON.parseObject(str, clazz, AUTO_TYPE_FILTER);
+        }
+        catch (RuntimeException ex)
+        {
+            throw new SerializationException("无法反序列化 Redis JSON", ex);
+        }
     }
 }

@@ -85,7 +85,7 @@ public class AnimeUrlImportService {
             anime = animeManageService.get(anime.id());
         }
         int episodesImported = mediaImportService.importFrom(anime.id(), uri.toString(), rootHtml).size();
-        homeAggregationService.invalidate("FEATURED");
+        homeAggregationService.invalidateAll();
         return new AdminAnimeImportResult(anime, episodesImported);
     }
 

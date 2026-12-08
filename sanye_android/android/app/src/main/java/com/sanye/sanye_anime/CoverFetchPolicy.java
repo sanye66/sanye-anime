@@ -96,8 +96,10 @@ final class CoverFetchPolicy {
     }
 
     static Image readImage(InputStream input, String mime, long declaredSize) throws IOException {
-        if (!Set.of("image/png", "image/jpeg", "image/webp", "image/avif", "image/gif").contains(mime)
-                || declaredSize > MAX_BYTES) throw new IOException("封面格式或大小无效");
+        String declared = normalizeMime(mime);
+        if ((!declared.isEmpty() && !supportedMime(declared)) || declaredSize > MAX_BYTES) {
+            throw new IOException("封面格式或大小无效");
+        }
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         byte[] buffer = new byte[8192];
         for (int count; (count = input.read(buffer)) != -1;) {
@@ -105,22 +107,37 @@ final class CoverFetchPolicy {
             output.write(buffer, 0, count);
         }
         byte[] bytes = output.toByteArray();
-        if (bytes.length == 0 || declaredSize >= 0 && declaredSize != bytes.length || !validMagic(bytes, mime)) {
+        String detected = detectedMime(bytes);
+        if (bytes.length == 0 || declaredSize >= 0 && declaredSize != bytes.length || detected == null
+                || !declared.isEmpty() && !declared.equals(detected)) {
             throw new IOException("封面内容与图片格式不符");
         }
-        return new Image(bytes, mime);
+        return new Image(bytes, detected);
     }
 
     static boolean validMagic(byte[] bytes, String mime) {
-        if (bytes.length < 12) return false;
-        return switch (mime) {
-            case "image/png" -> Arrays.equals(Arrays.copyOf(bytes, 8), new byte[]{(byte)137, 80, 78, 71, 13, 10, 26, 10});
-            case "image/jpeg" -> (bytes[0] & 255) == 255 && (bytes[1] & 255) == 216 && (bytes[2] & 255) == 255;
-            case "image/gif" -> ascii(bytes, 0, 6).equals("GIF87a") || ascii(bytes, 0, 6).equals("GIF89a");
-            case "image/webp" -> ascii(bytes, 0, 4).equals("RIFF") && ascii(bytes, 8, 12).equals("WEBP");
-            case "image/avif" -> validAvif(bytes);
-            default -> false;
-        };
+        return normalizeMime(mime).equals(detectedMime(bytes));
+    }
+
+    private static String normalizeMime(String value) {
+        String normalized = value == null ? "" : value.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        if (normalized.equals("image/jpg") || normalized.equals("image/pjpeg")) return "image/jpeg";
+        if (normalized.equals("application/octet-stream") || normalized.equals("binary/octet-stream")) return "";
+        return normalized;
+    }
+
+    private static boolean supportedMime(String mime) {
+        return Set.of("image/png", "image/jpeg", "image/webp", "image/avif", "image/gif").contains(mime);
+    }
+
+    private static String detectedMime(byte[] bytes) {
+        if (bytes.length < 12) return null;
+        if (Arrays.equals(Arrays.copyOf(bytes, 8), new byte[]{(byte)137, 80, 78, 71, 13, 10, 26, 10})) return "image/png";
+        if ((bytes[0] & 255) == 255 && (bytes[1] & 255) == 216 && (bytes[2] & 255) == 255) return "image/jpeg";
+        if (ascii(bytes, 0, 6).equals("GIF87a") || ascii(bytes, 0, 6).equals("GIF89a")) return "image/gif";
+        if (ascii(bytes, 0, 4).equals("RIFF") && ascii(bytes, 8, 12).equals("WEBP")) return "image/webp";
+        if (validAvif(bytes)) return "image/avif";
+        return null;
     }
 
     private static boolean validAvif(byte[] bytes) {

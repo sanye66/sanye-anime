@@ -12,6 +12,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { ReusableImageReader } from '../sanye_client/src/video/pixelReader.ts'
 
 import { EnhancementBudgetPolicy } from '../sanye_client/src/video/enhancementBudgetPolicy.ts'
 import { nextLowerProfile, ANDROID_ENHANCEMENT_LIMITS } from '../sanye_client/src/video/enhancementLimits.ts'
@@ -20,8 +21,58 @@ import { presentationStale, PRESENTATION_LAG_TOLERANCE_MS } from '../sanye_clien
 import { FrameCadence, frameRateTargetsForDisplay } from '../sanye_client/src/video/frameCadence.ts'
 import { MotionStabilityPolicy } from '../sanye_client/src/video/motionStabilityPolicy.ts'
 import { InterpolationDelayPolicy } from '../sanye_client/src/video/interpolationDelayPolicy.ts'
+import { highTargetFlowStride } from '../sanye_client/src/video/flowAnalysisPolicy.ts'
+import { RENDER_TEXTURE_BUDGET_BYTES, renderResourceLimits } from '../sanye_client/src/video/renderResourcePolicy.ts'
 
 const budgetSample = (nowMs, enhancementMs, budgetMs = 16, queueDepth = 0) => ({ nowMs, enhancementMs, budgetMs, queueDepth })
+
+test('CPU 光流像素读取复用画布和二维上下文，仅分辨率变化时重建', () => {
+  const original = globalThis.OffscreenCanvas
+  let canvases = 0
+  let contexts = 0
+  globalThis.OffscreenCanvas = class {
+    constructor(width, height) { this.width = width; this.height = height; canvases++ }
+    getContext() {
+      contexts++
+      return {
+        drawImage() {},
+        getImageData: (_x, _y, width, height) => ({ data: new Uint8ClampedArray(width * height * 4) }),
+      }
+    }
+  }
+  try {
+    const reader = new ReusableImageReader()
+    reader.read({ width: 1920, height: 1080 })
+    reader.read({ width: 1920, height: 1080 })
+    assert.equal(canvases, 1)
+    assert.equal(contexts, 1, '同尺寸连续帧必须复用二维上下文')
+    reader.read({ width: 1280, height: 720 })
+    assert.equal(canvases, 2)
+    assert.equal(contexts, 2, '分辨率变化后才重建')
+  } finally {
+    globalThis.OffscreenCanvas = original
+  }
+})
+
+test('渲染资源预算随分辨率收缩，4K 不沿用 1080p 的帧队列与纹理池', () => {
+  const cases = [
+    [640, 360, 24, 24],
+    [1280, 720, 24, 24],
+    [1920, 1080, 20, 10],
+    [2560, 1440, 11, 5],
+    [3840, 2160, 4, 2],
+  ]
+  for (const [width, height, queueFrames, poolFrames] of cases) {
+    const limits = renderResourceLimits(width, height)
+    assert.equal(limits.queueFrames, queueFrames, `${width}x${height} 队列上限`)
+    assert.equal(limits.poolFrames, poolFrames, `${width}x${height} 纹理池上限`)
+    assert.ok((limits.queueFrames + limits.poolFrames + 2) * limits.estimatedFrameBytes
+      <= RENDER_TEXTURE_BUDGET_BYTES, `${width}x${height} 不得超过纹理预算`)
+  }
+  assert.deepEqual(renderResourceLimits(0, 0), {
+    budgetBytes: RENDER_TEXTURE_BUDGET_BYTES, estimatedFrameBytes: 0, queueFrames: 24, poolFrames: 24,
+  })
+})
 
 test('增强预算：健康管线始终不降档', () => {
   const policy = new EnhancementBudgetPolicy()
@@ -84,6 +135,14 @@ test('档位链：地板档必须返回 null，调用方不能按「已降档」
   assert.equal(nextLowerProfile('off', true), null)
 })
 
+test('高目标帧率交替复用运动场，120/144 档保持逐源帧分析', () => {
+  assert.equal(highTargetFlowStride(60), 1)
+  assert.equal(highTargetFlowStride(120), 1)
+  assert.equal(highTargetFlowStride(144), 1)
+  assert.equal(highTargetFlowStride(165), 2, '165 档每两个源帧分析一次，保证输出预算')
+  assert.equal(highTargetFlowStride(240), 2)
+})
+
 test('帧率目标：显式档位原样使用，自动档按刷新能力定档', () => {
   assert.equal(new FrameCadence(90).target, 90)
   assert.equal(new FrameCadence(90).ceiling, 90)
@@ -105,6 +164,8 @@ test('帧率目标：持续超载只降不升，新播放段才恢复', () => {
   assert.equal(cadence.target, 120, '前两个样本处于预热期，不降档')
   cadence.observe(overload)
   cadence.observe(overload)
+  // 首次降档后有一整个冷却窗口；继续超载才会再次逐档下降。
+  for (let i = 0; i < 5; i++) cadence.observe(overload)
   assert.equal(cadence.target, 60, '持续渲染超预算应稳定到实测可持续档位')
   assert.match(cadence.reason, /已稳定目标帧率/)
   for (let i = 0; i < 6; i++) cadence.observe({ outputFps: 120, gpuMs: 2 })

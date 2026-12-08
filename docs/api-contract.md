@@ -1,11 +1,29 @@
 # sanye_anime 接口与字段契约
 
+更新记录：2026-11-06，v0.46，收敛首页 `tab` 参数与参数错误契约。`GET /api/v1/home` 接受 `FEATURED/JV/MOVIE`，按大小写不敏感和首尾空白规范化；`FEATURED` 保持完整首页，`JV` 返回非剧场版内容，`MOVIE` 只返回剧场版，其余值返回业务码 `1001` 且不读取目录或写入缓存。路径、分页、年份、季度和季数等类型转换失败及缺少必填参数统一返回 HTTP 400／业务码 `1001`，请求编号保留，响应和日志不包含原始非法值。
+
+更新记录：2026-11-05，v0.45，番剧仓库列表增加结构化 `language`、`broadcastYear` 与 `broadcastQuarter`。`AnimeCard`/`AnimeDetail` 返回可选 `language`（BCP-47）、`broadcastYear`（1900–2100）和 `broadcastQuarter`（1–4）；未知值保留为空而不是 0。`GET /api/v1/anime` 增加同名可选查询参数并在分页前筛选；管理端新建/编辑 AnimeDraft 增加同名字段并允许显式清空，非法语言、年份、季度或孤立季度返回 `PARAM_INVALID`。正式目录仍只有 6 部且授权未取得证据，因此这不关闭 20 至 50 部门槛。
+
+更新记录：2026-11-05，v0.44，收紧 Android 个人备份桥接契约。`exportPersonalData`、`validatePersonalData` 与 `importPersonalData` 拒绝凭证式记录 URL、用户信息、敏感片段、敏感查询键、请求头文本及来源规则中的凭证字段；`E_BACKUP_EXPORT/E_BACKUP_PARAM` 保持原有错误族但具体文案不返回数据。普通业务查询参数可继续出现在记录 URL。导入仍先完成全部校验再开启 SQLite 事务，恢复日志在数据库提交后保留并按匹配令牌收口。
+
+更新记录：2026-11-04，v0.43，番剧仓库列表新增可选 `kind=main|special|movie`、`season=1..100` 与 `sort=catalog|newest|score|title`。形态与季度在服务端分页前筛选和稳定排序，`catalog` 按系列、季、Part、特别篇顺序输出；非法参数返回既有 `PARAM_INVALID`。授权数据、语言元数据与 20 至 50 部门槛不因接口字段增加而视为完成。
+
+更新记录：2026-11-04，v0.42，补齐 Android 与 Electron 本机应用内提醒契约。Android 使用持久化提醒项、稳定 requestCode、`AlarmManager` 和启动/校时/时区/覆盖安装重排；触发前按当前 `id + triggerAt` 复核，取消或改期后的旧广播不得通知。Electron 原子持久化提醒并在启动时恢复，定时器最多每 60 秒复核一次系统时钟；应用完全退出期间不承诺后台送达，提醒时间前重新打开才会恢复调度。两端均明确通知不可用、权限拒绝和取消失败时的日历降级。
+
+更新记录：2026-11-04，v0.41，登记 `web-json-api v1` 受限契约并贯通 PC 与 Android。API 来源使用 `arguments.apiConfig`，只接受字段、数组索引和 `[*]` 组成的 JSONPath；搜索、详情和选集映射统一限制响应大小、路径深度、结果数量与详情主机。PC 可选择 API 来源并按稳定身份恢复选择，Android 原生来源引擎从“不支持”改为同语义的搜索与直链选集解析；聚合状态新增 `empty` 与 `invalid`，不再把无匹配或规则不兼容写成普通网络失败。
+
+更新记录：2026-11-04，v0.40，番剧仓库增加可选 `tag` 精确筛选参数，保持原关键词、类型、状态、年份、分页字段不变；订阅解析对 `.mpd` 返回 `application/dash+xml`，对 MKV 补齐 `video/x-matroska`。DASH 只表示媒体类型识别，不承诺 DRM、BT 或所有外部播放器兼容。
+
+更新记录：2026-11-03，v0.39，订阅搜索与预览补齐封面字段契约。`POST /api/v1/search/subscription/search` 的每项可返回 `coverUrl`，服务端从该作品自己的搜索卡片读取图片懒加载属性，不跨卡片借图；`POST /api/v1/search/subscription/preview` 返回 `{title,sourceUrl,coverUrl,tags,type,episodes,warnings}`。封面可为空，空值与加载失败均由客户端按同作品随包封面、通用占位图顺序降级。PC 与安卓订阅搜索都复用已登记的明确简称扩展，未知短词仍不猜测；合法的元数据标题、来源地址、规则和 `sourceIndex` 语义保持不变。
+
+更新记录：2026-10-29，v0.37，继续观看增加版本冲突保护：列表、单集查询和保存响应增加 `revision`。新增 `GET /api/v1/users/me/continue-watching/{animeId}/{episodeId}`，无记录时成功返回 `data:null`。PUT／POST 请求新增 `revision`：0 或省略只允许新建，新建返回 1；更新须传已读正版本，成功递增，版本冲突返回 HTTP 409／业务 `code=409`。旧客户端无法无条件更新已有记录，升级必须协调服务端 V4 迁移和客户端，不能宣称无行为影响的兼容。当前页面冲突后停止旧队列，用户显式重新读取并采用返回位置后才可恢复保存。PC 聚合仍复用既有订阅搜索／预览／解析接口，按每项已保存订阅和原索引传参；没有新增任意 URL 代理或跨站权限。
+
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.36 |
+| 文档版本 | v0.46 |
 | 文档状态 | 设计基线，与 [详细技术设计](./technical-design.md) 对应；实现时以此为准并回填字段变更 |
 | 适用范围 | `sanye_server` 业务接口、SSE 流式事件、管理平台协作接口 |
-| 更新时间 | 2026-10-23 |
+| 更新时间 | 2026-11-06 |
 
 更新记录：2026-10-23，v0.36，网页订阅搜索、预览和解析贯通原始 `sourceIndex`，同域名多规则须使用用户选中的规则；未提供编号且域名对应多条规则时拒绝猜测。RSS 资源搜索保留原有行为。本轮只更新源码与契约，未打新包；验收范围见[评审记录](./document-review.md)。
 
@@ -32,7 +50,7 @@
 - `SanyeDownload` 条目新增 `position/duration/mimeType`；`play({id})` 返回 `{id,path,title,position,duration,mimeType}`，新增 `recordProgress({id,position,duration})` 单位秒，仅写下载 UUID 的独立进度。下载队列 v2 保存强 ETag、完成文件摘要与位置；旧 v1 自动迁移。网络续传及安全边界见[开发计划](./android-development-plan.md)，不支持 HLS/DASH/DRM 离线。
 
 - `SanyeCatalog.save/recordProgress` 接受可选 `sourceContext:{content,sourceIndex?}`，读取与写入返回 `sourceKey/sourceContext`；原生身份及唯一约束见[数据库设计](./database-design.md)。`migrateSourceBindings({saved:[{id,context}],history:[{mediaUrl,episodeId,lineId,context}]})` 只迁移默认归属并返回 `{migrated}`。旧安装包 `UNIMPLEMENTED` 兼容读取旧快照，其他失败必须显式重试。
-- 个人备份为 `sanye-personal-data` v2，仍接受 v1。`importPersonalData({data,recovery?:{token,subscriptions}})` 原子提交资料和恢复日志；`getRestoreState()` 返回 `{pending}`，`completeRestore({token})` 仅完成匹配令牌的日志。前端 `retryPendingRestore()` 幂等合并订阅后清除日志，不切换当前订阅。
+- 个人备份为 `sanye-personal-data` v2，仍接受 v1。记录 URL、订阅 URL、封面和来源规则不得包含凭证式字段、请求头或敏感查询键；导入前、导出时和来源身份计算均执行同一拒绝规则。`importPersonalData({data,recovery?:{token,subscriptions}})` 原子提交资料和恢复日志；`getRestoreState()` 返回 `{pending}`，`completeRestore({token})` 仅完成匹配令牌的日志。前端 `retryPendingRestore()` 幂等合并订阅后清除日志，不切换当前订阅。
 - `SanyeMedia3.capabilities()` 增加 `appVersion/appBuild/androidSdk/manufacturer/model/engine`，`pictureInPicture` 按实际系统能力返回。`playbackState` 增加 `errorCode/pictureInPicture`。诊断导出 v2 只允许白名单字段，字符串移除控制字符并截 120 字符，数字要求有效非负整数，错误码仅允许 1–80 个大写字母、数字或下划线。不能导出原生返回对象的任意字段、完整播放地址、规则正文或搜索词。
 
 更新记录：2026-10-12，v0.31，新增安卓 `SanyeMedia3` 原生主播放契约，不改服务端 HTTP、个人数据库版本或订阅规则契约。
@@ -44,6 +62,23 @@
 `playbackState` 为 `{id,position,duration,playing,buffering,firstFrame,ended,closed,rate,reason?,action?,error?,firstFrameMs?,watchedSeconds?,stallSeconds?}`，位置/时长单位秒、首帧毫秒。动作 `next/previous/episodes/retry/switch` 交回当前来源解析；关闭/出错/后台状态和旧事件按会话处理。周期进度及最终位置按捕获的作品/集/线路队列写入，原生结果不会改变当前订阅。来源观测只在真实首帧或有效失败样本后记录；首帧前取消不计成功。本机下载播放保留原始 `file:` 地址供原生校验，WebView 兼容地址仅给旧播放路径，不入公网个人历史。
 
 接口入口为 `sanye_client/src/platform/android/nativePlayback.ts`、`SanyeMedia3Plugin.java` 和 `SanyeMediaPlayerActivity.java`；状态事件不是服务端接口，也不代表真机验收通过。
+
+### 应用内提醒本机契约（2026-11-04）
+
+Android `SanyeReminder`：
+
+- `capabilities()` 返回 `{supported:true,permission:'granted'|'denied'|'prompt'|'prompt-with-rationale'|'limited'}`；`requestPermission()` 返回 `{granted}`。权限被拒绝时仍可保留排期标记并导出 ICS，但不能宣称系统通知已送达。
+- `schedule({id,title,body,triggerAt})` 返回 `{accepted:true}`。标识 1–240 字符，标题 1–120 字符，正文最多 240 字符，时间必须在未来 30 秒至 370 天内。相同 `id` 幂等替换，不累加通知。
+- `cancel({id})` 先删除当前持久化项，再取消对应闹钟和已显示通知。取消、改期或过期后的旧广播在通知前必须再次匹配当前 `id + triggerAt`，不一致直接忽略。
+- 每个提醒持久化稳定 `requestCode`，避免不同提醒复用同一 `PendingIntent`。监听 `BOOT_COMPLETED`、`TIME_SET`、`TIMEZONE_CHANGED` 和 `MY_PACKAGE_REPLACED`，只重新登记仍处于未来的条目并清理过期项。
+- 采用 `AlarmManager.setAndAllowWhileIdle(RTC_WAKEUP)`，在省电机制下允许系统延迟，不声明精确到秒；真实设备/模拟器、权限拒绝和日历备用路径分别验收。
+
+Electron 预加载桥：
+
+- `window.sanyeDesktop.reminders.capabilities()` 返回 `{supported}`；`schedule(item)` 返回 `{accepted,supported}`；`cancel(id)` 返回空响应。
+- 提醒文件为 `local-reminders.json`，采用临时文件替换的原子写入，最多 100 条；同一 `id` 只保留最新一条。启动时恢复所有未来项并清理过期项。
+- 定时器每次最多等待 60 秒后重新读取系统时间；系统时钟前进或回退后在下一复核点校准，不在长于 `maxDelay` 的首个计时点提前通知。
+- 系统通知不可用时 `schedule` 返回 `accepted:false`，客户端保留 ICS 降级。应用完全退出后 Electron 不承诺后台唤醒，只有提醒时间前重新启动才恢复本机通知。
 
 更新记录：2026-10-12，v0.30，补充安卓个人备份预检/合并、系统文件选择、系统播放会话及离线下载桥接契约；不修改服务端 HTTP API 或数据库版本。
 
@@ -64,13 +99,38 @@
 
 ## 订阅搜索与播放（2026-10-10，v0.26）
 
-当前网页接口可选传入原始 `sourceIndex`：`search` 的请求为 `{content,keyword,size?,sourceIndex?}`，`preview` 为 `{content,sourceUrl,title?,sourceIndex?}`，`resolve` 为 `{content,sourceUrl,sourceIndex?}`。客户端对可播放订阅始终传当前选中的编号；服务端仅使用对应规则并校验来源主机与公网 HTTPS。编号从 `exportedMediaSourceDataList.mediaSources` 原数组计算，过滤或停用规则不重排。未提供编号的旧请求只在来源归属无歧义时继续解析；同主机多规则会返回明确错误。`search` 的 `sourceIndex=-1` 只检索 RSS 资源，不借用同一订阅内其他网页规则；结果只提供资源入口，不能用于 `preview` 或 `resolve`。
+当前网页接口可选传入原始 `sourceIndex`：`search` 的请求为 `{content,keyword,size?,sourceIndex?}`，`preview` 为 `{content,sourceUrl,title?,sourceIndex?}`，`resolve` 为 `{content,sourceUrl,sourceIndex?}`。客户端对可播放订阅始终传当前选中的编号；服务端仅使用对应规则并校验来源主机与公网 HTTPS。编号从 `exportedMediaSourceDataList.mediaSources` 原数组计算，过滤或停用规则不重排。未提供编号的旧请求只在来源归属无歧义时继续解析；同主机多规则会返回明确错误。`search` 的 `sourceIndex=-1` 只检索 RSS 资源，不借用同一订阅内其他网页规则；结果只提供资源入口，不能用于 `preview` 或 `resolve`。订阅 `search` 的网页候选可带同作品 `coverUrl`，`preview` 同样返回 `coverUrl`；字段为空表示来源没有可确认封面，不是客户端应猜测相似作品图片的依据。
 
 更新记录：2026-10-10，v0.26，在 v0.25 的安全传输基础上接入声明式网页规则与 RSS 搜索。v0.25 中“尚未接入”的描述为历史状态，不再代表当前源码。网页新增 `POST /api/v1/search/subscription/search`（`{content, keyword, size?}`）、`preview`（`{content, sourceUrl, title?}`）、`resolve`（`{content, sourceUrl}`），均使用 `ApiResponse`。搜索返回外部候选数组，RSS 的 `type=resource`；预览返回 `{title, sourceUrl, tags, type, episodes, warnings}`，选集包含 `sourcePageUrl`，未解析的 `playbackUrl` 为空；解析返回 `{url, mimeType, warnings}`。不得把选集页面作为视频地址。
 
 安卓对应 `SanyeSource.subscriptionSearch({content, keyword})` 返回 `{hits,warnings}`、`subscriptionPreview({content,sourceUrl})` 返回 `SourcePreview`、`subscriptionResolve({content,sourceUrl})` 返回 `{playbackUrl,mimeType,warnings}`。按作品/选集地址保存规则上下文，切换订阅隔离缓存与过期回调，不改变正在播放的视频。
 
-支持 `web-selector v2` 的 `a/indexed` 与 `index-grouped/no-channel`，以及 `rss v1` 资源搜索；只提取静态 HTTPS 媒体，不执行来源脚本或用户正则。不实现 BT 内置下载/流式解码；动态播放器、验证码、特定请求头与视频跨域仍为支持边界。来源正文复用固定 IP TLS、公网地址校验、2MB、8 秒、禁止跳转。服务端一次最多处理 24 个来源，安卓最多 100 个；两端限制并非所有规则完整兼容。
+支持 `web-selector v2` 的 `a/indexed` 与 `index-grouped/no-channel`、`web-json-api v1` 受限 JSON 映射，以及 `rss v1` 资源搜索；只提取静态 HTTPS 媒体，不执行来源脚本、任意 JSONPath 表达式或用户正则。不实现 BT 内置下载/流式解码；动态播放器、验证码、特定请求头与视频跨域仍为支持边界。来源正文复用固定 IP TLS、公网地址校验、2MB、8 秒、禁止跳转。服务端一次最多处理 24 个来源，安卓最多 100 个；两端限制并非所有规则完整兼容。
+
+### `web-json-api v1` 来源契约
+
+`web-json-api v1` 的配置位于 `arguments.apiConfig`，字段如下：
+
+| 字段 | 必填 | 语义 |
+| --- | --- | --- |
+| `searchUrl` | 是 | 公网 HTTPS 搜索端点，必须包含一个 `{keyword}`；关键词按 UTF-8 编码后替换 |
+| `listPath` | 是 | 搜索结果数组路径，例如 `$.data[*]` |
+| `namePath` | 是 | 每个结果中作品标题的标量路径 |
+| `sourcePath` | 是 | 每个结果中详情标识的标量路径；没有 `sourceTemplate` 时相对搜索响应地址解析 |
+| `sourceTemplate` | 否 | 公网 HTTPS 详情模板，必须包含且只含一个 `{source}`；展开值按 URL 编码 |
+| `episodesPath` | 是 | 详情响应中的选集数组路径 |
+| `episodeNamePath` | 是 | 每个选集的标题标量路径 |
+| `playbackPath` | 是 | 每个选集的公网 HTTPS 媒体直链标量路径；只接受 MP4、HLS、DASH、WebM 或 MKV |
+| `coverPath` | 否 | 搜索结果或详情响应中的公网 HTTPS 封面路径 |
+| `summaryPath` | 否 | 详情响应中的简介路径；安卓最多截取 4000 字符 |
+| `channelName` | 否 | 选集线路名称，默认使用来源名称 |
+| `title` | 否 | 详情标题兜底，默认使用来源名称 |
+
+JSONPath 只允许 `$` 根、`.field`、`[index]` 和 `[*]`；最长 512 字符、最多 32 段、最多返回 1000 项。递归下降、过滤表达式、函数、任意脚本和 `__proto__`、`prototype`、`constructor` 字段必须拒绝。单个 API 响应必须是单个 JSON 文档且不超过 2 MB；搜索每来源最多返回 100 条，详情最多返回 500 集。
+
+搜索详情只允许来自 `searchUrl` 主机，或 `sourceTemplate` 明确声明的模板主机；未声明主机返回“不属于当前订阅来源”且不得发起请求。作品页面与封面使用公网 HTTPS；选集媒体还必须通过公网 DNS 校验并具有可识别媒体类型。API 选集直接返回 `playbackUrl`，正常播放不要求再通过 `resolve` 读取 HTML。
+
+来源身份由工厂、来源名称、搜索主机和可选详情模板主机组成。规则重排时按原数组索引迁移选择；名称、工厂、搜索主机或详情模板主机变化，以及重复身份无法唯一匹配时，客户端必须要求重新选择，不能静默绑定另一来源。来源状态至少区分 `success`、`empty`、单源 `error`、`timeout`、`cancelled` 和契约不兼容 `invalid`；所有来源均无可用结果才显示搜索失败。
 
 验证入口：`SubscriptionPlaybackServiceTest`、`SubscriptionSourceEngineTest`、`e2e/subscription-playback.test.cjs` 与安卓订阅专项。确定性解析、模拟接口/桥接及本地构建不能证明第三方站点当前可用或安卓真机播放；未部署。
 
@@ -216,6 +276,9 @@ XXL-JOB 3.1.0 管理台的登录会话、任务触发和日志接口由 RuoYi �
 | coverUrl | string | 封面地址 |
 | tags | string[] | 标签 |
 | updateText | string | 更新状态文案（如“周三 22:00 更新”） |
+| language | string | 可选，BCP-47 原始语言；未知为空 |
+| broadcastYear | int | 可选，正式首播年份；未知为空 |
+| broadcastQuarter | int | 可选，正式首播季度 1–4；未知为空 |
 
 ### 2.3 AnimeDetail
 
@@ -309,8 +372,8 @@ CAS 回调成功响应（data）：
 
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| GET | `/api/v1/home?tab=` | 公开 | tab：FEATURED/JV/MOVIE；返回 5.1 |
-| GET | `/api/v1/anime?keyword=&type=&status=&year=&page=&size=` | 公开 | 番剧仓库列表，PageResult<AnimeCard> |
+| GET | `/api/v1/home?tab=` | 公开 | tab 仅支持 `FEATURED/JV/MOVIE`，大小写不敏感；`FEATURED` 为完整首页，`JV` 排除剧场版，`MOVIE` 仅剧场版；其他值返回 `1001`，返回 5.1 |
+| GET | `/api/v1/anime?keyword=&type=&status=&tag=&kind=&season=&language=&broadcastYear=&broadcastQuarter=&year=&yearBefore=&sort=&page=&size=` | 公开 | 番剧仓库列表，PageResult<AnimeCard>；`tag` 为标签精确匹配，`kind` 为 `main/special/movie`，`season` 为 1–100，`language` 为 BCP-47，`broadcastYear` 为 1900–2100，`broadcastQuarter` 为 1–4，`sort` 为 `catalog/newest/score/title`，缺失时默认 `catalog` |
 | GET | `/api/v1/anime/{id}` | 公开 | 作品详情 AnimeDetail；非 PUBLISHED 返回 2003 |
 | GET | `/api/v1/anime/{id}/episodes` | 公开 | 已发布作品的剧集媒体元数据；不代理第三方媒体内容 |
 | GET | `/api/v1/schedule/week` | 公开 | 一周排期 WeeklySchedule（T-D-05，解析更新文案按周分组） |
@@ -530,9 +593,9 @@ episodes
 | --- | --- | --- | --- |
 | GET | `/api/v1/admin/anime` | 内容查看/超管 | 含非公开内容列表 |
 | GET | `/api/v1/admin/anime/{id}` | 内容查看/超管 | 内容详情 |
-| POST | `/api/v1/admin/anime` | 内容编辑/超管 | 新建草稿，body：AnimeDraft（见 11.1），可带 `sourceUrl`、`coverUrl` |
+| POST | `/api/v1/admin/anime` | 内容编辑/超管 | 新建草稿，body：AnimeDraft（见 11.1），可带 `sourceUrl`、`coverUrl`、`language`、`broadcastYear`、`broadcastQuarter` |
 | POST | `/api/v1/admin/anime/import-url` | 内容编辑/超管 | body：`{sourceUrl, publish?}`；从授权 URL 导入作品简介、封面和视频资源 |
-| PATCH | `/api/v1/admin/anime/{id}` | 内容编辑/超管 | 编辑作品内容，可更新 `sourceUrl`、`coverUrl` |
+| PATCH | `/api/v1/admin/anime/{id}` | 内容编辑/超管 | 编辑作品内容，可更新 `sourceUrl`、`coverUrl`、`language`、`broadcastYear`、`broadcastQuarter`；空字符串显式清除语言/季度 |
 | PATCH | `/api/v1/admin/anime/{id}/status` | 内容审核/超管 | body：`{status}`，支持草稿/待审核/已发布/已下架 |
 | POST | `/api/v1/admin/anime/{id}/episodes/import` | 内容编辑/超管 | body：`{sourceUrl}`；导入公开页面媒体元数据，不下载视频 |
 | GET | `/api/v1/admin/feedback` | 反馈查看/超管 | 反馈管理列表 |
@@ -594,6 +657,9 @@ episodes
 | schedule | object[] | 否 | 排期条目 |
 | sourceUrl | string | 否 | 公开作品详情页 HTTPS 地址 |
 | coverUrl | string | 否 | 站内封面路径或 HTTPS 封面地址；导入脚本会先上传到管理端 |
+| language | string | 否 | BCP-47 原始语言；空字符串表示未知 |
+| broadcastYear | string | 否 | 首播年份字符串，服务端校验 1900–2100；空字符串表示未知 |
+| broadcastQuarter | string | 否 | 首播季度字符串 1–4；必须与 `broadcastYear` 同时存在，空字符串表示未知 |
 
 ## 12. RuoYi 标准接口（管理平台前端）
 

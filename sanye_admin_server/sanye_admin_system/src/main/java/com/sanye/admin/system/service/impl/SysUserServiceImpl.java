@@ -15,6 +15,7 @@ import com.sanye.admin.common.annotation.DataScope;
 import com.sanye.admin.common.constant.UserConstants;
 import com.sanye.admin.common.core.domain.entity.SysRole;
 import com.sanye.admin.common.core.domain.entity.SysUser;
+import com.sanye.admin.common.core.redis.LoginSessionRevoker;
 import com.sanye.admin.common.exception.ServiceException;
 import com.sanye.admin.common.utils.SecurityUtils;
 import com.sanye.admin.common.utils.StringUtils;
@@ -44,6 +45,9 @@ public class SysUserServiceImpl implements ISysUserService
 
     @Autowired
     private SysUserMapper userMapper;
+
+    @Autowired
+    private LoginSessionRevoker loginSessionRevoker;
 
     @Autowired
     private SysRoleMapper roleMapper;
@@ -301,7 +305,7 @@ public class SysUserServiceImpl implements ISysUserService
         userPostMapper.deleteUserPostByUserId(userId);
         // 新增用户与岗位管理
         insertUserPost(user);
-        return userMapper.updateUser(user);
+        return loginSessionRevoker.revokeDisabledUser(user, userMapper.updateUser(user));
     }
 
     /**
@@ -327,7 +331,7 @@ public class SysUserServiceImpl implements ISysUserService
     @Override
     public int updateUserStatus(SysUser user)
     {
-        return userMapper.updateUserStatus(user.getUserId(), user.getStatus());
+        return loginSessionRevoker.revokeDisabledUser(user, userMapper.updateUserStatus(user.getUserId(), user.getStatus()));
     }
 
     /**
@@ -339,7 +343,7 @@ public class SysUserServiceImpl implements ISysUserService
     @Override
     public int updateUserProfile(SysUser user)
     {
-        return userMapper.updateUser(user);
+        return loginSessionRevoker.revokeDisabledUser(user, userMapper.updateUser(user));
     }
 
     /**
@@ -533,7 +537,7 @@ public class SysUserServiceImpl implements ISysUserService
                     user.setUserId(u.getUserId());
                     user.setDeptId(u.getDeptId());
                     user.setUpdateBy(operName);
-                    userMapper.updateUser(user);
+                    loginSessionRevoker.revokeDisabledUser(user, userMapper.updateUser(user));
                     successNum++;
                     successMsg.append("<br/>" + successNum + "、账号 " + user.getUserName() + " 更新成功");
                 }

@@ -18,8 +18,10 @@ class ReliableDeliveryContractTest {
         for (String result : List.of("ack", "nack", "returned", "exception")) {
             var repository = mock(OutboxRepository.class);
             var rabbit = mock(RabbitTemplate.class);
-            when(repository.claim(1)).thenReturn(List.of(new OutboxRepository.OutboxRecord(
-                    "broker-event", "anime.status.changed", "1", 1, "{}", Instant.EPOCH, 4)), List.of());
+            when(repository.claim(1))
+                    .thenReturn(List.of(new OutboxRepository.OutboxRecord(
+                            "broker-event", "anime.status.changed", "1", 1, "{}", Instant.EPOCH, 4)))
+                    .thenReturn(List.of());
             doAnswer(call -> {
                 if (result.equals("exception")) throw new IllegalStateException("disconnected");
                 CorrelationData correlation = call.getArgument(3);
@@ -55,10 +57,12 @@ class ReliableDeliveryContractTest {
     void drainsBacklogByClaimingOnlyAfterPreviousConfirmation() {
         OutboxRepository repository = mock(OutboxRepository.class);
         RabbitTemplate rabbit = mock(RabbitTemplate.class);
-        when(repository.claim(1)).thenReturn(
-                List.of(new OutboxRepository.OutboxRecord("first", "anime.status.changed", "1", 1, "{}", Instant.EPOCH, 0)),
-                List.of(new OutboxRepository.OutboxRecord("second", "anime.status.changed", "1", 2, "{}", Instant.EPOCH, 0)),
-                List.of());
+        when(repository.claim(1))
+                .thenReturn(List.of(new OutboxRepository.OutboxRecord(
+                        "first", "anime.status.changed", "1", 1, "{}", Instant.EPOCH, 0)))
+                .thenReturn(List.of(new OutboxRepository.OutboxRecord(
+                        "second", "anime.status.changed", "1", 2, "{}", Instant.EPOCH, 0)))
+                .thenReturn(List.of());
         doAnswer(call -> {
             CorrelationData correlation = call.getArgument(3);
             correlation.getFuture().complete(new CorrelationData.Confirm(true, null));

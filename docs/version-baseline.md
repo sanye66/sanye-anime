@@ -2,11 +2,19 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.16 |
+| 文档版本 | v0.22 |
 | 文档状态 | 基线（按当前本机工具链执行兼容性验证） |
 | 适用范围 | Spring 服务端、Vue 客户端、RuoYi 管理平台和基础设施 |
 | 关联文档 | [产品总体架构](../product/overall-architecture.md)、[技术架构](./technical-architecture.md)、[开发计划](./development-plan.md)、[决策记录](./decision-log.md)、[差距登记表](./gap-register.md) |
-| 更新时间 | 2026-10-26 |
+| 更新时间 | 2026-11-06 |
+
+更新记录：2026-11-06，v0.22，完成管理端会话与仪表盘性能优化。`RedisCache.getCacheObjects(...)` 每批读取 200 个键，坏 JSON 隔离清理，集合删除使用非阻塞 `UNLINK`；仪表盘三个独立下游统计使用 Java 21 虚拟线程并行，执行器随 Bean 关闭。管理后端 77/77、26 个测试模块 0 失败、显式弃用/未检查告警为 0；完整本地栈沿用 v0.20 的 10 端口和 3600 请求证据。
+
+更新记录：2026-11-06，v0.19，修复 Spring Cloud Gateway 5 的 Netty 混装。删除父 POM 对 Netty `4.1.137.Final` 的覆盖，恢复 Spring Boot 4.0.9 管理的 `4.2.19.Final`，使 Reactor Netty 1.3.8 可加载 `MultiThreadIoEventLoopGroup`。网关路由配置迁移到 `spring.cloud.gateway.server.webflux.routes`；全量共享后端 359 项中 353 通过、6 项条件跳过、0 失败，11 个核心场景 660 次运行态请求全部成功。
+
+更新记录：2026-11-05，v0.18，完成 WP-09 当前工具链最终复核。Node.js 26.5.0、pnpm 10.15.0、Java 21.0.12、Maven 3.9.16 与当前 Android SDK 下，主服务 12 模块 347 项（341 通过、6 项既有跳过）、管理服务 43/43、Android 29 套 179 项（177 通过、2 项既有跳过）、`lintDebug`、debug/release 构建与资源一致性均通过。Android 最低 API 为 29，最终门禁修复 `SensitiveDataPolicy` 使用 API 33 才支持的 `URLDecoder.decode(String, Charset)`；当前 APK 是构建产物，不是签名发布候选。
+
+更新记录：2026-11-04，v0.17，两套后端完成 Spring Boot 4 迁移：Spring Boot 4.0.9、Spring Framework 7.0.10、Spring Cloud 2025.1.4、Spring Cloud Alibaba 2025.1.0.0，Gateway 使用 `spring-cloud-starter-gateway-server-webflux`，管理后端使用 MyBatis Spring Boot 4.1.0、PageHelper 4.1.1、springdoc 3.2.0 与 `druid-spring-boot-4-starter`。主服务 340 项、管理服务 43 项 Maven 测试通过；旧 Spring Framework 6.2 严重漏洞豁免已删除。
 
 更新记录：2026-10-26，v0.16，将三个前端工程的 Vite 固定版本升至 6.4.4、桌面与桌宠 Electron 升至 44.9.1，并将间接依赖 undici 统一到 7.30.1，消除本轮 pnpm 审计中有修复版本的高危阻断。类型检查、前端构建与桌面源码回归已通过；新 Electron 发行二进制的本机包级验收及远端 CI 结果另行登记，不以依赖版本更新推断发行物可用。
 
@@ -41,12 +49,12 @@
 
 ```text
 Java 21.0.12 LTS
-  -> Spring Boot 3.5.x
-  -> Spring Cloud 2025.0.x
-  -> Spring Cloud Alibaba 2025.0.0.0
+  -> Spring Boot 4.0.9
+  -> Spring Cloud 2025.1.4
+  -> Spring Cloud Alibaba 2025.1.0.0
 ```
 
-Spring Cloud Alibaba `2025.0.0.0` 的官方发布说明以 Spring Boot 3.5.0 和 Spring Cloud 2025.0.0 为依赖基线。本项目先采用这一条 Boot 3 兼容线，不直接切换到 Spring Boot 4，避免 RuoYi、第三方组件和内部代码同时发生大版本迁移。
+Spring Cloud Alibaba `2025.1.0.0` 与 Spring Cloud `2025.1.4` 已作为两套后端的统一基线。RuoYi、MyBatis、Druid、springdoc、Jackson 3 和测试包的 Boot 4 适配由两套父 POM 锁定。
 
 ### 1.1 版本状态
 
@@ -64,26 +72,26 @@ Spring Cloud Alibaba `2025.0.0.0` 的官方发布说明以 Spring Boot 3.5.0 和
 | --- | --- | --- | --- |
 | JDK | 21.0.12 LTS | baseline | Java 21 编译目标，当前本机 Microsoft JDK 21.0.12；统一时区和编码 |
 | Maven | 3.9.16 | baseline | 与当前本机构建工具保持一致 |
-| Spring Boot | 3.5.16 | managed | 保持 Boot 3.5 兼容线，安全补丁升级由两套父 POM 统一管理 |
-| Spring Cloud | 2025.0.3 | managed | 保持 2025.0 兼容线，由 BOM 统一管理 |
-| Spring Cloud Alibaba | 2025.0.0.0 | baseline | 所有微服务使用同一版本 |
-| Spring Cloud Gateway | 4.3.5 | managed/review | 随 Spring Cloud 2025.0.3 管理；验证 WebFlux 网关与 Spring Boot 3.5、Nacos、Sentinel 的兼容性 |
-| OpenFeign | 随 Spring Cloud 2025.0.x | managed | 不单独指定版本 |
-| MyBatis-Plus | 3.5.x | review | 与 Spring Boot 3.5、JDK 21 做启动和事务验证 |
+| Spring Boot | 4.0.9 | baseline | 业务后端、管理后端和测试包统一使用 Boot 4；安全补丁由两套父 POM 管理 |
+| Spring Cloud | 2025.1.4 | managed | 由 BOM 统一管理，实际 OpenFeign/LoadBalancer 构件为 5.0.4 |
+| Spring Cloud Alibaba | 2025.1.0.0 | baseline | 所有微服务使用同一版本 |
+| Spring Cloud Gateway | 5.0.4 | managed | 使用 `spring-cloud-starter-gateway-server-webflux`，随 Spring Cloud 2025.1.4 管理 |
+| OpenFeign | 随 Spring Cloud 2025.1.x | managed | 不单独指定版本 |
+| MyBatis Spring Boot | 4.1.0 | managed | 管理后端使用 MyBatis Starter 4.1.0 与 MyBatis 3.5.19，不使用旧 Boot 3 starter |
 | Lombok | 1.18.36+ | review | 必须验证 JDK 21 编译和 IDE 注解处理 |
-| Jackson | 2.21.7 | managed | 父工程按安全修复版本统一覆盖 BOM，禁止业务模块单独覆盖；2.21.5 存在 CVE-2026-89407 与 CVE-2026-89425（均为高，修复版本 2.18.11／2.21.7／2.22.3） |
-| Spring Framework | 6.2.19 | managed/待迁移 | 随 Spring Boot 3.5.16 管理，不单独覆盖；CVE-2026-47884（`spring-webmvc`）、CVE-2026-47890（`spring-webmvc` 与 `spring-webflux`）与 CVE-2026-47892（`spring-webflux`）只在 7.x 线修复，6.2.x 已到 6.2.19 无回补版本，登记在 [audit-exemptions.json](../sanye_deploy/audit-exemptions.json) 并随 Spring Boot 4.x 迁移处理 |
+| Jackson | 业务 2.21.7；管理 Jackson 3.1.7 + annotations 2.21 | managed | 业务后端保留 Jackson 2.21.7 安全补丁；管理后端使用 Boot 4 默认 Jackson 3 数据绑定，脱敏序列化器已迁移到 `tools.jackson.databind.ValueSerializer` |
+| Spring Framework | 7.0.10 | managed | 随 Spring Boot 4.0.9 管理；旧 Spring Framework 6.2 三条严重漏洞豁免已从 [audit-exemptions.json](../sanye_deploy/audit-exemptions.json) 删除 |
 | jsoup | 1.23.2 | pinned | HTML 元数据解析：`sanye-server-anime`／`sanye-server-search` 的 `pom.xml` 与 `sanye_android/android/app/build.gradle` 各自声明；1.18.3 存在 CVE-2026-75140（高，修复版本 1.23.2） |
-| Netty | 4.1.137.Final | managed | 两套父工程统一覆盖安全补丁版本，禁止业务模块单独覆盖 |
+| Netty | 4.2.19.Final | managed | 由 Spring Boot 4.0.9 BOM 统一管理，禁止降回 4.1；Reactor Netty 1.3.8 的运行时 API 与网关实测均依赖 4.2 线 |
 | Apache HttpCore 5 | 5.4.3 | managed | 微服务父工程统一覆盖 Nacos Client 的传递依赖版本 |
 | Commons FileUpload | 1.6.0 | managed | 微服务父工程统一覆盖 OpenFeign 表单支持的传递依赖版本 |
 | Bouncy Castle | 1.85 | managed | 微服务父工程统一覆盖 Spring Cloud 的传递依赖版本；1.84 存在 CVE-2026-8763（严重）与 CVE-2026-13506（高） |
 | RabbitMQ AMQP 客户端 | 5.34.0 | managed | 微服务父工程按 Spring Boot 的 `rabbit-amqp-client.version` 覆盖；5.33.1 存在 CVE-2026-75516（高） |
 | Apache POI | 5.4.0 | managed | 管理后端父工程统一管理，包含 Commons Compress 1.27.1 安全版本 |
 | Commons Compress | 1.27.1 | managed | 随 Apache POI 5.4.0 管理，不在业务模块单独覆盖 |
-| HikariCP | 随 Spring Boot 3.5.x | managed | 统一连接池配置 |
-| Apereo CAS Client | 待定 | review | 与 Spring Boot 3.5、JDK 21 的兼容性验证后锁定；确认 CAS 服务器版本与协议（v3 serviceValidate） |
-| LangChain4j | 1.x（待定） | review | 与 Spring Boot 3.5、JDK 21、ES Java Client 的兼容性验证后锁定；包含 spring-boot-starter 与模型适配器 |
+| HikariCP | 随 Spring Boot 4.0.x | managed | 统一连接池配置 |
+| Apereo CAS Client | 待定 | review | 与 Spring Boot 4.0、JDK 21 的兼容性验证后锁定；确认 CAS 服务器版本与协议（v3 serviceValidate） |
+| LangChain4j | 1.x（待定） | review | 与 Spring Boot 4.0、JDK 21、ES Java Client 的兼容性验证后锁定；包含 spring-boot-starter 与模型适配器 |
 
 ### 2.1 服务端基线规则
 
@@ -144,6 +152,8 @@ Spring Cloud Alibaba `2025.0.0.0` 的官方发布说明以 Spring Boot 3.5.0 和
 ### 4.2 Redis 规则
 
 - Redis 只做缓存、短期状态、额度和幂等，不作为唯一事实数据源。
+- 管理端按模式枚举键必须使用 `SCAN`；禁止在在线请求路径执行阻塞式 `KEYS`。批量删除按批处理并使用 `UNLINK`，避免大集合和同步内存释放造成 Redis 主线程停顿；单键临时状态仍可使用 `DEL`。
+- 已知键集合的多对象读取使用有上限的 `multiGet` 批次（当前为 200）；批内反序列化失败必须逐键隔离，不能因单条旧缓存放弃全部有效会话。
 - Key 命名、过期时间和数据类型统一登记。
 - 额度和幂等使用原子操作。
 - 生产环境关闭不必要的高风险命令权限。
@@ -260,7 +270,7 @@ RuoYi 版本不能直接假定与 Spring Cloud Alibaba 版本共用同一个父�
 - [x] `sanye_admin` 前端主要 P0 页面已绑定真实管理接口。
 - [ ] 正式环境凭据、容器联动、真实 CAS、外部中间件和发布流程仍待环境验收。
 
-- [ ] Java 21、Spring Boot 3.5.x、Spring Cloud 2025.0.x、Spring Cloud Alibaba 2025.0.0.0 可以完成最小服务启动。
+- [ ] Java 21、Spring Boot 4.0.9、Spring Cloud 2025.1.4、Spring Cloud Alibaba 2025.1.0.0 可以完成最小服务启动。
 - [ ] Nacos 3.0.3 可以完成服务注册和配置读取。
 - [ ] Sentinel 1.8.8 可以对 AI 和登录功能生效。
 - [ ] PostgreSQL 16、Redis 7.4、RabbitMQ 4.1、Elasticsearch 8.17、MinIO 固定镜像可以通过 Docker 启动。
@@ -309,6 +319,10 @@ RuoYi 版本不能直接假定与 Spring Cloud Alibaba 版本共用同一个父�
 
 | 日期 | 版本 | 变更 | 依据 |
 | --- | --- | --- | --- |
+| 2026-11-06 | v0.22 | 会话批量读取与 `UNLINK`，仪表盘下游并行聚合；管理后端 77 项 | 管理全量测试、会话与仪表盘并发定向回归、零告警编译 |
+| 2026-11-06 | v0.21 | 管理端 Redis 配置、监控和公共键枚举迁移到现行 API；管理后端 71 项 | 管理全量测试、定向 Redis 回归、零告警编译 |
+| 2026-11-06 | v0.20 | 验证 Spring Security 7 权限集合、Redis 缓存管理器和 FastJson 会话序列化兼容；管理后端 64 项 | 管理全量测试、登录令牌读写、24 个管理路由、完整性能采样 |
+| 2026-11-06 | v0.19 | Netty 恢复 Boot BOM 管理的 4.2.19；修复网关运行时类缺失与 Gateway 5 路由命名空间 | Maven 依赖树、网关测试 24/24、运行中 7 个核心路由、共享后端 359 项测试 |
 | 2026-08-21 | v0.4 | 同步当前服务端、基础设施和管理平台版本基线 | 本地联调与文档评审 |
 | 2026-08-26 | v0.5 | 固定 Vite、Element Plus、Electron 和 Playwright 当前安全版本，明确 PC Web 与独立桌宠边界 | 三端 `package.json`、`pnpm-lock.yaml`、`pnpm typecheck`、`pnpm build`、`pnpm audit --audit-level high` |
 | 2026-08-26 | v0.6 | 将两套后端统一升级到 Spring Boot 3.5.16，并固定 Jackson 2.21.5、PostgreSQL JDBC 42.7.12 安全补丁 | Maven 依赖树、Trivy HIGH/CRITICAL 扫描、两套后端测试 |

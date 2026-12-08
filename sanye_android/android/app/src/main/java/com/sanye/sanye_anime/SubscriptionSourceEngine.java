@@ -20,7 +20,11 @@ final class SubscriptionSourceEngine {
     private final Fetcher fetch;
     private final SubscriptionFetchPolicy.Resolver resolver;
     private static final Semaphore NETWORK = new Semaphore(4, true);
-    private static final Pattern MEDIA = Pattern.compile("https://[^\\s\"'<>\\\\]+?\\.(?:m3u8|mp4|webm)(?:\\?[^\\s\"'<>\\\\]*)?", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MEDIA = Pattern.compile("https://[^\\s\"'<>\\\\]+?\\.(?:m3u8|mpd|mp4|webm|mkv)(?:\\?[^\\s\"'<>\\\\]*)?", Pattern.CASE_INSENSITIVE);
+    private static final int JSON_PATH_MAX_LENGTH = 512;
+    private static final int JSON_PATH_MAX_STEPS = 32;
+    private static final int JSON_PATH_MAX_RESULTS = 1000;
+    private static final Set<String> JSON_PATH_UNSAFE_FIELDS = Set.of("__proto__", "prototype", "constructor");
     private static final ExecutorService DNS = new ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS,
             new SynchronousQueue<>(), task -> { Thread thread = new Thread(task, "sanye-source-dns"); thread.setDaemon(true); return thread; });
     SubscriptionSourceEngine() { this(SubscriptionPageFetchPolicy::fetch); }
@@ -34,6 +38,9 @@ final class SubscriptionSourceEngine {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException("搜索已取消");
             String result = fetch.fetch(url);
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException("搜索已取消");
+            if (result == null || result.getBytes(StandardCharsets.UTF_8).length > SubscriptionFetchPolicy.MAX_BYTES) {
+                throw new IllegalArgumentException("来源正文为空或超过 2 MB");
+            }
             return result;
         } finally { NETWORK.release(); }
     }
@@ -46,11 +53,15 @@ final class SubscriptionSourceEngine {
         return list;
     }
     private static boolean supported(JsonObject rule) {
-        JsonObject config = obj(obj(rule, "arguments"), "searchConfig");
-        return str(rule, "factoryId").equals("rss") && str(rule, "version").equals("1")
-                || str(rule, "factoryId").equals("web-selector") && str(rule, "version").equals("2")
+        JsonObject args = obj(rule, "arguments");
+        if (str(rule, "factoryId").equals("rss")) return str(rule, "version").equals("1");
+        JsonObject config = obj(args, str(rule, "factoryId").equals("web-json-api") ? "apiConfig" : "searchConfig");
+        boolean web = str(rule, "factoryId").equals("web-selector") && str(rule, "version").equals("2")
                 && Set.of("a", "indexed").contains(str(config, "subjectFormatId"))
                 && Set.of("index-grouped", "no-channel").contains(str(config, "channelFormatId"));
+        boolean api = str(rule, "factoryId").equals("web-json-api") && str(rule, "version").equals("1")
+                && !str(config, "searchUrl").isBlank();
+        return web || api;
     }
     private static List<JsonObject> rules(String content) {
         JsonArray list = sourceList(content);
@@ -64,7 +75,7 @@ final class SubscriptionSourceEngine {
                 result.add(rule);
             }
         }
-        if (result.isEmpty()) throw new IllegalArgumentException("订阅没有受支持来源（仅 CSS a/indexed、index-grouped/no-channel 或 RSS；不支持 JSONPath）");
+        if (result.isEmpty()) throw new IllegalArgumentException("订阅没有受支持来源（web-selector v2、web-json-api v1 受限 JSONPath 或 RSS v1）");
         return result;
     }
     private static Elements select(Element element, String selector) {
@@ -81,6 +92,82 @@ final class SubscriptionSourceEngine {
     private static JsonObject entry(String title, String url, String name) {
         JsonObject out = new JsonObject(); out.addProperty("title", title); out.addProperty("sourceUrl", url);
         out.addProperty("coverUrl", ""); out.addProperty("summary", ""); out.addProperty("sourceName", name); return out;
+    }
+    private static boolean isApi(JsonObject source) {
+        return str(source, "factoryId").equals("web-json-api") && str(source, "version").equals("1");
+    }
+    private static JsonElement parseJsonDocument(String body) {
+        try {
+            return JsonParser.parseString(body);
+        } catch (RuntimeException invalid) {
+            throw new IllegalArgumentException("API 来源必须返回单个 JSON 文档");
+        }
+    }
+    static List<JsonElement> restrictedPath(JsonElement root, String expression) {
+        if (expression == null || !expression.startsWith("$") || expression.length() > JSON_PATH_MAX_LENGTH
+                || expression.contains("..") || expression.contains("[?(") || expression.contains("length()")) {
+            throw new IllegalArgumentException("JSONPath 仅支持字段、索引和 [*]");
+        }
+        List<JsonElement> current = new ArrayList<>(); current.add(root);
+        Matcher matcher = Pattern.compile("\\.([A-Za-z_][A-Za-z0-9_-]*)|\\[(\\d+|\\*)]").matcher(expression.substring(1));
+        int cursor = 0, steps = 0;
+        while (matcher.find()) {
+            if (matcher.start() != cursor) throw new IllegalArgumentException("JSONPath 语法无效");
+            if (++steps > JSON_PATH_MAX_STEPS) throw new IllegalArgumentException("JSONPath 不能超过 32 段");
+            cursor = matcher.end();
+            List<JsonElement> next = new ArrayList<>();
+            String field = matcher.group(1), index = matcher.group(2);
+            if (field != null && JSON_PATH_UNSAFE_FIELDS.contains(field)) throw new IllegalArgumentException("JSONPath 不能读取原型字段");
+            for (JsonElement value : current) {
+                if (field != null) {
+                    if (value.isJsonObject() && value.getAsJsonObject().has(field)) next.add(value.getAsJsonObject().get(field));
+                } else if ("*".equals(index)) {
+                    if (value.isJsonArray()) {
+                        for (JsonElement child : value.getAsJsonArray()) next.add(child);
+                    } else if (value.isJsonObject()) {
+                        for (Map.Entry<String, JsonElement> child : value.getAsJsonObject().entrySet()) next.add(child.getValue());
+                    }
+                } else if (value.isJsonArray()) {
+                    int position;
+                    try {
+                        long parsed = Long.parseLong(index);
+                        if (parsed > Integer.MAX_VALUE) throw new NumberFormatException();
+                        position = (int) parsed;
+                    } catch (NumberFormatException invalid) {
+                        throw new IllegalArgumentException("JSONPath 索引无效");
+                    }
+                    if (position < value.getAsJsonArray().size()) next.add(value.getAsJsonArray().get(position));
+                }
+                if (next.size() > JSON_PATH_MAX_RESULTS) throw new IllegalArgumentException("JSONPath 结果超过 1000 项");
+            }
+            current = next;
+        }
+        if (cursor != expression.length() - 1) throw new IllegalArgumentException("JSONPath 语法无效");
+        return current;
+    }
+    private static String textAt(JsonElement root, String path) {
+        if (path == null || path.isBlank()) return "";
+        List<JsonElement> values = restrictedPath(root, path);
+        if (values.size() != 1 || !values.get(0).isJsonPrimitive()) return "";
+        return values.get(0).getAsString().trim();
+    }
+    private static Set<String> apiHosts(JsonObject config) throws Exception {
+        Set<String> hosts = new HashSet<>();
+        String search = str(config, "searchUrl").trim();
+        hosts.add(SubscriptionFetchPolicy.validateUrl(search.replace("{keyword}", "query")
+                .replace("[", "%5B").replace("]", "%5D")
+                .replace("{", "%7B").replace("}", "%7D").replace("\"", "%22")).getHost().toLowerCase(Locale.ROOT));
+        String template = str(config, "sourceTemplate").trim();
+        if (!template.isBlank()) {
+            int placeholder = template.indexOf("{source}");
+            if (placeholder < 0 || placeholder != template.lastIndexOf("{source}")) {
+                throw new IllegalArgumentException("API sourceTemplate 必须包含且只含一个 {source}");
+            }
+            String expanded = template.replace("{source}", "source");
+            if (expanded.contains("{") || expanded.contains("}")) throw new IllegalArgumentException("API sourceTemplate 包含未知占位符");
+            hosts.add(SubscriptionFetchPolicy.validateUrl(expanded).getHost().toLowerCase(Locale.ROOT));
+        }
+        return hosts;
     }
     JsonObject search(String content, String keyword) throws Exception {
         return search(content, keyword, ignored -> {});
@@ -143,7 +230,31 @@ final class SubscriptionSourceEngine {
         out.addProperty("completed", completed); out.addProperty("total", total); return out;
     }
     private JsonArray searchOne(JsonObject source, String keyword) throws Exception {
-        JsonObject args = obj(source, "arguments"), config = obj(args, "searchConfig");
+        Map<String, JsonObject> found = new LinkedHashMap<>();
+        Exception lastFailure = null;
+        boolean succeeded = false;
+        for (String term : SourceSearchAliases.expand(keyword)) {
+            try {
+                for (JsonElement hit : searchOneTerm(source, term)) {
+                    JsonObject item = hit.getAsJsonObject();
+                    found.putIfAbsent(str(item, "sourceUrl"), item);
+                }
+                succeeded = true;
+            } catch (Exception failure) {
+                lastFailure = failure;
+            }
+        }
+        if (!succeeded && lastFailure != null) throw lastFailure;
+        JsonArray hits = new JsonArray();
+        for (JsonObject hit : found.values()) {
+            if (hits.size() >= 100) break;
+            hits.add(hit);
+        }
+        return hits;
+    }
+
+    private JsonArray searchOneTerm(JsonObject source, String keyword) throws Exception {
+        JsonObject args = obj(source, "arguments"), config = obj(args, isApi(source) ? "apiConfig" : "searchConfig");
         String query = keyword.trim();
         if (str(config, "searchUseOnlyFirstWord").equals("true")) query = query.split("\\s+")[0];
         if (str(config, "searchRemoveSpecial").equals("true")) query = query.replaceAll("[^\\p{L}\\p{N}\\s]", "");
@@ -162,8 +273,39 @@ final class SubscriptionSourceEngine {
             }
             return hits;
         }
+        if (isApi(source)) return parseApiHits(source, parseJsonDocument(html), url);
         Document doc = Jsoup.parse(html, str(config, "rawBaseUrl").isBlank() ? url : str(config, "rawBaseUrl"));
         return parseWebHits(source, config, doc);
+    }
+    private static JsonArray parseApiHits(JsonObject source, JsonElement root, String requestUrl) throws Exception {
+        JsonObject config = obj(obj(source, "arguments"), "apiConfig");
+        JsonArray hits = new JsonArray();
+        String template = str(config, "sourceTemplate").trim();
+        Set<String> allowedHosts = apiHosts(config);
+        for (JsonElement item : restrictedPath(root, str(config, "listPath"))) {
+            if (hits.size() >= 100) break;
+            String title = textAt(item, str(config, "namePath"));
+            String sourceValue = textAt(item, str(config, "sourcePath"));
+            if (title.isBlank() || sourceValue.isBlank()) continue;
+            String page = template.isBlank()
+                    ? URI.create(requestUrl).resolve(sourceValue).toString()
+                    : template.replace("{source}", URLEncoder.encode(sourceValue, StandardCharsets.UTF_8.name()).replace("+", "%20"));
+            URI pageUri = SubscriptionFetchPolicy.validateUrl(page);
+            if (!allowedHosts.contains(pageUri.getHost().toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException("API 结果地址不属于已声明来源");
+            }
+            String cover = "";
+            String coverValue = textAt(item, str(config, "coverPath"));
+            if (!coverValue.isBlank()) {
+                try { cover = SubscriptionFetchPolicy.validateUrl(coverValue).toString(); } catch (Exception ignored) {}
+            }
+            JsonObject hit = entry(title, pageUri.toString(), str(obj(source, "arguments"), "name"));
+            hit.addProperty("coverUrl", cover);
+            hit.addProperty("kind", "web");
+            hit.addProperty("sourceIndex", source.get("_sourceIndex").getAsInt());
+            hits.add(hit);
+        }
+        return hits;
     }
     private static JsonArray parseWebHits(JsonObject source, JsonObject config, Document doc) {
         JsonArray hits = new JsonArray();
@@ -238,11 +380,18 @@ final class SubscriptionSourceEngine {
         JsonArray sources = new JsonArray(), list = sourceList(content);
         for (int index = 0; index < list.size(); index++) {
             JsonObject source = list.get(index).getAsJsonObject(), capability = new JsonObject();
+            boolean api = isApi(source);
             capability.addProperty("sourceIndex", index);
             capability.addProperty("name", str(obj(source, "arguments"), "name"));
             capability.addProperty("search", supported(source));
-            capability.addProperty("playback", supported(source) && str(source, "factoryId").equals("web-selector") ? "static-only" : "unsupported");
+            capability.addProperty("playback", api ? "direct"
+                    : supported(source) && str(source, "factoryId").equals("web-selector") ? "static-only" : "unsupported");
             capability.addProperty("repository", false); capability.addProperty("pagination", false);
+            if (api) {
+                capability.addProperty("reason", "受限 JSONPath 与公网 HTTPS 直链；不执行脚本");
+                sources.add(capability);
+                continue;
+            }
             try {
                 JsonObject config = repositoryConfig(source);
                 capability.addProperty("repository", true);
@@ -294,12 +443,20 @@ final class SubscriptionSourceEngine {
         JsonObject selected = null;
         int matches = 0;
         for (JsonObject source : rules(content)) {
-            if (!str(source, "factoryId").equals("web-selector")) continue;
+            boolean api = isApi(source);
+            if (!api && !str(source, "factoryId").equals("web-selector")) continue;
             if (sourceIndex != null && source.get("_sourceIndex").getAsInt() != sourceIndex) continue;
-            JsonObject config = obj(obj(source, "arguments"), "searchConfig");
-            URI base = SubscriptionFetchPolicy.validateUrl(str(config, "searchUrl").replace("{keyword}", "test"));
-            String raw = str(config, "rawBaseUrl");
-            boolean hostMatch = target.getHost().equalsIgnoreCase(base.getHost()) || !raw.isBlank() && target.getHost().equalsIgnoreCase(SubscriptionFetchPolicy.validateUrl(raw).getHost());
+            boolean hostMatch;
+            if (api) {
+                hostMatch = apiHosts(obj(obj(source, "arguments"), "apiConfig"))
+                        .contains(target.getHost().toLowerCase(Locale.ROOT));
+            } else {
+                JsonObject config = obj(obj(source, "arguments"), "searchConfig");
+                URI base = SubscriptionFetchPolicy.validateUrl(str(config, "searchUrl").replace("{keyword}", "test"));
+                String raw = str(config, "rawBaseUrl");
+                hostMatch = target.getHost().equalsIgnoreCase(base.getHost())
+                        || !raw.isBlank() && target.getHost().equalsIgnoreCase(SubscriptionFetchPolicy.validateUrl(raw).getHost());
+            }
             if (!hostMatch) continue;
             if (sourceIndex != null) return source;
             selected = source; matches++;
@@ -313,7 +470,9 @@ final class SubscriptionSourceEngine {
         return preview(content, url, null);
     }
     JsonObject preview(String content, String url, Integer sourceIndex) throws Exception {
-        JsonObject source = owner(content, url, sourceIndex), config = obj(obj(source, "arguments"), "searchConfig");
+        JsonObject source = owner(content, url, sourceIndex);
+        if (isApi(source)) return previewApi(source, url);
+        JsonObject config = obj(obj(source, "arguments"), "searchConfig");
         Document doc = Jsoup.parse(read(url), url); JsonObject out = entry("", url, str(obj(source, "arguments"), "name"));
         out.addProperty("sourceIndex", source.get("_sourceIndex").getAsInt());
         out.addProperty("coverUrl", detailCover(doc));
@@ -327,6 +486,60 @@ final class SubscriptionSourceEngine {
             for (int i = 0; i < groups.size() && i < 30; i++) addEpisodes(episodes, groups.get(i), str(sel, "selectEpisodesFromList"), str(sel, "selectEpisodeLinksFromList"), i < names.size() ? names.get(i).text() : "线路" + (i + 1), source.get("_sourceIndex").getAsInt());
         }
         out.add("episodes", episodes); out.addProperty("summary", detailSummary(doc)); return out;
+    }
+    private JsonObject previewApi(JsonObject source, String sourceUrl) throws Exception {
+        JsonObject config = obj(obj(source, "arguments"), "apiConfig");
+        JsonElement root = parseJsonDocument(read(sourceUrl));
+        JsonObject out = entry(str(config, "title").isBlank() ? str(obj(source, "arguments"), "name") : str(config, "title"),
+                sourceUrl, str(obj(source, "arguments"), "name"));
+        out.addProperty("sourceIndex", source.get("_sourceIndex").getAsInt());
+        String coverValue = textAt(root, str(config, "coverPath"));
+        String cover = "";
+        if (!coverValue.isBlank()) {
+            try { cover = SubscriptionFetchPolicy.validateUrl(coverValue).toString(); } catch (Exception ignored) {}
+        }
+        out.addProperty("coverUrl", cover);
+        String summary = textAt(root, str(config, "summaryPath"));
+        out.addProperty("summary", summary.length() > 4000 ? summary.substring(0, 4000) : summary);
+        JsonArray episodes = new JsonArray();
+        String line = str(config, "channelName").isBlank()
+                ? str(obj(source, "arguments"), "name") : str(config, "channelName");
+        for (JsonElement item : restrictedPath(root, str(config, "episodesPath"))) {
+            if (episodes.size() >= 500) break;
+            String title = textAt(item, str(config, "episodeNamePath"));
+            String media = textAt(item, str(config, "playbackPath"));
+            if (title.isBlank() || media.isBlank()) continue;
+            try {
+                URI mediaUri = SubscriptionFetchPolicy.validateUrl(media);
+                String mimeType = mediaUri.getPath() == null ? "" : mediaUri.getPath().toLowerCase(Locale.ROOT);
+                if (mimeType.endsWith(".m3u8")) mimeType = "application/vnd.apple.mpegurl";
+                else if (mimeType.endsWith(".mpd")) mimeType = "application/dash+xml";
+                else if (mimeType.endsWith(".mp4")) mimeType = "video/mp4";
+                else if (mimeType.endsWith(".webm")) mimeType = "video/webm";
+                else if (mimeType.endsWith(".mkv")) mimeType = "video/x-matroska";
+                else continue;
+                SubscriptionFetchPolicy.resolvePublic(mediaUri, resolver);
+                int episodeNo = episodes.size() + 1;
+                Matcher number = Pattern.compile("\\d+").matcher(title);
+                if (number.find()) try { episodeNo = Integer.parseInt(number.group()); } catch (NumberFormatException ignored) {}
+                JsonObject episode = new JsonObject();
+                episode.addProperty("id", sourceUrl + "#episode=" + (episodes.size() + 1));
+                episode.addProperty("title", title);
+                episode.addProperty("sourceUrl", sourceUrl);
+                episode.addProperty("playbackUrl", mediaUri.toString());
+                episode.addProperty("mimeType", mimeType);
+                episode.addProperty("lineId", line);
+                episode.addProperty("sourceIndex", source.get("_sourceIndex").getAsInt());
+                episode.addProperty("episodeNo", episodeNo);
+                episodes.add(episode);
+            } catch (Exception ignored) {}
+        }
+        if (episodes.isEmpty()) throw new IllegalArgumentException("API 选集没有可播放媒体");
+        out.add("episodes", episodes);
+        JsonArray warnings = new JsonArray();
+        warnings.add("直链未经过浏览器播放验证，跨域权限由视频站点决定");
+        out.add("warnings", warnings);
+        return out;
     }
     private static String detailSummary(Document doc) {
         if (doc.select("h1").size() == 1) {
@@ -433,7 +646,7 @@ final class SubscriptionSourceEngine {
             headers.addProperty("User-Agent", agent);
         }
         if (!str(match, "cookies").isBlank()) warnings.add("此来源可能需要额外授权，失败时请选择其他线路。");
-        JsonObject out = new JsonObject(); out.addProperty("playbackUrl", media); out.addProperty("mimeType", media.contains(".m3u8") ? "application/x-mpegURL" : media.contains(".webm") ? "video/webm" : "video/mp4"); out.addProperty("sourceIndex", source.get("_sourceIndex").getAsInt()); out.add("requestHeaders", headers); out.add("warnings", warnings); return out;
+        JsonObject out = new JsonObject(); out.addProperty("playbackUrl", media); out.addProperty("mimeType", media.contains(".m3u8") ? "application/x-mpegURL" : media.contains(".mpd") ? "application/dash+xml" : media.contains(".webm") ? "video/webm" : media.contains(".mkv") ? "video/x-matroska" : "video/mp4"); out.addProperty("sourceIndex", source.get("_sourceIndex").getAsInt()); out.add("requestHeaders", headers); out.add("warnings", warnings); return out;
     }
 
     private static String staticPlayerUrl(String html) {

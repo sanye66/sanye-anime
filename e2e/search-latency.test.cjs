@@ -45,3 +45,88 @@ test('fast complete results render before preferred results; repeat search reuse
     await browser.close()
   }
 })
+
+test('搜索结果空闲预热外部详情，点击观看复用同一请求', { timeout: 20000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    let previewRequests = 0
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url())
+      if (url.pathname.endsWith('/search/external')) {
+        return route.fulfill({ json: { code: 0, data: [{
+          title: '后台预热测试作品',
+          sourceUrl: 'https://www.yhdmtv.cc/p/9911/153/0',
+          type: '电视动画',
+        }] } })
+      }
+      if (url.pathname.endsWith('/anime/external-preview')) {
+        previewRequests++
+        return route.fulfill({ json: { code: 0, data: {
+          title: '后台预热测试作品',
+          originalTitle: '',
+          type: '电视动画',
+          tags: [],
+          sourceUrl: 'https://www.yhdmtv.cc/p/9911/153/0',
+          episodes: [{
+            id: 'ep1',
+            title: '第 1 集',
+            playbackUrl: 'https://media.example.test/background.m3u8',
+            mimeType: 'application/vnd.apple.mpegurl',
+          }],
+        } } })
+      }
+      return route.fulfill({ json: { code: 0, data: { items: [], page: 1, size: 20, total: 0, totalPages: 0 } } })
+    })
+    await page.route('https://media.example.test/**', route => route.fulfill({
+      contentType: 'application/vnd.apple.mpegurl',
+      body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-ENDLIST\n',
+    }))
+
+    const previewResponse = page.waitForResponse(response => response.url().includes('/anime/external-preview'), { timeout: 4000 })
+    await page.goto(`${process.env.BASE ?? 'http://127.0.0.1:4173'}/search?keyword=${encodeURIComponent('后台预热测试作品')}`)
+    await page.getByText('后台预热测试作品', { exact: true }).waitFor()
+    await previewResponse
+    assert.equal(previewRequests, 1)
+
+    await page.getByRole('link', { name: '直接观看', exact: true }).click()
+    await page.waitForURL(url => url.pathname === '/watch/external')
+    await page.waitForTimeout(250)
+    assert.equal(previewRequests, 1, '详情页必须复用后台预热请求或缓存')
+  } finally {
+    await browser.close()
+  }
+})
+
+test('成功搜索结果在页面重载后复用两分钟本地缓存', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    let requests = 0
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url())
+      if (!url.pathname.endsWith('/search/external')) {
+        return route.fulfill({ json: { code: 0, data: { items: [], page: 1, size: 20, total: 0, totalPages: 0 } } })
+      }
+      requests++
+      return route.fulfill({ json: { code: 0, data: [{
+        title: '持久缓存测试作品',
+        sourceUrl: 'https://www.yhdmtv.cc/p/8822/153/0',
+        type: '电视动画',
+      }] } })
+    })
+    const url = `${process.env.BASE ?? 'http://127.0.0.1:4173'}/search?keyword=${encodeURIComponent('持久缓存测试作品')}`
+    await page.goto(url)
+    await page.getByText('持久缓存测试作品', { exact: true }).waitFor()
+    await page.waitForTimeout(100)
+    const firstLoadRequests = requests
+    assert.equal(firstLoadRequests, 2)
+
+    await page.reload()
+    await page.getByText('持久缓存测试作品', { exact: true }).waitFor()
+    await page.waitForTimeout(150)
+    assert.equal(requests, firstLoadRequests, '页面重载后两分钟缓存内不得再次请求外部搜索')
+  } finally {
+    await browser.close()
+  }
+})

@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { publicApi } from '@/api/public'
 import type { AnimeCard } from '@/api/types'
 import { animeCatalog, isSupportedAnimeId } from '@/data/animeCatalog'
+import { catalogSnapshotAsOf } from '@/data/bundledCatalog'
 import OfficialShell from '@/components/officialShell.vue'
 
 const loading = ref(false)
@@ -19,6 +20,8 @@ const displayPicks = computed(() => {
         .slice(0, 3)
         .map((item) => ({ slug: item.slug, title: item.title, tags: item.tags.slice(0, 2), score: item.popularity }))
 })
+const usingBundledPicks = computed(() => failed.value
+  || !(Array.isArray(picks.value) && picks.value.some(item => isSupportedAnimeId(item.id))))
 
 /** 加载官网公开精选，失败时保留本地演示数据。 */
 async function load() {
@@ -91,7 +94,7 @@ void load()
           <small>{{ item.tags.join(' · ') }} · ★ {{ item.score }}</small>
         </RouterLink>
       </div>
-      <p v-if="failed" class="official-fallback">加载失败，当前为演示内容。</p>
+      <p v-if="usingBundledPicks && !loading" class="official-fallback">接口未返回可展示精选，当前为随包演示精选 · 目录快照 {{ new Date(catalogSnapshotAsOf).toLocaleDateString('zh-CN') }} · 非实时。</p>
     </section>
   </OfficialShell>
 </template>

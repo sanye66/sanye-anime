@@ -24,7 +24,7 @@ public class SanyePlayerPlugin extends Plugin {
 
     @PluginMethod
     public void getSystemPlaybackCapabilities(PluginCall call) {
-        call.resolve(new JSObject().put("supported", true));
+        call.resolve(new JSObject().put("supported", true).put("backgroundPlayback", true));
     }
 
     @PluginMethod
@@ -44,7 +44,10 @@ public class SanyePlayerPlugin extends Plugin {
                     }
                     if (systemPlayback != null) systemPlayback.close();
                     systemPlayback = new SystemPlaybackController(activity, id,
-                        event -> notifyListeners("systemPlaybackAction", event), foreground);
+                        event -> notifyListeners("systemPlaybackAction", event), foreground,
+                        Boolean.TRUE.equals(call.getBoolean("allowBackgroundPlayback")));
+                } else {
+                    systemPlayback.setAllowBackground(Boolean.TRUE.equals(call.getBoolean("allowBackgroundPlayback")));
                 }
                 boolean accepted = systemPlayback.update(call.getString("title", "sanye_anime"),
                     call.getString("episode", ""), call.getDouble("duration", 0.0), call.getDouble("position", 0.0),
@@ -189,6 +192,51 @@ public class SanyePlayerPlugin extends Plugin {
             }
             call.resolve(new JSObject());
         });
+    }
+
+    /** WebView 播放页的外部播放入口；请求头和本地字幕不会静默丢弃。 */
+    @PluginMethod
+    public void openExternalPlayback(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("播放窗口不可用", "E_PLAYER_WINDOW");
+            return;
+        }
+        try {
+            java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+            JSObject supplied = call.getObject("requestHeaders");
+            if (supplied != null) {
+                java.util.Iterator<String> keys = supplied.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    Object value = supplied.get(key);
+                    if (!(value instanceof String)) throw new IllegalArgumentException("媒体请求头必须为字符串");
+                    headers.put(key, (String) value);
+                }
+            }
+            headers = Media3PlaybackPolicy.requestHeaders(headers);
+            android.net.Uri uri = android.net.Uri.parse(Media3PlaybackPolicy.externalPlaybackUri(
+                    call.getString("url", ""), headers).toString());
+            String mime = Media3PlaybackPolicy.externalPlaybackMimeType(call.getString("mimeType", ""));
+            android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW)
+                    .setDataAndType(uri, mime)
+                    .putExtra(android.content.Intent.EXTRA_TITLE, call.getString("title", "正在播放"));
+            if (intent.resolveActivity(activity.getPackageManager()) == null) {
+                call.reject("未找到可打开此视频的外部播放器", "E_EXTERNAL_PLAYER_MISSING");
+                return;
+            }
+            activity.runOnUiThread(() -> {
+                try {
+                    activity.startActivity(android.content.Intent.createChooser(intent, "选择外部播放器"));
+                    call.resolve(new JSObject().put("accepted", true));
+                } catch (Exception failure) {
+                    call.reject("外部播放器暂时不可用", "E_EXTERNAL_PLAYER", failure);
+                }
+            });
+        } catch (Exception failure) {
+            call.reject(failure.getMessage() == null ? "外部播放器暂时不可用" : failure.getMessage(),
+                    "E_EXTERNAL_PLAYER_SOURCE", failure);
+        }
     }
 
     /**

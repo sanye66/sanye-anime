@@ -3,6 +3,7 @@ package com.sanye.admin.common.utils.file;
 import java.io.ByteArrayInputStream;
 import java.io.FileInputStream;
 import java.io.InputStream;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLConnection;
 import java.util.Arrays;
@@ -69,7 +70,7 @@ public class ImageUtils
             if (url.startsWith("http"))
             {
                 // 网络地址
-                URL urlObj = new URL(url);
+                URL urlObj = URI.create(url).toURL();
                 URLConnection urlConnection = urlObj.openConnection();
                 urlConnection.setConnectTimeout(30 * 1000);
                 urlConnection.setReadTimeout(60 * 1000);

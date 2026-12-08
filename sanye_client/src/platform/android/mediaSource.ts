@@ -1,4 +1,12 @@
-export type MediaType = 'hls' | 'mp4'
+export type MediaType = 'hls' | 'dash' | 'mp4' | 'webm' | 'mkv'
+
+export function nativeMediaMimeType(type: MediaType) {
+  if (type === 'hls') return 'application/x-mpegURL'
+  if (type === 'dash') return 'application/dash+xml'
+  if (type === 'webm') return 'video/webm'
+  if (type === 'mkv') return 'video/x-matroska'
+  return 'video/mp4'
+}
 
 /** 只接收可直接送入 video 的资源；作品网页和第三方 iframe 不视为媒体。 */
 export function mediaType(url: string): MediaType | null {
@@ -23,7 +31,10 @@ function classify(url: string, allowQuery: boolean, fallback: MediaType | null =
       (!allowQuery && /^[\d.]+$/.test(host)) || host.includes(':')) return null
     const resource = `${parsed.pathname}${parsed.search}`
     if (/\.m3u8(?:$|[^\w])/i.test(resource) || /(?:^|[?&])(?:format|type)=(?:hls|m3u8)(?:&|$)/i.test(parsed.search)) return 'hls'
+    if (/\.mpd(?:$|[^\w])/i.test(resource) || /(?:^|[?&])(?:format|type)=dash(?:&|$)/i.test(parsed.search)) return 'dash'
     if (/\.mp4(?:$|[^\w])/i.test(resource)) return 'mp4'
+    if (/\.webm(?:$|[^\w])/i.test(resource)) return 'webm'
+    if (/\.mkv(?:$|[^\w])/i.test(resource)) return 'mkv'
     return fallback
   } catch {
     // 无法解析的地址不是可播放资源。

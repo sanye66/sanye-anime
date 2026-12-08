@@ -47,9 +47,9 @@ public class HomeAggregationService {
         this.emptyTtl = Duration.ofSeconds(emptyTtlSeconds);
     }
 
-    /** 读取首页缓存；缓存失效时按 tab 单飞回源，并处理线程中断和异步异常。 */
-    public HomeResponse home(String tab, Supplier<HomeResponse> loader) {
-        String key = "home:" + tab;
+    /** 读取首页缓存；缓存失效时按规范标签单飞回源，并处理线程中断和异步异常。 */
+    public HomeResponse home(HomeTab tab, Supplier<HomeResponse> loader) {
+        String key = "home:" + tab.name();
         homeMetrics.request();
         Optional<String> cached = cache.get(key);
         if (cached.isPresent()) {
@@ -87,10 +87,24 @@ public class HomeAggregationService {
         }
     }
 
+    /** 保留字符串入口供内部兼容调用；所有路径仍使用同一规范化缓存键。 */
+    public HomeResponse home(String tab, Supplier<HomeResponse> loader) {
+        return home(HomeTab.parse(tab), loader);
+    }
+
     /** 删除指定标签首页缓存，使管理端内容修改尽快对外生效。 */
     public void invalidate(String tab) {
-        cache.delete("home:" + tab);
-        log.info("首页缓存失效 tab={}", tab);
+        HomeTab requested = HomeTab.parse(tab);
+        cache.delete("home:" + requested.name());
+        log.info("首页缓存失效 tab={}", requested.name());
+    }
+
+    /** 内容写入会同时影响三个标签，因此统一失效全部首页缓存。 */
+    public void invalidateAll() {
+        for (HomeTab tab : HomeTab.values()) {
+            cache.delete("home:" + tab.name());
+        }
+        log.info("首页缓存全部失效");
     }
 
     /** 执行一次回源并按空结果、随机抖动策略写入缓存。 */

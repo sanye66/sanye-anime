@@ -5,8 +5,10 @@ final class Media3VideoMetrics {
     int height = -1;
     float fps = -1;
     int bitrate = -1;
-    long droppedFrames;
+    volatile long droppedFrames;
+    volatile long renderingDroppedFrames;
     String decoder = "";
+    volatile String enhancementBackend = "";
     private long seekStarted = -1;
     volatile long seekLatencyMs = -1;
 
@@ -17,7 +19,15 @@ final class Media3VideoMetrics {
         bitrate = newBitrate;
     }
 
-    void dropped(int count) { droppedFrames += Math.max(0, count); }
+    void dropped(int count) {
+        dropped(count, true);
+    }
+
+    void dropped(int count, boolean rendering) {
+        int safeCount = Math.max(0, count);
+        droppedFrames += safeCount;
+        if (rendering) renderingDroppedFrames += safeCount;
+    }
     synchronized void seeking(long now) { seekStarted = now; seekLatencyMs = -1; }
     synchronized void rendered(long now) {
         if (seekStarted >= 0) {

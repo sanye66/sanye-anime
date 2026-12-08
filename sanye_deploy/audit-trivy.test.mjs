@@ -156,9 +156,9 @@ test('真实报告存在时复核登记是否仍然对齐', t => {
   assert.equal(result.stale.length, 0)
 })
 
-test('真实豁免登记文件里 trivy 条目字段完整', () => {
+test('真实豁免登记文件里的 trivy 条目字段完整，允许修复后登记清空', () => {
   const trivyEntries = loadExemptions().filter((entry) => entry.source === 'trivy')
-  assert.ok(trivyEntries.length >= 1)
+  assert.ok(Array.isArray(trivyEntries))
   for (const entry of trivyEntries) {
     assert.match(entry.advisory, /^CVE-/, `${entry.advisory} 应为 CVE 编号`)
     assert.ok(entry.package && entry.reason && entry.reviewBy, `trivy 豁免 ${entry.advisory} 字段不完整`)

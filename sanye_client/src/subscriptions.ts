@@ -123,8 +123,43 @@ export function parseSubscription(content: string): SubscriptionSource[] {
       ...(source.factoryId === 'sanye-retired' ? { retired: true } : {}) }
   })
 }
+/** 本地规则编辑器与文件导入共用的校验入口；只解析本机内容，不访问共享规则仓库。 */
+export function validateSubscriptionContent(content: string): SubscriptionSource[] {
+  return parseSubscription(content.trim())
+}
+/**
+ * 保存本机编辑后的规则并重新计算来源身份。
+ * 当来源名称、站点或可用规则发生变化时沿用统一的选择保留逻辑，不会自动换到另一站点。
+ */
+export function updateSubscriptionContent(url: string, content: string, name?: string): Subscription {
+  url = subscriptionUrl(url)
+  const current = subscriptionState.value.items.find(item => item.url === url)
+  if (!current) throw new Error('订阅不存在，请刷新后再编辑。')
+  const nextContent = pruneSubscriptionContent(url, content.trim())
+  const sources = validateSubscriptionContent(nextContent)
+  const nextItem: Subscription = {
+    ...current,
+    name: name?.trim().slice(0, 80) || current.name,
+    content: nextContent,
+    sources,
+    updatedAt: Date.now(),
+  }
+  const items = subscriptionState.value.items.map(item => item.url === url ? nextItem : item)
+  persist({ ...subscriptionState.value, ...retainSourceSelection(items), items })
+  return nextItem
+}
+/** 导出单个订阅的原始规则，便于离线备份、外部审阅和重新导入。 */
+export function exportSubscriptionContent(url: string): string {
+  url = subscriptionUrl(url)
+  const item = subscriptionState.value.items.find(entry => entry.url === url)
+  if (!item?.content) throw new Error('这个订阅还没有可导出的规则，请先刷新。')
+  return item.content
+}
 export interface SubscriptionChoice { url: string; sourceIndex: number; name: string; subscriptionName: string; recommended: boolean }
-function sourceReady(source?: Pick<SubscriptionSource, 'factoryId' | 'version'>) { return source?.factoryId === 'web-selector' && source.version === 2 }
+function sourceReady(source?: Pick<SubscriptionSource, 'factoryId' | 'version'>) {
+  return source?.factoryId === 'web-selector' && source.version === 2
+    || source?.factoryId === 'web-json-api' && source.version === 1
+}
 // 默认合集只提供本轮模拟器实际解码并连续播放的站点；保留正文和原索引用于历史恢复。
 const verifiedDefaultSources = new Set(['wedm'])
 // 默认来源的真实分页目录；保留远端规则的原索引，历史记录仍指向同一站点。
@@ -158,7 +193,43 @@ function sourceSelectable(item: Subscription | undefined, index: number) {
   return sourceReady(source) && (item?.url !== defaults[0].url || verifiedDefaultSources.has(source!.name))
 }
 function firstSourceIndex(item?: Subscription) { return item?.sources.findIndex((_, index) => sourceSelectable(item, index)) ?? -1 }
-function load(): { items: Subscription[]; active: string; activeSourceIndex: number } {
+export function sourceIdentities(item?: Subscription): Array<string | undefined> {
+  if (!item?.content) return []
+  try {
+    return JSON.parse(item.content).exportedMediaSourceDataList.mediaSources.map((source: {
+      factoryId: string
+      arguments: { name: string; searchConfig?: { searchUrl?: string }; apiConfig?: { searchUrl?: string; sourceTemplate?: string } }
+    }) => {
+      try {
+        const config = source.factoryId === 'web-json-api' ? source.arguments.apiConfig : source.arguments.searchConfig
+        const endpoint = new URL(config?.searchUrl || '')
+        if (endpoint.protocol !== 'https:' && endpoint.protocol !== 'http:') return undefined
+        const template = source.factoryId === 'web-json-api' && config && 'sourceTemplate' in config
+          ? new URL(String(config.sourceTemplate || '').replace('{source}', 'source')).origin
+          : ''
+        return JSON.stringify([source.factoryId, source.arguments.name, endpoint.origin, template])
+      } catch { return undefined }
+    })
+  } catch { return [] }
+}
+function retainSourceSelection(items: Subscription[]) {
+  const state = subscriptionState.value
+  if (!state.active || state.sourceSelectionRequired) {
+    return { activeSourceIndex: state.activeSourceIndex, sourceSelectionRequired: state.sourceSelectionRequired }
+  }
+  const previous = state.items.find(item => item.url === state.active)
+  const next = items.find(item => item.url === state.active)
+  if (previous === next) return { activeSourceIndex: state.activeSourceIndex, sourceSelectionRequired: false }
+  if (state.activeSourceIndex < 0) return { activeSourceIndex: firstSourceIndex(next), sourceSelectionRequired: false }
+  const identities = sourceIdentities(previous)
+  const identity = identities[state.activeSourceIndex]
+  const nextIdentities = sourceIdentities(next)
+  const index = identity ? nextIdentities.indexOf(identity) : -1
+  const valid = !!identity && identities.filter(value => value === identity).length === 1
+    && nextIdentities.filter(value => value === identity).length === 1 && sourceSelectable(next, index)
+  return { activeSourceIndex: valid ? index : -1, sourceSelectionRequired: !valid }
+}
+function load(): { items: Subscription[]; active: string; activeSourceIndex: number; sourceSelectionRequired: boolean } {
   try {
     const data = JSON.parse(localStorage.getItem(key) || 'null')
     if (!Array.isArray(data?.items) || data.items.length > 20) throw new Error()
@@ -181,14 +252,15 @@ function load(): { items: Subscription[]; active: string; activeSourceIndex: num
     }
     const active = items.some((item: Subscription) => item.url === data.active) ? data.active : ''
     const item = items.find(item => item.url === active)
-    const activeSourceIndex = active && Number.isInteger(data.activeSourceIndex) && sourceSelectable(item, data.activeSourceIndex)
+    const sourceSelectionRequired = !!active && data.sourceSelectionRequired === true
+    const activeSourceIndex = sourceSelectionRequired ? -1 : active && Number.isInteger(data.activeSourceIndex) && sourceSelectable(item, data.activeSourceIndex)
       ? data.activeSourceIndex : firstSourceIndex(item)
-    const migrated = { items, active, activeSourceIndex }
+    const migrated = { items, active, activeSourceIndex, sourceSelectionRequired }
     try { localStorage.setItem(key, JSON.stringify(migrated)) } catch {}
     return migrated
   } catch {
     try { localStorage.setItem(sitePresetKey, '1') } catch {}
-    return { items: [...defaults, fengchePreset(), gongheguoPreset()], active: '', activeSourceIndex: -1 }
+    return { items: [...defaults, fengchePreset(), gongheguoPreset()], active: '', activeSourceIndex: -1, sourceSelectionRequired: false }
   }
 }
 export const subscriptionState = ref(load())
@@ -203,7 +275,7 @@ export function subscriptionNeedsRefresh(item: Subscription) {
 }
 /** 以完整配置隔离搜索缓存；同一地址刷新后也不能继续使用旧规则。 */
 export function activeSubscription() {
-  return subscriptionState.value.items.find(item => item.url === subscriptionState.value.active && item.content)
+  return subscriptionState.value.items.find(item => item.url === subscriptionState.value.active && (item.content || subscriptionState.value.sourceSelectionRequired))
 }
 export function activeSubscriptionContent() { return activeSubscription()?.content || '' }
 export function activeSubscriptionSourceIndex() { return subscriptionState.value.activeSourceIndex }
@@ -222,25 +294,87 @@ export interface SubscriptionHit {
   title: string; sourceUrl: string; coverUrl?: string; summary?: string
   sourceIndex: number; kind?: 'web' | 'resource'; resourceUrl?: string
 }
+export interface SavedSubscriptionContext {
+  subscriptionUrl: string
+  sourceIndex: number
+  generation: string
+}
+const generationCache = new WeakMap<Subscription, { content?: string; updatedAt?: number; generation: string }>()
+export function savedSubscriptionGeneration(item: Subscription): string {
+  const cached = generationCache.get(item)
+  if (cached && cached.content === item.content && cached.updatedAt === item.updatedAt) return cached.generation
+  let hash = 2166136261
+  let second = 5381
+  for (const character of item.content || '') {
+    hash = Math.imul(hash ^ character.charCodeAt(0), 16777619)
+    second = Math.imul(second, 33) ^ character.charCodeAt(0)
+  }
+  const generation = `${item.updatedAt || 0}:${hash >>> 0}:${second >>> 0}`
+  generationCache.set(item, { content: item.content, updatedAt: item.updatedAt, generation })
+  return generation
+}
+export function savedSubscriptionContexts() {
+  const web = subscriptionChoices().flatMap(choice => {
+    const item = subscriptionState.value.items.find(item => item.url === choice.url)
+    return item?.content ? [{ subscriptionUrl: choice.url, sourceIndex: choice.sourceIndex,
+      generation: savedSubscriptionGeneration(item), sourceName: choice.name, subscriptionName: choice.subscriptionName }] : []
+  })
+  return [...web, ...subscriptionState.value.items.flatMap(item => item.content ? item.sources.flatMap((source, sourceIndex) =>
+    source.factoryId === 'rss' && source.version === 1 && !source.retired
+      ? [{ subscriptionUrl: item.url, sourceIndex, generation: savedSubscriptionGeneration(item), sourceName: source.name, subscriptionName: item.name }] : []) : [])]
+}
+export function validateSavedSubscriptionContext(context: SavedSubscriptionContext): Subscription {
+  const item = subscriptionState.value.items.find(item => item.url === context.subscriptionUrl)
+  const source = item?.sources[context.sourceIndex]
+  if (!item?.content || !Number.isInteger(context.sourceIndex) || !(sourceSelectable(item, context.sourceIndex) || source?.factoryId === 'rss' && source.version === 1)
+    || context.generation !== savedSubscriptionGeneration(item)) throw new Error('来源已变更，请重新搜索。')
+  return item
+}
+export async function searchSavedSubscription(keyword: string, context: SavedSubscriptionContext, options?: import('./api/http').RequestOptions): Promise<SubscriptionHit[]> {
+  const item = validateSavedSubscriptionContext(context)
+  const hits = await http.post<Array<SubscriptionHit & { type?: string }>>('/search/subscription/search', {
+    content: item.content, keyword, sourceIndex: context.sourceIndex,
+  }, { ...options, timeout: options?.timeout ?? 15_000, retries: 0 })
+  options?.signal?.throwIfAborted()
+  validateSavedSubscriptionContext(context)
+  return hits.map(hit => ({ ...hit, type: undefined, sourceIndex: context.sourceIndex, kind: hit.type === 'resource' ? 'resource' : 'web' }))
+}
 export async function searchSubscription(keyword: string, options?: import('./api/http').RequestOptions): Promise<SubscriptionHit[]> {
+  if (subscriptionState.value.sourceSelectionRequired) throw new Error('来源已变更，请重新选择一个可用来源。')
   const item = activeSubscription()
   if (!item?.content) return []
   const sourceIndex = activeSubscriptionSourceIndex()
-  // 没有可选网页规则时仅检索 RSS 资源，不能借用订阅内其他网页规则。
+  // 没有可选在线规则时仅检索 RSS 资源，不能借用订阅内其他在线规则。
   const hits = await http.post<Array<SubscriptionHit & { type?: string }>>('/search/subscription/search', {
     content: item.content, keyword, sourceIndex,
   }, { ...options, timeout: options?.timeout ?? 40_000, retries: 0 })
   return hits.map(hit => ({ ...hit, type: undefined, sourceIndex: sourceIndex >= 0 ? sourceIndex : 0, kind: hit.type === 'resource' ? 'resource' : 'web' }))
 }
-export async function previewSubscription(sourceUrl: string, sourceIndex: number, options?: import('./api/http').RequestOptions, title?: string) {
-  const item = activeSubscription()
+export async function previewSubscription(sourceUrl: string, sourceIndex: number, options?: import('./api/http').RequestOptions, title?: string, context?: SavedSubscriptionContext) {
+  if (!context && subscriptionState.value.sourceSelectionRequired) throw new Error('来源已变更，请重新选择一个可用来源。')
+  const scope = activeSubscriptionScope()
+  const item = context ? validateSavedSubscriptionContext(context) : activeSubscription()
   if (!item?.content) throw new Error('请重新选择订阅。')
-  return http.post<import('./api/anime').AnimeUrlPreviewResult>('/search/subscription/preview', { content: item.content, sourceIndex, sourceUrl, title }, { ...options, timeout: options?.timeout ?? 30_000, retries: 0 })
+  if (context && !sourceSelectable(item, sourceIndex)) throw new Error('资源订阅不支持在线播放。')
+  if (context ? sourceIndex !== context.sourceIndex : sourceIndex !== activeSubscriptionSourceIndex()) throw new Error('订阅来源已改变')
+  const result = await http.post<import('./api/anime').AnimeUrlPreviewResult>('/search/subscription/preview', { content: item.content, sourceIndex, sourceUrl, title }, { ...options, timeout: options?.timeout ?? 30_000, retries: 0 })
+  options?.signal?.throwIfAborted()
+  if (context) validateSavedSubscriptionContext(context)
+  else if (scope !== activeSubscriptionScope()) throw new Error('订阅来源已改变')
+  return result
 }
-export async function resolveSubscription(sourceUrl: string, sourceIndex: number, options?: import('./api/http').RequestOptions) {
-  const item = activeSubscription()
+export async function resolveSubscription(sourceUrl: string, sourceIndex: number, options?: import('./api/http').RequestOptions, context?: SavedSubscriptionContext) {
+  if (!context && subscriptionState.value.sourceSelectionRequired) throw new Error('来源已变更，请重新选择一个可用来源。')
+  const scope = activeSubscriptionScope()
+  const item = context ? validateSavedSubscriptionContext(context) : activeSubscription()
   if (!item?.content) throw new Error('请重新选择订阅。')
-  return http.post<{ url: string; mimeType: string; warnings?: string[] }>('/search/subscription/resolve', { content: item.content, sourceIndex, sourceUrl }, { ...options, timeout: options?.timeout ?? 30_000, retries: 0 })
+  if (context && !sourceSelectable(item, sourceIndex)) throw new Error('资源订阅不支持在线播放。')
+  if (context ? sourceIndex !== context.sourceIndex : sourceIndex !== activeSubscriptionSourceIndex()) throw new Error('订阅来源已改变')
+  const result = await http.post<{ url: string; mimeType: string; warnings?: string[] }>('/search/subscription/resolve', { content: item.content, sourceIndex, sourceUrl }, { ...options, timeout: options?.timeout ?? 30_000, retries: 0 })
+  options?.signal?.throwIfAborted()
+  if (context) validateSavedSubscriptionContext(context)
+  else if (scope !== activeSubscriptionScope()) throw new Error('订阅来源已改变')
+  return result
 }
 function persist(next: typeof subscriptionState.value) {
   localStorage.setItem(key, JSON.stringify(next))
@@ -267,9 +401,8 @@ export async function refreshSubscription(url: string, name?: string) {
   const items = subscriptionState.value.items
   const existing = items.some(entry => entry.url === url)
   if (!existing && items.length >= 20) throw new Error('最多保存 20 个订阅')
-  const selectedIndex = subscriptionState.value.activeSourceIndex
-  const activeSourceIndex = subscriptionState.value.active === url && !sourceSelectable(item, selectedIndex) ? firstSourceIndex(item) : selectedIndex
-  persist({ ...subscriptionState.value, activeSourceIndex, items: existing ? items.map(entry => entry.url === url ? item : entry) : [...items, item] })
+  const nextItems = existing ? items.map(entry => entry.url === url ? item : entry) : [...items, item]
+  persist({ ...subscriptionState.value, ...retainSourceSelection(nextItems), items: nextItems })
   })()
   refreshes.set(url, refresh)
   try { await refresh }
@@ -301,13 +434,14 @@ export function addSitePreset(url: string, name?: string): boolean {
 }
 export function selectSubscription(url: string, sourceIndex?: number) {
   if (url && !subscriptionState.value.items.some(item => item.url === url)) throw new Error('订阅不存在。')
+  if (url && url === subscriptionState.value.active && subscriptionState.value.sourceSelectionRequired && sourceIndex === undefined) throw new Error('来源已变更，请重新选择一个可用来源。')
   const item = subscriptionState.value.items.find(item => item.url === url)
   const index = url ? sourceIndex ?? firstSourceIndex(item) : -1
   if (url && sourceIndex !== undefined && (!Number.isInteger(index) || !sourceSelectable(item, index))) throw new Error('来源不可用，请重新选择。')
-  persist({ ...subscriptionState.value, active: url, activeSourceIndex: index })
+  persist({ ...subscriptionState.value, active: url, activeSourceIndex: index, sourceSelectionRequired: false })
 }
 export function removeSubscription(url: string) {
-  persist({ ...subscriptionState.value, items: subscriptionState.value.items.filter(item => item.url !== url), active: subscriptionState.value.active === url ? '' : subscriptionState.value.active, activeSourceIndex: subscriptionState.value.active === url ? -1 : subscriptionState.value.activeSourceIndex })
+  persist({ ...subscriptionState.value, items: subscriptionState.value.items.filter(item => item.url !== url), active: subscriptionState.value.active === url ? '' : subscriptionState.value.active, activeSourceIndex: subscriptionState.value.active === url ? -1 : subscriptionState.value.activeSourceIndex, sourceSelectionRequired: subscriptionState.value.active === url ? false : subscriptionState.value.sourceSelectionRequired })
 }
 /** 备份合并不删除本机订阅，不覆盖较新的缓存，也不自动切换当前来源。 */
 export function mergeSubscriptionBackup(items: Subscription[]) {
@@ -321,5 +455,6 @@ export function mergeSubscriptionBackup(items: Subscription[]) {
     merged.set(url, { url, name: input.name.slice(0, 80), content, updatedAt: input.updatedAt, sources })
   }
   if (merged.size > 20) throw new Error('合并后订阅超过 20 个，请先整理本机订阅。')
-  persist({ ...subscriptionState.value, items: [...merged.values()] })
+  const nextItems = [...merged.values()]
+  persist({ ...subscriptionState.value, ...retainSourceSelection(nextItems), items: nextItems })
 }

@@ -2,11 +2,47 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.6 |
+| 文档版本 | v2.19 |
 | 文档状态 | 基线（测试体系唯一基准） |
 | 唯一基准 | 是（测试分层、门禁、报告体系） |
-| 关联文档 | [质量门禁](./quality-gates.md)、[按板块测试方案](./module-dev-test-plan.md)、[接口测试报告](./interface-test-report.md)、[按钮可用性报告](./button-test-report.md)、[开发任务清单](./development-tasks.md) |
-| 更新时间 | 2026-10-13 |
+| 关联文档 | [质量门禁](./quality-gates.md)、[按板块测试方案](./module-dev-test-plan.md)、[PC 与安卓前后端分功能测试用例](./pc-android-test-cases.md)、[后端测试报告（2026-11-05）](./backend-test-report-2026-11-05.md)、[接口测试报告](./interface-test-report.md)、[按钮可用性报告](./button-test-report.md)、[开发任务清单](./development-tasks.md) |
+| 更新时间 | 2026-11-09 |
+
+更新记录：2026-11-09，v2.19，新增客户端优化专项测试与分类矩阵。PC 新增本地存储/清单/诊断/能力/请求头纯逻辑、故障恢复矩阵和 30 分钟长播脚本；Android 新增路由、生命周期、本地数据策略，并把 55 个确定性测试登记为 CI、7 个设备/真实来源/固定版对比测试登记为 `manual-live`。完整 Android 前端 232 项中 231 通过、1 项既有跳过、0 失败；PC E2E 32/32、桌面 91/91、Gradle 184 项通过。环境项未运行时不记作通过。
+
+更新记录：2026-11-06，v2.6，客户端路由预取新增纯状态机测试并接入完整 CI。测试覆盖同一路由在途去重、成功后复用和失败后重试，完整 `pnpm e2e:ci` 增至 31 个脚本且全部通过；生产构建和类型检查通过。同步删除无调用遗留 CSS，客户端入口 74.5/75 KiB gzip。测试只证明状态机、主链路和构建预算，真实弱网分块重试耗时及代理/CDN 故障仍待专门环境。
+
+更新记录：2026-11-06，v2.7，新增 HLS 过期分片清扫和低内存页面配置门禁。完整 `pnpm e2e:ci` 增至 32 个脚本，新增用例在生产预览中验证详情页真实 HLS 会话采用 2 GiB 档的 32 MiB 缓冲/缓存；纯缓存测试覆盖过期未复访项释放与热项保留。该结果不替代真实低内存设备、整集长播和系统内存压力。
+
+更新记录：2026-11-06，v2.8，在既有播放连续性脚本中增加邻集 HLS 清单预取状态机。测试验证同目标在途去重、新目标取消旧目标、播放器销毁中止当前请求；`playback-continuity` 6/6，完整 `pnpm e2e:ci` 保持 32 个脚本。真实 CDN 弱网首帧收益和连接竞争仍需环境矩阵。
+
+更新记录：2026-11-06，v2.9，扩展邻集清单预取测试到响应体预算。模拟分块累计超过 1 MiB 后，必须停止下一次读取并取消响应体；`playback-continuity` 7/7，完整 `pnpm e2e:ci` 保持 32 个脚本。该结论证明本地资源边界，不替代真实 CDN 弱网首帧和异常响应验收。
+
+更新记录：2026-11-06，v2.10，新增 HLS 恢复额度状态机测试。网络与解码各限一次恢复，连续稳定播放 30 秒后补充；30 秒以内的短稳定窗口、10 秒跳播和 2 秒采样间隔都不会错误补充额度。`hls-playback-policy` 3/3，完整 `pnpm e2e:ci` 保持 32 个脚本。
+
+更新记录：2026-11-06，v2.11，新增弹幕请求生命周期测试。旧请求超时不得中止新请求，关闭弹幕必须取消当前读取；`danmaku` 4/4，完整 `pnpm e2e:ci` 保持 32 个脚本。页面代次由客户端类型检查和完整页面回归覆盖。
+
+更新记录：2026-11-06，v2.12，扩展弹幕播放生命周期测试。暂停时不调度动画帧，播放时只保留一个回调；暂停、隐藏和定位会暂停现有动画，恢复后继续。`danmaku` 5/5，完整 `pnpm e2e:ci` 保持 32 个脚本。
+
+更新记录：2026-11-06，v2.13，新增媒体主机预热提示测试。验证 6 个来源上限、最旧来源淘汰、同源去重和销毁清理；`playback-continuity` 8/8，完整 `pnpm e2e:ci` 保持 32 个脚本。真实 CDN 预连接收益仍需网络环境验证。
+
+更新记录：2026-11-06，v2.14，扩展弹幕按需循环测试。播放中空集合不申请动画帧，评论耗尽后停止下一帧，载入与回退定位后恢复；`danmaku` 5/5，完整 `pnpm e2e:ci` 保持 32 个脚本。
+
+更新记录：2026-11-06，v2.15，新增高密度弹幕准入测试。180 条同时间戳评论首帧只创建 12 条，最终在屏数量不超过 160；`danmaku` 6/6，完整 `pnpm e2e:ci` 保持 32 个脚本。
+
+更新记录：2026-11-06，v2.16，新增 CPU 光流像素读取复用测试。连续 1080p 帧只创建一个画布与二维上下文，切换 720p 才重建；`player-policy` 18/18，完整 `pnpm e2e:ci` 保持 32 个脚本。
+
+更新记录：2026-11-06，v2.17，新增选集缓存边界测试。写入 35 个作品后仅保留最近 30 个有效键，最旧项淘汰，读取过期键立即删除；`playback-continuity` 9/9，完整 `pnpm e2e:ci` 保持 32 个脚本。
+
+更新记录：2026-11-06，v2.18，新增播放进度缓存边界测试。305 条历史进度清理后保留最近 300 条，过期项删除、当前项保留，损坏读取立即移除；`playback-continuity` 10/10，完整 `pnpm e2e:ci` 保持 32 个脚本。
+
+更新记录：2026-11-05，v2.0，登记[后端测试报告（2026-11-05）](./backend-test-report-2026-11-05.md)。共享后端 347 个用例和管理后端 43 个用例均无失败，6 个环境条件专项通过真实来源和独立 PostgreSQL 补齐；同时登记参数类型错误返回 `5001`、首页 `tab` 未生效、管理端空模块和构建告警。该报告区分本机桌面运行栈与完整网关/中间件环境，不将测试通过写成发布就绪。
+
+更新记录：2026-11-05，v1.9，增加 [PC 与安卓前后端分功能测试用例](./pc-android-test-cases.md)。新文档统一 PC 前端、安卓前端、安卓平台桥接和共享后端的功能、体验与速度用例，并规定 20 次样本、p95、失败长尾、相对基线回退超过 10% 判失败等执行口径；本文继续作为测试分层、门禁和报告体系唯一基准。
+
+更新记录：2026-11-05，v1.7，增加管理端目录元数据 UI 门禁。`pnpm test:admin-content` 从真实管理端构建启动 Vite Preview，以隔离接口验证语言、首播年份和季度回填及更新请求，1/1 通过；服务端目录/管理 JUnit 与 PC E2E 分别验证筛选、验证规则和页面兼容。
+
+更新记录：2026-11-05，v1.8，增加热门展示目录门禁。`catalog-discovery.test.cjs` 6/6 验证 30 部目录、24 部 `display-only` 来源、12 部分页、筛选和详情无播放入口；`android-theme-parity.test.cjs` 验证安卓首页 12 部热门资料与来源链接。完整 PC E2E 29 个脚本、Android UI/焦点/主题 9/9、类型检查和构建通过。
 
 ## 当前验证边界（2026-10-13）
 
@@ -34,10 +70,10 @@
 
 | 层 | 工具 | 执行时机 | 覆盖重点 | 数量基线 |
 | --- | --- | --- | --- | --- |
-| 单元测试 | JUnit 5 + Mockito | CI `mvn test` | 服务/存储/安全/工具逻辑、边界、错误码 | 各模块 surefire（当前 9 模块全过） |
+| 单元测试 | JUnit 5 + Mockito | CI `mvn test` | 服务/存储/安全/工具逻辑、边界、错误码、网关依赖与配置 | 共享后端 12 模块 359 项、管理后端 6 业务模块 64 项 |
 | 前端静态 | vue-tsc / pnpm build | CI | 类型错误、构建产物 | 三端通过 |
 | 冒烟测试 | smoke-local.ps1 | 本地联调/CI 可选 | 网关公开接口、AI SSE、权限、管理端代理 | 77 项 |
-| E2E | Playwright（`e2e/`） | 本地联调 | 客户端主链路、管理端闭环、降级 | 31 项主链路，专项见仓库脚本 |
+| E2E | Playwright（`e2e/`） | 本地联调 | 客户端主链路、管理端闭环与目录元数据编辑、降级 | 31 项主链路，专项见仓库脚本；管理端目录元数据 1/1 |
 | 接口体检 | interface-check.ps1 | 每次接口变更后 | 9 板块 60 项全接口 + 错误码 | 60 项 |
 | 按钮体检 | `e2e/e2e-buttons.mjs` | 前端 UI 变更后 | 客户端+管理端按钮可用性 | 425 项（动态，完整套件内本次为 420 项） |
 | 故障注入 | fault-injection.ps1 | 监控/网关变更后 | 网关统一错误包、自愈恢复 | 21 项 |
@@ -52,17 +88,31 @@
 
 | 模块 | 阈值 | 当前 |
 | --- | ---: | ---: |
-| sanye-server-core | ≥70% | 97.2% |
-| sanye-server-web | ≥70% | 92.0% |
-| sanye-server-gateway | ≥70% | 通过（含错误过滤器/处理器测试） |
-| sanye-server-anime | ≥70% | 通过（含 store 双实现测试） |
-| sanye-server-favorite | ≥70% | 97.1% |
-| sanye-server-ai-chat | ≥40% | 通过（SSE/JDBC 由冒烟/E2E 覆盖，Testcontainers 待 Docker） |
+| sanye-server-core | ≥70% | 82.28% |
+| sanye-server-web | ≥70% | 90.91% |
+| sanye-server-gateway | ≥70% | 93.88% |
+| sanye-server-auth | ≥25% | 25.64% |
+| sanye-server-anime | ≥70% | 79.49% |
+| sanye-server-search | ≥25% | 84.13% |
+| sanye-server-ai-chat | ≥40% | 44.27% |
+| sanye-server-favorite | ≥70% | 84.99% |
+| sanye-server-file | ≥25% | 59.21% |
+| sanye-server-feedback | ≥50% | 54.87% |
+| sanye-server-job | ≥80% | 93.98% |
+| sanye_admin_app | ≥16.0% | 16.4% |
+| sanye_admin_common | ≥0.8% | 0.83% |
+| sanye_admin_system | ≥0.8% | 1.03% |
+| sanye_admin_framework | ≥2.7% | 4.87% |
+| sanye_admin_quartz | ≥1.7% | 2.02% |
+| sanye_admin_generator | ≥9% | 9.70% |
+
+管理端覆盖率排除应用入口、模型和配置样板；共享后端沿用各模块既有排除项。阈值取当前实测基线的保守整数或一位小数，不允许新模块继承零阈值。覆盖率数字只证明当前测试代码执行比例，不替代场景覆盖、完整网关联调或发布验收。
 
 ## 4. 测试报告体系
 
 | 报告 | 位置 | 更新规则 |
 | --- | --- | --- |
+| 后端测试报告 | docs/backend-test-report-2026-11-05.md | 本次双后端单元/模块、真实环境专项、接口探测和性能采样的实际结果与问题 |
 | 接口测试报告 | docs/interface-test-report.md | 每次接口契约变更后重跑 interface-check.ps1 -ReportFile 覆盖 |
 | 按钮可用性报告 | docs/button-test-report.md | 前端 UI/交互变更后重跑 e2e-buttons.mjs 并更新 |
 | 冒烟结果 | sanye_deploy/smoke-local.ps1 输出 | 联调/发布前必须 0 失败 |
@@ -100,8 +150,15 @@
 ## 8. 测试执行命令速查
 
 ```powershell
-# 后端全量测试（含覆盖率门禁）
-mvn -f sanye_server/pom.xml test
+# 双后端快速门禁（自动加载 Java 21，含覆盖率与 Mockito Agent）
+pwsh -File .\sanye_deploy\backend-test.ps1 -Mode Quick
+# PostgreSQL 专项（必须先指向独立测试库）
+$env:SANYE_FAVORITE_TEST_DB_URL = "jdbc:postgresql://127.0.0.1:<port>/sanye_favorite_test"
+pwsh -File .\sanye_deploy\backend-test.ps1 -Mode Postgres
+# 真实来源与媒体导入专项
+pwsh -File .\sanye_deploy\backend-test.ps1 -Mode Live
+# 性能工具回归；采样时按 PERF_ROUNDS/PERF_BASELINE/PERF_EXCLUDE 控制场景
+pnpm test:performance
 # 前端类型与构建
 pnpm typecheck; pnpm build
 # 冒烟 / E2E / 接口体检 / 按钮体检 / 故障注入
@@ -116,6 +173,10 @@ pwsh -File .\sanye_deploy\fault-injection.ps1 -ResultFile $env:TEMP\fault-result
 
 | 日期 | 版本 | 变更 | 依据 |
 | --- | --- | --- | --- |
+| 2026-11-06 | v2.5 | 完整本地栈冒烟 76/76、管理后端 64/64、全接口 60 场景 3600 请求通过；增加可选接口排除和旧会话隔离 | 管理端全量测试、Mock CAS 冒烟、全接口性能 JSON |
+| 2026-11-06 | v2.4 | 网关 Netty/Gateway 5 配置修复后共享后端 359 项；核心 11 场景 660 请求通过，性能与启动工具 7 项通过 | 共享后端全量测试、网关 24/24、核心本地栈 3×20、首页 3×50、基线复测 |
+| 2026-11-06 | v2.3 | 增加性能工具回归，覆盖多轮采样、请求编号和 P95 基线回归；实际接口采样仍待完整栈 | `pnpm test:performance` 4/4、断网冒烟、Docker 与端口检查 |
+| 2026-11-06 | v2.2 | 管理后端更新为 59 项；双后端零弃用、零未检查类型告警；覆盖率基线同步刷新 | 双后端 Maven 全量测试、显式告警编译、JaCoCo XML |
 | 2026-08-19 | v1.0 | 建立测试策略基线：分层、规范、报告、缺陷、回归、环境 | 企业级文档完善 |
 | 2026-08-24 | v1.2 | 将运行数据基线收口为六条正式作品，新增测试作品与搜索索引清理脚本 | `V7__remove_demo_test_catalog.sql`、`cleanup-anime-test-data.ps1` |
 | 2026-08-24 | v1.3 | 将内存回退和管理端回退同步收口为六部正式作品，并记录 HLS 分片主动中止不计为资源错误的体检规则 | `AnimeMemoryStore.java`、`contentView.vue`、`e2e-buttons.mjs` |

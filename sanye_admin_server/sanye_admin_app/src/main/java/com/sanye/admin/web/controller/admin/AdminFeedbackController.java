@@ -2,6 +2,7 @@ package com.sanye.admin.web.controller.admin;
 
 import com.sanye.admin.common.core.domain.AjaxResult;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,6 +22,8 @@ import java.util.Map;
 @RequestMapping("/feedback")
 public class AdminFeedbackController {
 
+    private static final ParameterizedTypeReference<Map<String, Object>> JSON_OBJECT =
+            new ParameterizedTypeReference<>() { };
     private final RestClient restClient = RestClient.create();
     private final String feedbackServiceUrl;
     private final String manageToken;
@@ -42,7 +45,7 @@ public class AdminFeedbackController {
                 .header("X-Caller-Name", "sanye-admin-server")
                 .header("X-Internal-Token", manageToken)
                 .retrieve()
-                .body(Map.class));
+                .body(JSON_OBJECT));
     }
 
     /** 代理更新反馈处理状态。 */
@@ -56,11 +59,10 @@ public class AdminFeedbackController {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("status", request.getOrDefault("status", "")))
                 .retrieve()
-                .body(Map.class));
+                .body(JSON_OBJECT));
     }
 
     /** 转换业务服务响应，隐藏下游内部错误结构。 */
-    @SuppressWarnings("unchecked")
     private AjaxResult unwrap(Map<String, Object> body) {
         if (body != null && Integer.valueOf(0).equals(body.get("code"))) {
             return AjaxResult.success(body.get("data"));

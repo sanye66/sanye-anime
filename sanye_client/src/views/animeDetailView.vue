@@ -1,23 +1,42 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
+import '@/styles/anime-player.css'
 import type Artplayer from 'artplayer'
 import type Hls from 'hls.js'
+import type { MediaInfo, MediaPlayerClass } from 'dashjs'
+import SanyeLoadingMark from '@/components/sanyeLoadingMark.vue'
+import DesktopCastPanel from '@/components/desktopCastPanel.vue'
+import { useAutoNextPlayback } from '@/composables/useAutoNextPlayback'
 import { animeApi, type AnimeUrlPreviewResult } from '@/api/anime'
+import { requestExternalPreview } from '@/api/externalPreview'
+import { readExternalWatchHistory, saveExternalWatchHistory, externalWatchKey } from '@/video/externalWatchHistory'
 import { favoriteApi } from '@/api/favorite'
 import { ApiError, isAbortError, resolveAssetUrl } from '@/api/http'
 import { ErrorCode, type AnimeDetail, type AnimeEpisode, type AnimePlaybackOption } from '@/api/types'
 import { animeCatalogMap } from '@/data/animeCatalog'
+import { catalogSnapshot, catalogSnapshotAsOf } from '@/data/bundledCatalog'
 import { bundledCover, handleCoverFallback, placeholderCover } from '@/data/coverFallback'
 import { titleKey } from '@/data/titleKey'
-import { activeSubscription, activeSubscriptionSourceIndex, previewSubscription, resolveSubscription, subscriptionCacheKey } from '@/subscriptions'
-import { desktopMode } from '@/desktop'
+import { activeSubscription, activeSubscriptionSourceIndex, resolveSubscription, subscriptionCacheKey, subscriptionState, validateSavedSubscriptionContext, type SavedSubscriptionContext } from '@/subscriptions'
+import { clearDesktopMediaHeaders, desktopMode, setDesktopMediaHeaders } from '@/desktop'
 import { ANIME4K_PROFILE_LABELS, startAnime4KEnhancement, type Anime4KProfile, type Anime4KSession } from '@/video/anime4k'
 import { startRealtimeInterpolation, releaseInterpolationAudio, type InterpolationStats } from '@/video/realtimeInterpolation'
 import { installSeekControl, installHlsSeekControl } from '@/video/seekControl'
 import { installPlaybackControl, installRealtimeProgress, useSmoothProgress } from '@/video/playbackControl'
 import { createFragmentCache } from '@/video/hlsFragmentCache'
-import { hlsPlaybackConfig } from '@/video/hlsPlaybackPolicy'
+import { HlsRecoveryBudget, hlsPlaybackConfig, playbackMemoryProfile } from '@/video/hlsPlaybackPolicy'
+import { abrUpFactorExperiment } from '@/video/playbackExperimentPolicy'
+import { safeStorageSnapshot } from '@/video/localCachePolicy'
+import { PlayerDiagnostics } from '@/video/playbackDiagnostics'
+import { probeMediaCapabilities, type MediaCapabilityInput } from '@/video/mediaCapabilityPolicy'
+import { planMediaRequestHeaders } from '@/video/mediaRequestHeaders'
+import { choosePlaybackTrack, playbackTrackOptions, readPlaybackTrackPreference, savePlaybackTrackPreference } from '@/video/playbackTracks'
+import { createStartupQualitySession } from '@/video/startupQuality'
+import { installSubtitleOverlay, type SubtitleOverlaySession } from '@/video/subtitleOverlay'
+import { installDanmaku, type DanmakuSession } from '@/video/danmaku'
+import { clearDanmakuAddress, readDanmakuAddress, writeDanmakuAddress } from '@/video/danmakuAddressCache'
+import { parseSubtitles } from '@/video/subtitles'
 import { AdaptationNotice } from '@/video/adaptationNotice'
 import { QualityObservability, type ClarityObservation, type QualityWindow } from '@/video/qualityObservability'
 import { FRAME_RATE_OPTIONS, type FrameRateTarget } from '@/video/frameCadence'
@@ -29,14 +48,15 @@ import {
   rankPlaybackOptions,
   recordPlaybackRoute,
   clearStartupQuality,
-  matchStartupQualityIndex,
   qualityLadderSignature,
+  matchStartupQualityIndex,
   readStartupQuality,
   saveStartupQuality,
-  type StartupQualityRecord,
 } from '@/video/playbackPreferences'
 import {
   clearEpisodeProgress,
+  cancelHlsManifestPrefetch,
+  clearWarmMediaSources,
   normalizePlaybackEpisodes,
   prefetchNeighborEpisodes,
   readCachedEpisodes,
@@ -54,15 +74,40 @@ const PLAYER_STARTUP_TIMEOUT_MS = 15_000
 /** 外站预览已有随包线路可接管时的起播等待上限，减少无效等待。 */
 const EXTERNAL_PREVIEW_STARTUP_TIMEOUT_MS = 8_000
 const PLAYER_STALL_RECOVERY_MS = 10_000
-const PROGRESS_WRITE_INTERVAL_MS = 1_000
+const PROGRESS_WRITE_INTERVAL_MS = 5_000
+/** 全屏、退出全屏和玩家尺寸变化后的合成器稳定等待与判定静默窗口。 */
+const PRESENTATION_SETTLE_MS = 180
+const PRESENTATION_JUDGEMENT_GRACE_MS = 1_500
 /** 记忆档位首片超过该时间仍未出画即作废记忆并回到低档起播。 */
-const STARTUP_QUALITY_FALLBACK_MS = 2_000
+const startupQualitySession = createStartupQualitySession(4_000)
+const playbackDiagnostics = new PlayerDiagnostics()
+const mediaCapabilityInputs: MediaCapabilityInput[] = [
+  { mimeType: 'video/mp4', codecs: 'avc1.640028', width: 1920, height: 1080, frameRate: 60, bitrate: 8_000_000 },
+  { mimeType: 'video/mp4', codecs: 'hvc1.1.6.L120.90', width: 3840, height: 2160, frameRate: 60, bitrate: 35_000_000 },
+  { mimeType: 'video/mp4', codecs: 'av01.0.08M.08', width: 3840, height: 2160, frameRate: 60, bitrate: 35_000_000 },
+  { mimeType: 'application/vnd.apple.mpegurl', contentType: 'media-source', width: 1920, height: 1080, frameRate: 60, bitrate: 8_000_000 },
+]
 
 const slug = computed(() => String(route.params.slug ?? ''))
 const previewSourceUrl = computed(() => typeof route.query.sourceUrl === 'string' ? route.query.sourceUrl.trim() : '')
+const acceptedPreviewSourceUrl = ref('')
 const isExternalPreview = computed(() => route.name === 'externalWatch' && Boolean(previewSourceUrl.value))
 const isSubscriptionPreview = computed(() => isExternalPreview.value && typeof route.query.subscription === 'string')
+function aggregateSubscriptionContext(): SavedSubscriptionContext | undefined {
+  if (route.query.aggregate !== 'saved') return undefined
+  const context = { subscriptionUrl: String(route.query.subscription ?? ''), sourceIndex: Number(route.query.sourceIndex), generation: String(route.query.generation ?? '') }
+  validateSavedSubscriptionContext(context)
+  return context
+}
+function currentExternalWatchKey() {
+  return externalWatchKey(previewSourceUrl.value,
+    isSubscriptionPreview.value ? String(route.query.subscription) : undefined,
+    isSubscriptionPreview.value ? currentSubscriptionSourceIndex() : undefined)
+}
 function currentSubscriptionSourceIndex() {
+  const context = aggregateSubscriptionContext()
+  if (context) return context.sourceIndex
+  if (activeSubscription()?.url !== route.query.subscription) throw new Error('订阅已改变，请返回搜索')
   // 旧分享链接没有来源编号时，只能使用当前明确选中的规则；不能回退到数组首项。
   const index = route.query.sourceIndex === undefined ? activeSubscriptionSourceIndex()
     : typeof route.query.sourceIndex === 'string' ? Number(route.query.sourceIndex) : NaN
@@ -79,8 +124,7 @@ async function resolveSelectedSubscriptionEpisode() {
   subscriptionResolving.value = true
   subscriptionResolveError.value = ''
   try {
-    if (activeSubscription()?.url !== route.query.subscription) throw new Error('订阅已改变')
-    const result = await resolveSubscription(episode.sourcePageUrl, currentSubscriptionSourceIndex())
+    const result = await resolveSubscription(episode.sourcePageUrl, currentSubscriptionSourceIndex(), undefined, aggregateSubscriptionContext())
     if (version !== subscriptionResolveVersion || selectedEpisode.value?.id !== episode.id) return
     if (!result.url || !/^https:\/\//i.test(result.url)) throw new Error('没有播放地址')
     episode.mimeType = result.mimeType
@@ -96,6 +140,7 @@ const detail = ref<AnimeDetail | null>(null)
 const loading = ref(false)
 const failed = ref(false)
 const previewError = ref('')
+const externalHistoryUnavailable = ref(false)
 const collected = ref(false)
 const favoriteStateVersion = ref(0)
 const favoritePending = ref(false)
@@ -106,6 +151,45 @@ const selectedEpisodeId = ref<number | null>(null)
 const selectedPlaybackUrl = ref('')
 const playerLoading = ref(false)
 const playerError = ref(false)
+const progressConflict = ref(false)
+const progressReloading = ref(false)
+const progressReloadError = ref('')
+async function reloadConflictingProgress() {
+  const player = artPlayer
+  const animeId = detail.value?.id
+  const episodeId = selectedEpisode.value?.id
+  if (!player || !animeId || !episodeId || progressReloading.value) return
+  progressReloading.value = true
+  progressReloadError.value = ''
+  try {
+    const current = await favoriteApi.reloadContinueWatching(animeId, episodeId)
+    if (artPlayer !== player || detail.value?.id !== animeId || selectedEpisode.value?.id !== episodeId) return
+    const paused = player.video.paused
+    const rate = player.video.playbackRate
+    const duration = Number.isFinite(player.video.duration) && player.video.duration > 0
+      ? player.video.duration : current?.durationSeconds ?? 0
+    const position = current?.completed || duration > 0 && (current?.positionSeconds ?? 0) >= duration ? 0 : current?.positionSeconds ?? 0
+    if (Number.isFinite(position) && position >= 0) player.video.currentTime = position
+    player.video.playbackRate = rate
+    if (paused) player.video.pause()
+    progressConflict.value = false
+  } catch {
+    progressReloadError.value = '读取最新进度失败，请重试。'
+  } finally { progressReloading.value = false }
+}
+const {
+  playbackEnded,
+  autoNextEnabled,
+  autoNextRemaining,
+  cancelAutoNext,
+  scheduleAutoNext,
+  setAutoNext,
+  disposeAutoNext,
+} = useAutoNextPlayback({
+  hasNextEpisode: () => !!nextEpisode.value,
+  playNextEpisode: () => playNextEpisode(),
+})
+const playerBuffering = ref(false)
 const episodesUsingCache = ref(false)
 const episodesRequestVersion = ref(0)
 const preferences = readPlaybackPreferences()
@@ -121,8 +205,45 @@ const anime4KState = ref<'idle' | 'starting' | 'active' | 'unsupported' | 'faile
 const playerContainer = ref<HTMLDivElement | null>(null)
 let artPlayer: Artplayer | null = null
 let artHls: Hls | null = null
+let artDash: MediaPlayerClass | null = null
 let playerRequestVersion = 0
 let anime4KSession: Anime4KSession | null = null
+let anime4KSessionMode: 'interpolation' | 'enhancement' | null = null
+let desktopMediaHeaderOrigin = ''
+let subtitleOverlay: SubtitleOverlaySession | null = null
+let danmakuOverlay: DanmakuSession | null = null
+let danmakuLoadVersion = 0
+const danmakuAddress = ref('')
+const danmakuStatus = ref('')
+const danmakuBusy = ref(false)
+async function loadDanmaku(value = danmakuAddress.value) {
+  const overlay = danmakuOverlay
+  if (!overlay || danmakuBusy.value) return
+  const loadVersion = ++danmakuLoadVersion
+  danmakuBusy.value = true
+  danmakuStatus.value = '正在读取第三方只读弹幕…'
+  try {
+    const count = await overlay.load(value.trim())
+    if (loadVersion !== danmakuLoadVersion || overlay !== danmakuOverlay) return
+    danmakuAddress.value = value.trim()
+    danmakuStatus.value = `已载入 ${count} 条弹幕。`
+    writeDanmakuAddress(playbackKey.value, danmakuAddress.value)
+  } catch (failure) {
+    if (loadVersion !== danmakuLoadVersion || overlay !== danmakuOverlay) return
+    danmakuStatus.value = failure instanceof Error ? failure.message : '弹幕读取失败'
+  } finally {
+    if (loadVersion === danmakuLoadVersion) danmakuBusy.value = false
+  }
+}
+function clearDanmaku() {
+  danmakuLoadVersion += 1
+  danmakuBusy.value = false
+  danmakuOverlay?.clear()
+  danmakuStatus.value = '弹幕已关闭。'
+  clearDanmakuAddress(playbackKey.value)
+}
+let localSubtitleTrack: TextTrack | null = null
+let localSubtitleName = ''
 let interpolationStats: InterpolationStats | null = null
 /** VQ-30 画质窗口汇总：把清晰度档位与渲染 Worker 的成本证据按秒合并。 */
 let qualityObservability: QualityObservability | null = null
@@ -135,6 +256,9 @@ let mediaRevealTimer = 0
 let mediaRevealFrameCallback = 0
 let mediaRevealVideo: HTMLVideoElement | null = null
 let mediaRevealVersion = 0
+let bufferingNoticeTimer = 0
+let presentationJudgementTimer = 0
+let presentationJudgementRearm = false
 let flushPlayerProgress: (() => void) | null = null
 let removePlayerProgressListeners: (() => void) | null = null
 interface PlaybackSnapshot { currentTime: number; shouldPlay: boolean; volume: number; muted: boolean; rate: number }
@@ -144,7 +268,7 @@ let pendingPlaybackNotice = ''
 /**
  * 随包线路备用池：外站预览的线路全部不通时静默接管播放，不进入可见线路面板、不提示失败。
  */
-const bundledLinePool = ref<AnimePlaybackOption[]>([])
+const bundledLinePool = ref<AnimeEpisode[]>([])
 /** 当前正在接管播放的随包线路；为空表示仍在播外站候选里的线路。 */
 const bundledActiveLine = ref<AnimePlaybackOption | null>(null)
 let detailRequestController: AbortController | null = null
@@ -188,7 +312,7 @@ function readClarityObservation(hls: Hls): ClarityObservation {
     mode: hls.manualLevel >= 0 ? 'manual' : 'auto',
     capHeight: capped >= 0 ? Number(hls.levels[capped]?.height) || -1 : -1,
     bandwidthBps: Number.isFinite(bandwidthBps) && bandwidthBps > 0 ? bandwidthBps : 0,
-    startupFallback: startupQualityFallbackNote?.reason ?? '',
+    startupFallback: startupQualitySession.fallbackReason(),
   }
 }
 
@@ -200,95 +324,50 @@ function sampleQualityWindow(player: Artplayer, hls: Hls, requestVersion: number
   const observability = qualityObservability
   if (!observability || requestVersion !== playerRequestVersion || artHls !== hls) return
   const observation = readClarityObservation(hls)
-  if (startupQualityFallbackNote && observation.levelIndex !== startupQualityFallbackNote.level) {
-    startupQualityFallbackNote = null
-  }
+  startupQualitySession.reconcile(observation.levelIndex)
   const notice = observability.observeClarity(observation, performance.now())
   if (notice) player.notice.show = notice
-}
-
-/** 起播清晰度记忆的超时看门与本次尝试状态，只在播放器会话内有效。 */
-let startupQualityTimer = 0
-let startupQualityAttempt: { source: string; mode: StartupQualityRecord['mode']; index: number } | null = null
-/** 记忆档位回落说明：只在下一次档位变化前的窗口里作为非最高档原因上报。 */
-let startupQualityFallbackNote: { reason: string; level: number } | null = null
-
-function clearStartupQualityTimer() {
-  if (!startupQualityTimer) return
-  window.clearTimeout(startupQualityTimer)
-  startupQualityTimer = 0
-}
-
-/** 放弃本次记忆尝试；作废存储条目由调用方决定。 */
-function abandonStartupQuality() {
-  clearStartupQualityTimer()
-  const attempt = startupQualityAttempt
-  startupQualityAttempt = null
-  return attempt
-}
-
-/** 记忆档位已经出画或已缓冲：本次记忆判定为有效，撤掉回落看门。 */
-function confirmStartupQuality(level?: number) {
-  const attempt = startupQualityAttempt
-  if (!attempt || (level !== undefined && level !== attempt.index)) return
-  clearStartupQualityTimer()
-  startupQualityAttempt = null
-}
-
-/** 记忆档位在超时内没有出画：作废记忆并回到低档，避免首帧继续等待高码率分片。 */
-function fallbackStartupQuality(hls: Hls, player: Artplayer, requestVersion: number) {
-  const attempt = abandonStartupQuality()
-  if (!attempt || requestVersion !== playerRequestVersion || artHls !== hls) return
-  clearStartupQuality(attempt.source, attempt.mode)
-  startupQualityFallbackNote = { reason: '记忆档位未出画，已回落低档', level: 0 }
-  hls.startLevel = 0
-  hls.stopLoad()
-  hls.nextLoadLevel = 0
-  hls.startLoad(Math.max(0, player.video.currentTime))
-}
-
-/** 记忆档位致命失败：作废存储条目，下次起播按低档起步。 */
-function invalidateStartupQuality() {
-  const attempt = abandonStartupQuality()
-  if (attempt) clearStartupQuality(attempt.source, attempt.mode)
-}
-
-/**
- * 起播清晰度记忆：命中同一地址的历史档位时先按该档取首片，再交回带宽自适应。
- * 受窗口降档上限约束时取上限档；阶梯里找不到该高度或结果落在低档时，保持原有低档起步。
- */
-function applyStartupQuality(hls: Hls, source: string, record: StartupQualityRecord | null, player: Artplayer, requestVersion: number) {
-  abandonStartupQuality()
-  if (!record) return
-  const matched = matchStartupQualityIndex(hls.levels, record)
-  const capped = hls.autoLevelCapping
-  const index = capped >= 0 ? Math.min(matched, capped) : matched
-  if (index <= 0) return
-  hls.startLevel = index
-  startupQualityAttempt = { source, mode: record.mode, index }
-  startupQualityTimer = window.setTimeout(
-    () => fallbackStartupQuality(hls, player, requestVersion), STARTUP_QUALITY_FALLBACK_MS)
-}
-
-/** 记录正在播放的实际档位，供下次起播直接使用。 */
-function recordStartupQualityLevel(hls: Hls, source: string, levelIndex: number) {
-  const level = hls.levels[levelIndex]
-  const height = Number(level?.height) || 0
-  if (!level || height <= 0) return false
-  saveStartupQuality(source, {
-    ladder: qualityLadderSignature(hls.levels),
-    mode: 'auto',
-    index: levelIndex,
-    height,
-    bitrate: Number(level.bitrate) || 0,
-  })
-  return true
 }
 
 /** 将 HLS level 接入 ArtPlayer 原生 quality 控件，切换时不重建播放器。 */
 function mountHlsQuality(player: Artplayer, hls: Hls, requestVersion: number, source: string) {
   const levels = getHlsQualityLevels(hls)
   if (levels.length < 2) return
+  const remembered = readStartupQuality(source)
+  const rememberedIndex = remembered ? matchStartupQualityIndex(hls.levels, remembered) : -1
+  let pendingValue: number | 'auto' | null = null
+  const initialValue: string | number = remembered?.mode === 'manual' && rememberedIndex >= 0 ? rememberedIndex : 'auto'
+
+  /** 只更新显示态，不重建菜单，避免切档过程中菜单关闭或选中项闪回。 */
+  function syncQualityControl(showPending = false) {
+    const root = player.template.$player.querySelector<HTMLElement>('.art-control-quality')
+    if (!root) return
+    const current = hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel
+    const pendingHeight = typeof pendingValue === 'number' ? Number(hls.levels[pendingValue]?.height) || 0 : 0
+    const height = Number(hls.levels[current]?.height) || 0
+    const label = showPending && pendingValue !== null
+      ? pendingValue === 'auto' ? '自动切换中' : `切换 ${pendingHeight || height}P`
+      : hls.manualLevel >= 0 ? `${height}P` : '自动'
+    const value = root.querySelector<HTMLElement>('.art-selector-value')
+    if (value) value.textContent = label
+    const selected = hls.manualLevel >= 0 ? hls.manualLevel : 'auto'
+    root.querySelectorAll<HTMLElement>('.art-selector-item').forEach(node => {
+      node.classList.toggle('art-current', node.dataset.value === String(selected))
+    })
+  }
+
+  // 用户手动选档后，等 HLS 真正切换完成再更新说明与统计；不提前把请求档位冒充生效档位。
+  // Hls 仅以 type import 引入，运行期事件名等于 Events.LEVEL_SWITCHED。
+  // @ts-expect-error hls.js 的类型事件表只保留枚举成员，字符串值在 type-only 导入下无法按枚举收窄。
+  hls.on('hlsLevelSwitched', (_event: unknown, data: { level: number }) => {
+    if (requestVersion !== playerRequestVersion || artHls !== hls) return
+    if (pendingValue !== null && (pendingValue === 'auto' || pendingValue === data.level)) {
+      const html = pendingValue === 'auto' ? '自动' : `${Number(hls.levels[data.level]?.height) || 0}P`
+      pendingValue = null
+      player.notice.show = `画质已切换：${html}`
+    }
+    syncQualityControl(false)
+  })
 
   // ArtPlayer 的原生 selector 会负责菜单、选中态和控制栏布局，这里只接入 HLS 切换动作。
   player.controls.update({
@@ -296,10 +375,10 @@ function mountHlsQuality(player: Artplayer, hls: Hls, requestVersion: number, so
     position: 'right',
     index: 10,
     style: { marginRight: '10px' },
-    html: '自动',
+    html: initialValue === 'auto' ? '自动' : `${Number(hls.levels[Number(initialValue)]?.height) || 0}P`,
     selector: [
-      { html: '自动', value: 'auto', default: true },
-      ...levels.map((level) => ({ html: `${level.height}P`, value: level.index })),
+      { html: '自动', value: 'auto', default: initialValue === 'auto' },
+      ...levels.map((level) => ({ html: `${level.height}P`, value: level.index, default: initialValue === level.index })),
       // VQ-30 可查询说明：不改变档位，只解释当前为什么不是最高清晰度。
       { html: '当前清晰度说明', value: 'explain' },
     ],
@@ -313,27 +392,342 @@ function mountHlsQuality(player: Artplayer, hls: Hls, requestVersion: number, so
         return current === 'auto' ? '自动' : `${Number(hls.levels[Number(current)]?.height) || 0}P`
       }
       if (requestVersion === playerRequestVersion && artHls === hls) {
-        hls.nextLevel = item.value === 'auto' ? -1 : Number(item.value)
+        const target = item.value === 'auto' ? -1 : Number(item.value)
+        const current = hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel
+        pendingValue = target < 0 ? 'auto' : target
+        hls.nextLevel = target
         // 手动档位视为强偏好；选择自动则交回带宽判定，只清掉手动记忆。
-        if (item.value === 'auto') clearStartupQuality(source, 'manual')
+        if (target < 0) clearStartupQuality(source, 'manual')
         else {
-          const level = levels.find(candidate => candidate.index === Number(item.value))
+          const level = levels.find(candidate => candidate.index === target)
           if (level) {
             saveStartupQuality(source, {
               ladder: qualityLadderSignature(hls.levels),
               mode: 'manual',
-              index: level.index,
+              index: target,
               height: level.height,
               bitrate: level.bitrate,
             })
           }
         }
-        sampleQualityWindow(player, hls, requestVersion)
+        if ((target < 0 && hls.manualLevel < 0) || (target >= 0 && target === current)) {
+          pendingValue = null
+          syncQualityControl(false)
+        } else {
+          syncQualityControl(true)
+        }
+        player.notice.show = target < 0 ? '已启用自动清晰度，等待实际切档' : `正在切换到 ${item.html}`
       }
-      player.notice.show = `画质已切换：${item.html}`
-      return item.html
+      return item.value === 'auto' ? '自动' : item.html
     },
   })
+  syncQualityControl(false)
+}
+
+/** 本地字幕只属于当前播放会话；换集、换线和退出播放器都要清理。 */
+function clearLocalSubtitle(player?: Artplayer, notify = true) {
+  if (localSubtitleTrack) {
+    localSubtitleTrack.mode = 'hidden'
+    while (localSubtitleTrack.cues?.length) localSubtitleTrack.removeCue(localSubtitleTrack.cues[0]!)
+    localSubtitleTrack.mode = 'disabled'
+  }
+  localSubtitleTrack = null
+  localSubtitleName = ''
+  subtitleOverlay?.refresh()
+  if (player) updateLocalSubtitleControl(player)
+  if (notify && player) player.notice.show = '本地字幕已关闭'
+}
+
+function updateLocalSubtitleControl(player: Artplayer) {
+  player.controls.update({
+    name: 'localSubtitle',
+    position: 'right',
+    index: 13,
+    html: localSubtitleName ? '本地字幕' : '字幕',
+    selector: [
+      { html: localSubtitleName ? '更换本地字幕' : '导入本地字幕', value: 'import' },
+      ...(localSubtitleName ? [{ html: `关闭 · ${localSubtitleName}`, value: 'off' }] : []),
+    ],
+    onSelect(item) {
+      if (item.value === 'off') {
+        clearLocalSubtitle(player)
+        return '字幕'
+      }
+      if (item.value === 'import') chooseLocalSubtitle(player, playerRequestVersion)
+      return localSubtitleName ? '本地字幕' : '字幕'
+    },
+  })
+}
+
+function chooseLocalSubtitle(player: Artplayer, requestVersion: number) {
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = '.srt,.vtt,.ass,.ssa,text/vtt'
+  input.addEventListener('change', async () => {
+    const file = input.files?.[0]
+    if (!file || requestVersion !== playerRequestVersion || player !== artPlayer) return
+    try {
+      if (!/\.(srt|vtt|ass|ssa)$/i.test(file.name) || file.size > 2 * 1024 * 1024) {
+        throw new Error('请选择不超过 2 MiB 的 SRT、WebVTT、ASS 或 SSA 字幕')
+      }
+      const cues = parseSubtitles(await file.text())
+      if (requestVersion !== playerRequestVersion || player !== artPlayer) return
+      if (artHls) {
+        artHls.subtitleTrack = -1
+        applyHlsTracks(
+          player,
+          artHls,
+          requestVersion,
+          titleKey(detail.value?.title || display.value?.title || slug.value) || slug.value,
+          false,
+        )
+      }
+      if (artDash) {
+        artDash.enableText(false)
+        artDash.setTextTrack(-1)
+        applyDashTracks(
+          player,
+          artDash,
+          requestVersion,
+          titleKey(detail.value?.title || display.value?.title || slug.value) || slug.value,
+          false,
+        )
+      }
+      clearLocalSubtitle(player, false)
+      const track = Array.from(player.video.textTracks).find(item => item.label === '本地字幕')
+        ?? player.video.addTextTrack('subtitles', '本地字幕', 'zh')
+      track.mode = 'hidden'
+      for (const cue of cues) track.addCue(new VTTCue(cue.start, cue.end, cue.text))
+      track.mode = 'showing'
+      localSubtitleTrack = track
+      localSubtitleName = file.name
+      subtitleOverlay?.refresh()
+      updateLocalSubtitleControl(player)
+      player.notice.show = `已导入本地字幕：${file.name}`
+    } catch (error) {
+      if (requestVersion === playerRequestVersion && player === artPlayer) {
+        player.notice.show = error instanceof Error ? error.message : '字幕读取失败，请重试'
+      }
+    }
+  }, { once: true })
+  input.click()
+}
+
+/**
+ * 接入 HLS 内嵌音轨和字幕轨，并按作品记住用户上一次的明确选择。
+ *
+ * 动态清单可能在首次解析后补齐轨道。后续刷新必须保留当前选择，不能再次读取
+ * 旧偏好覆盖用户刚刚手动切换的轨道。
+ */
+function applyHlsTracks(
+  player: Artplayer,
+  hls: Hls,
+  requestVersion: number,
+  scope: string,
+  restorePreferences = true,
+) {
+  const audio = playbackTrackOptions(hls.audioTracks)
+  const subtitles = playbackTrackOptions(hls.subtitleTracks)
+  const preference = restorePreferences ? readPlaybackTrackPreference(scope) : {}
+  const preferredAudio = restorePreferences
+    ? choosePlaybackTrack(audio, preference.audio)
+    : audio.some(option => option.index === hls.audioTrack) ? hls.audioTrack : null
+  const preferredSubtitle = restorePreferences
+    ? choosePlaybackTrack(subtitles, preference.subtitle, 'zh')
+    : subtitles.some(option => option.index === hls.subtitleTrack) ? hls.subtitleTrack : -1
+  if (preferredAudio !== null && preferredAudio >= 0 && preferredAudio !== hls.audioTrack) hls.audioTrack = preferredAudio
+  if (preferredSubtitle !== null && preferredSubtitle !== hls.subtitleTrack) hls.subtitleTrack = preferredSubtitle
+  hls.subtitleDisplay = true
+
+  if (audio.length > 1) {
+    player.controls.update({
+      name: 'audioTrack',
+      position: 'right',
+      index: 11,
+      html: audio.find(option => option.index === hls.audioTrack)?.label || '音轨',
+      selector: audio.map(option => ({
+        html: option.label,
+        value: option.index,
+        default: option.index === hls.audioTrack,
+      })),
+      onSelect(item) {
+        if (requestVersion !== playerRequestVersion || artHls !== hls) return
+        const index = Number(item.value)
+        const selected = audio.find(option => option.index === index)
+        if (!selected) return
+        hls.audioTrack = index
+        savePlaybackTrackPreference(scope, { audio: selected.key })
+        player.notice.show = `音轨已切换：${selected.label}`
+        return selected.label
+      },
+    })
+  } else removeHlsTrackControl(player, 'audioTrack')
+
+  if (subtitles.length) {
+    const current = hls.subtitleTrack >= 0
+      ? subtitles.find(option => option.index === hls.subtitleTrack)?.label || '字幕'
+      : '字幕'
+    player.controls.update({
+      name: 'subtitleTrack',
+      position: 'right',
+      index: 12,
+      html: current,
+      selector: [
+        { html: '关闭字幕', value: -1, default: hls.subtitleTrack < 0 },
+        ...subtitles.map(option => ({
+          html: option.label,
+          value: option.index,
+          default: option.index === hls.subtitleTrack,
+        })),
+      ],
+      onSelect(item) {
+        if (requestVersion !== playerRequestVersion || artHls !== hls) return
+        const index = Number(item.value)
+        if (index < 0) {
+          clearLocalSubtitle(player, false)
+          hls.subtitleTrack = -1
+          savePlaybackTrackPreference(scope, { subtitle: null })
+          player.notice.show = '字幕已关闭'
+          return '字幕'
+        }
+        const selected = subtitles.find(option => option.index === index)
+        if (!selected) return
+        clearLocalSubtitle(player, false)
+        hls.subtitleTrack = index
+        savePlaybackTrackPreference(scope, { subtitle: selected.key })
+        player.notice.show = `字幕已切换：${selected.label}`
+        return selected.label
+      },
+    })
+  } else removeHlsTrackControl(player, 'subtitleTrack')
+  subtitleOverlay?.refresh()
+}
+
+function dashPlaybackTrack(track: MediaInfo) {
+  const label = (track.labels ?? [])
+    .map(item => item.text?.trim())
+    .filter(Boolean)
+    .join(' / ')
+  return {
+    lang: track.lang ?? '',
+    name: label || track.id || track.codec || '',
+  }
+}
+
+function dashTrackIndex(tracks: readonly MediaInfo[], track: MediaInfo | null | undefined) {
+  return track ? tracks.indexOf(track) : -1
+}
+
+/**
+ * DASH 的轨道对象不能像 HLS 一样按数字赋值。音轨使用 setCurrentTrack，
+ * 字幕使用 setTextTrack(-1/+index)，并把同一套作品级偏好应用到两种清单。
+ */
+function applyDashTracks(
+  player: Artplayer,
+  dash: MediaPlayerClass,
+  requestVersion: number,
+  scope: string,
+  restorePreferences = true,
+) {
+  const audioTracks = dash.getTracksFor('audio')
+  const textTracks = dash.getTracksFor('text')
+  const audio = playbackTrackOptions(audioTracks.map(dashPlaybackTrack))
+  const subtitles = playbackTrackOptions(textTracks.map(dashPlaybackTrack))
+  const preference = restorePreferences ? readPlaybackTrackPreference(scope) : {}
+  const currentAudio = dashTrackIndex(audioTracks, dash.getCurrentTrackFor('audio'))
+  const currentText = dash.getCurrentTextTrackIndex()
+  const preferredAudio = restorePreferences
+    ? choosePlaybackTrack(audio, preference.audio)
+    : audio.some(option => option.index === currentAudio) ? currentAudio : null
+  const preferredSubtitle = restorePreferences
+    ? choosePlaybackTrack(subtitles, preference.subtitle, 'zh')
+    : subtitles.some(option => option.index === currentText) ? currentText : null
+
+  if (preferredAudio !== null && preferredAudio >= 0 && preferredAudio !== currentAudio) {
+    dash.setCurrentTrack(audioTracks[preferredAudio]!)
+  }
+  if (preferredSubtitle !== null) {
+    const enabled = preferredSubtitle >= 0
+    dash.enableText(enabled)
+    dash.setTextTrack(enabled ? preferredSubtitle : -1)
+  }
+
+  const selectedAudio = preferredAudio ?? currentAudio
+  if (audio.length > 1) {
+    player.controls.update({
+      name: 'audioTrack',
+      position: 'right',
+      index: 11,
+      html: audio.find(option => option.index === selectedAudio)?.label || '音轨',
+      selector: audio.map(option => ({
+        html: option.label,
+        value: option.index,
+        default: option.index === selectedAudio,
+      })),
+      onSelect(item) {
+        if (requestVersion !== playerRequestVersion || artDash !== dash) return
+        const index = Number(item.value)
+        const selected = audio.find(option => option.index === index)
+        const track = audioTracks[index]
+        if (!selected || !track) return
+        dash.setCurrentTrack(track)
+        savePlaybackTrackPreference(scope, { audio: selected.key })
+        player.notice.show = `音轨已切换：${selected.label}`
+        return selected.label
+      },
+    })
+  } else removeHlsTrackControl(player, 'audioTrack')
+
+  if (subtitles.length) {
+    const selectedSubtitle = preferredSubtitle ?? (currentText >= 0 ? currentText : -1)
+    const current = selectedSubtitle >= 0
+      ? subtitles.find(option => option.index === selectedSubtitle)?.label || '字幕'
+      : '字幕'
+    player.controls.update({
+      name: 'subtitleTrack',
+      position: 'right',
+      index: 12,
+      html: current,
+      selector: [
+        { html: '关闭字幕', value: -1, default: selectedSubtitle < 0 },
+        ...subtitles.map(option => ({
+          html: option.label,
+          value: option.index,
+          default: option.index === selectedSubtitle,
+        })),
+      ],
+      onSelect(item) {
+        if (requestVersion !== playerRequestVersion || artDash !== dash) return
+        const index = Number(item.value)
+        if (index < 0) {
+          clearLocalSubtitle(player, false)
+          dash.enableText(false)
+          dash.setTextTrack(-1)
+          savePlaybackTrackPreference(scope, { subtitle: null })
+          player.notice.show = '字幕已关闭'
+          return '字幕'
+        }
+        const selected = subtitles.find(option => option.index === index)
+        if (!selected) return
+        clearLocalSubtitle(player, false)
+        dash.enableText(true)
+        dash.setTextTrack(index)
+        savePlaybackTrackPreference(scope, { subtitle: selected.key })
+        player.notice.show = `字幕已切换：${selected.label}`
+        return selected.label
+      },
+    })
+  } else removeHlsTrackControl(player, 'subtitleTrack')
+  subtitleOverlay?.refresh()
+}
+
+/** ArtPlayer 删除不存在的控件会抛错；动态轨道消失时只做幂等清理。 */
+function removeHlsTrackControl(player: Artplayer, name: 'audioTrack' | 'subtitleTrack') {
+  try {
+    player.controls.remove(name)
+  } catch {
+    // 控件还没创建或被播放器销毁，无需再次处理。
+  }
 }
 
 function updateAnime4KControl(player: Artplayer) {
@@ -390,6 +784,7 @@ function updateAnime4KControl(player: Artplayer) {
 }
 
 const local = computed(() => animeCatalogMap[slug.value])
+const isDisplayOnly = computed(() => local.value?.provenance.rightsStatus === 'display-only')
 
 /** 剧场版只有一部正片，多个媒体记录代表语言或播放线路，而不是多集内容。 */
 const isMovie = computed(() => detail.value?.type === '剧场版' || display.value?.tags.includes('剧场版') === true)
@@ -468,6 +863,7 @@ function catalogMatchByTitle(title?: string) {
   const key = titleKey(title)
   if (!key) return undefined
   return Object.values(animeCatalogMap).find((entry) => titleKey(entry.title) === key)
+    ?? animeCatalogMap[String(catalogSnapshot.find(entry => titleKey(entry.title) === key)?.id)]
 }
 
 /** 归一化作品标题，忽略空白、标点和全半角差异，用来判定多个来源是否是同一部作品。 */
@@ -494,10 +890,50 @@ function playbackOptionsOf(episode?: AnimeEpisode): AnimePlaybackOption[] {
   return options
 }
 
+/** 把随包已有线路转换成详情页消费的统一剧集模型。 */
+function bundledEpisodesOf(animeId: number): AnimeEpisode[] {
+  const work = catalogSnapshot.find((item) => item.id === animeId)
+  if (!work?.lines.length) return []
+  const options = work.lines
+    .filter((line) => line.playbackUrl)
+    .map((line) => ({ url: line.playbackUrl, mimeType: line.mimeType, label: line.title }))
+  if (!options.length) return []
+  if (animeCatalogMap[String(animeId)]?.type === '剧场版') {
+    return [{
+      id: Number(work.lines[0]?.id) || animeId,
+      episodeNo: 1,
+      title: '正片',
+      sourcePageUrl: work.sourceUrl,
+      playbackUrl: options[0]!.url,
+      mimeType: options[0]!.mimeType,
+      playbackOptions: options,
+    }]
+  }
+  return work.lines.map((line, index) => ({
+    id: Number(line.id) || animeId * 1000 + index,
+    episodeNo: index + 1,
+    title: line.title || `第 ${index + 1} 集`,
+    sourcePageUrl: work.sourceUrl,
+    playbackUrl: line.playbackUrl,
+    mimeType: line.mimeType,
+  }))
+}
+
 /** 当前选中的剧集；默认选择接口返回的第一集。 */
 const selectedEpisode = computed(() =>
   episodes.value.find((episode) => episode.id === selectedEpisodeId.value) ?? episodes.value[0],
 )
+
+/** 当前线路内顺序相邻的下一集；电影和自动换线候选不视为下一集。 */
+const nextEpisode = computed(() => {
+  if (isMovie.value) return null
+  const current = selectedEpisode.value
+  if (!current) return null
+  const group = episodeLineGroups.value.find((entry) => entry.episodes.some((episode) => episode.id === current.id))
+  const sequence = group?.episodes ?? episodes.value
+  const index = sequence.findIndex((episode) => episode.id === current.id)
+  return index >= 0 ? sequence[index + 1] ?? null : null
+})
 
 /**
  * 线路名在排序前统一解析：把「HD国语」「HD中字」这类来源名与对应剧集标题
@@ -539,11 +975,15 @@ const activePlaybackIsHls = computed(() => {
   const option = activePlaybackOption.value
   return Boolean(option && (option.mimeType?.includes('mpegurl') || option.url.toLowerCase().includes('.m3u8')))
 })
+const activePlaybackIsDash = computed(() => {
+  const option = activePlaybackOption.value
+  return Boolean(option && (option.mimeType === 'application/dash+xml' || option.url.toLowerCase().includes('.mpd')))
+})
 
-/** HLS 和普通视频统一交给 ArtPlayer，HTML 外部页只提供来源入口。 */
+/** HLS、DASH 和普通视频统一交给 ArtPlayer，HTML 外部页只提供来源入口。 */
 const isVideoElement = computed(() => {
   const option = activePlaybackOption.value
-  return Boolean(option && (option.mimeType?.startsWith('video/') || activePlaybackIsHls.value))
+  return Boolean(option && (option.mimeType?.startsWith('video/') || activePlaybackIsHls.value || activePlaybackIsDash.value))
 })
 // 来源页未声明直连媒体时，后端会保留白名单来源中的 iframe 播放器地址。
 const isExternalFrame = computed(() => activePlaybackOption.value?.mimeType === 'text/html')
@@ -587,7 +1027,7 @@ const display = computed(() => {
   return null
 })
 
-/** 将只读外部预览转换成详情页可复用的展示模型，不参与收藏和观看历史。 */
+/** 外部预览不写入服务端片库，观看进度独立保存在本机。 */
 function previewDetail(preview: AnimeUrlPreviewResult): AnimeDetail {
   return {
     id: 0,
@@ -608,7 +1048,7 @@ function previewDetail(preview: AnimeUrlPreviewResult): AnimeDetail {
 }
 
 /** 根据 slug 或外部来源地址加载详情，失败时使用本地目录模型。 */
-async function load() {
+async function load(ignoreHistory = false) {
   subscriptionResolveVersion++
   subscriptionResolving.value = false
   subscriptionResolveError.value = ''
@@ -618,30 +1058,53 @@ async function load() {
   loading.value = true
   failed.value = false
   previewError.value = ''
+  externalHistoryUnavailable.value = false
+  if (ignoreHistory) pendingPlaybackResume = null
   attemptedRoutes.clear()
   lastPlaybackState = null
+  let historyEpisodeUnavailable = false
   try {
     if (isExternalPreview.value) {
+      const saved = ignoreHistory ? undefined : readExternalWatchHistory().find(item => item.key === currentExternalWatchKey())
       const alternatives = Array.isArray(route.query.alternatives) ? route.query.alternatives : [route.query.alternatives]
-      const sources = [...new Set([previewSourceUrl.value, ...alternatives.filter((value): value is string => typeof value === 'string')])].slice(0, 4)
+      const sources = [...new Set([previewSourceUrl.value, saved?.previewSourceUrl,
+        ...alternatives, ...(saved?.alternativeSourceUrls || [])]
+        .filter((value): value is string => typeof value === 'string' && /^https:\/\//i.test(value)))].slice(0, 4)
       let accepted: AnimeUrlPreviewResult | undefined
-      const receive = (preview: AnimeUrlPreviewResult) => {
+      const deferred: { preview: AnimeUrlPreviewResult; source: string }[] = []
+      const receive = (preview: AnimeUrlPreviewResult, source: string, allowEquivalent = false) => {
         controller.signal.throwIfAborted()
-        const playable = isSubscriptionPreview.value ? preview.episodes.filter(episode => episode.sourcePageUrl) : normalizePlaybackEpisodes(preview.episodes).filter(episode =>
+        const playable = isSubscriptionPreview.value ? preview.episodes.filter(episode => episode.sourcePageUrl).map(episode => ({ ...episode })) : normalizePlaybackEpisodes(preview.episodes).filter(episode =>
           episode.mimeType === 'text/html' || episode.mimeType?.startsWith('video/')
-          || episode.mimeType?.includes('mpegurl') || /\.m3u8(?:$|\?)/i.test(episode.playbackUrl))
+          || episode.mimeType?.includes('mpegurl') || episode.mimeType?.includes('dash+xml')
+          || /\.(?:m3u8|mpd)(?:$|\?)/i.test(episode.playbackUrl))
         if (!playable.length) throw new Error('该来源没有可播放的视频资源')
         if (!accepted) {
+          const restored = saved && (playable.find(episode => saved.episodeSourceUrl
+            ? episode.sourcePageUrl === saved.episodeSourceUrl
+            : source === (saved.previewSourceUrl || saved.sourceUrl) && episode.id === saved.episodeId)
+            ?? (allowEquivalent && normalizeWorkTitle(preview.title) === normalizeWorkTitle(saved.title)
+              ? playable.find(episode => normalizeWorkTitle(episode.title) === normalizeWorkTitle(saved.episodeTitle)) : undefined))
+          // 已有历史时先等待原选集，不让更快返回的其他来源把用户送到第一集。
+          if (saved && !restored) {
+            if (!allowEquivalent) deferred.push({ preview, source })
+            return
+          }
           accepted = { ...preview, episodes: playable }
+          acceptedPreviewSourceUrl.value = source
           detail.value = previewDetail(preview)
           episodes.value = playable
-          selectedEpisodeId.value = playable[0]!.id
+          selectedEpisodeId.value = restored?.id ?? playable[0]!.id
+          if (restored && saved && !saved.completed) pendingPlaybackResume = {
+            currentTime: saved.positionSeconds, shouldPlay: true,
+            volume: readPlaybackPreferences().volume, muted: false, rate: readPlaybackPreferences().rate,
+          }
           selectedPlaybackUrl.value = ''
           episodesLoading.value = false
           episodesFailed.value = false
           loading.value = false
           // 同一部作品在随包片库里存在时，先把它的线路准备好，供外站线路失效时静默接管。
-          void prepareBundledLines(preview.title)
+          void prepareBundledLines(preview.title, controller.signal)
           return
         }
         // Append alternatives in place so a late response never remounts a playing video.
@@ -661,10 +1124,14 @@ async function load() {
       const results = await Promise.allSettled(sources.map(async source => {
         let preview: AnimeUrlPreviewResult
         try {
-          if (isSubscriptionPreview.value && activeSubscription()?.url !== route.query.subscription) throw new Error('订阅已改变，请返回搜索')
-          preview = isSubscriptionPreview.value
-            ? await previewSubscription(source, currentSubscriptionSourceIndex(), { signal: controller.signal }, typeof route.query.title === 'string' ? route.query.title : undefined)
-            : await animeApi.previewUrl(source, { signal: controller.signal, timeout: 30_000, retries: 0 })
+          preview = await requestExternalPreview({
+            sourceUrl: source,
+            subscriptionUrl: isSubscriptionPreview.value ? String(route.query.subscription) : undefined,
+            sourceIndex: isSubscriptionPreview.value ? currentSubscriptionSourceIndex() : undefined,
+            context: aggregateSubscriptionContext(),
+            title: typeof route.query.title === 'string' ? route.query.title : undefined,
+            options: { signal: controller.signal, timeout: 30_000, retries: 0 },
+          })
         }
         catch (error) {
           if (isSubscriptionPreview.value) throw error
@@ -673,15 +1140,29 @@ async function load() {
           if (!(error instanceof ApiError)
             || (error.code !== ErrorCode.SERVICE_UNAVAILABLE && error.code !== ErrorCode.RATE_LIMITED)) throw error
           controller.signal.throwIfAborted()
-          preview = await animeApi.previewUrl(source, { signal: controller.signal, timeout: 20_000, retries: 0 })
+          preview = await requestExternalPreview({
+            sourceUrl: source,
+            title: typeof route.query.title === 'string' ? route.query.title : undefined,
+            options: { signal: controller.signal, timeout: 20_000, retries: 0 },
+          })
         }
-        receive(preview)
+        receive(preview, source)
       }))
       controller.signal.throwIfAborted()
+      if (!accepted && saved) {
+        for (const candidate of deferred) {
+          receive(candidate.preview, candidate.source, true)
+          if (accepted) break
+        }
+        historyEpisodeUnavailable = !accepted && deferred.length > 0
+        externalHistoryUnavailable.value = historyEpisodeUnavailable
+      }
       if (!accepted) throw results.find(result => result.status === 'rejected')?.reason ?? new Error('所有来源暂不可用')
     } else {
       const slugValue = slug.value
-      const mappedId = /^\d+$/.test(slugValue) ? Number(slugValue) : undefined
+      const mappedId = /^\d+$/.test(slugValue) && local.value?.provenance.rightsStatus !== 'display-only'
+        ? Number(slugValue)
+        : undefined
       if (mappedId === undefined) {
         // 本地目录作品（后端暂无对应数据面）：直接本地展示，不发起接口请求
         detail.value = null
@@ -698,9 +1179,12 @@ async function load() {
     }
   } catch (cause) {
     if (isAbortError(cause)) return
-    episodesRequestController?.abort()
+    // 有随包详情时不取消随包选集；远端详情失败不应把本地可播放路径一起中止。
+    if (!local.value) episodesRequestController?.abort()
     failed.value = true
-    previewError.value = '视频加载失败，请重试或选择其他来源。'
+    previewError.value = historyEpisodeUnavailable
+      ? '上次观看的选集在当前来源中暂不可用，请返回搜索选择其他来源。历史记录仍保留。'
+      : '视频加载失败，请重试或选择其他来源。'
     detail.value = null
   } finally {
     if (detailRequestController === controller) {
@@ -727,7 +1211,7 @@ function applyRouteResume() {
 }
 
 watch(
-  () => `${slug.value}|${previewSourceUrl.value}|${JSON.stringify(route.query.alternatives)}|${route.query.subscription}|${route.query.sourceIndex}|${isSubscriptionPreview.value ? subscriptionCacheKey() : ''}`,
+  () => `${slug.value}|${route.query.episode}|${route.query.resume}|${route.query.t}|${previewSourceUrl.value}|${JSON.stringify(route.query.alternatives)}|${route.query.subscription}|${route.query.sourceIndex}|${route.query.aggregate}|${route.query.generation}|${route.query.aggregate === 'saved' ? JSON.stringify(subscriptionState.value.items) : isSubscriptionPreview.value ? subscriptionCacheKey() : ''}`,
   () => {
     detailRequestController?.abort()
     episodesRequestController?.abort()
@@ -773,16 +1257,18 @@ async function loadEpisodes(animeId: number) {
   const controller = new AbortController()
   episodesRequestController = controller
   const requestVersion = ++episodesRequestVersion.value
+  const bundled = bundledEpisodesOf(animeId)
   const cached = readCachedEpisodes(animeId)
-  if (cached?.length) {
-    episodes.value = cached
+  const initial = cached?.length ? cached : bundled
+  if (initial.length) {
+    episodes.value = initial
     const requestedEpisode = Number(route.query.episode)
     selectedEpisodeId.value = (Number.isFinite(requestedEpisode) && requestedEpisode > 0 ? requestedEpisode : null)
-      ?? readSelectedEpisodeId(animeId) ?? cached[0].id
+      ?? readSelectedEpisodeId(animeId) ?? initial[0].id
     episodesUsingCache.value = true
     playerError.value = false
   }
-  episodesLoading.value = !cached?.length
+  episodesLoading.value = !initial.length
   episodesFailed.value = false
   playerError.value = false
   try {
@@ -807,9 +1293,12 @@ async function loadEpisodes(animeId: number) {
   } catch (cause) {
     if (isAbortError(cause)) return
     if (requestVersion !== episodesRequestVersion.value) return
-    if (cached?.length) {
-      episodes.value = cached
-      selectedEpisodeId.value = readSelectedEpisodeId(animeId) ?? cached[0].id
+    if (initial.length) {
+      episodes.value = initial
+      const currentId = selectedEpisodeId.value
+      selectedEpisodeId.value = initial.some((episode) => episode.id === currentId)
+        ? currentId
+        : readSelectedEpisodeId(animeId) ?? initial[0].id
       episodesUsingCache.value = true
     } else {
       episodes.value = []
@@ -824,13 +1313,21 @@ async function loadEpisodes(animeId: number) {
   }
 }
 
-/** 切换剧集时重置播放器错误状态，允许同一播放器重新加载。 */
+/** 用户点选新剧集即表达播放意图；沿用上一段音量、静音和倍速，但从目标集自己的开头/续播点开始。 */
 function selectEpisode(episode: AnimeEpisode) {
+  cancelAutoNext()
   if (episode.id === selectedEpisode.value?.id) return
+  const video = artPlayer?.video
   attemptedRoutes.clear()
   lastPlaybackState = null
   flushPlayerProgress?.()
-  pendingPlaybackResume = null
+  pendingPlaybackResume = {
+    currentTime: detail.value && !isExternalPreview.value ? readEpisodeProgress(detail.value.id, episode.id) : 0,
+    shouldPlay: true,
+    volume: video?.volume ?? readPlaybackPreferences().volume,
+    muted: video?.muted ?? false,
+    rate: video?.playbackRate ?? readPlaybackPreferences().rate,
+  }
   pendingPlaybackNotice = ''
   bundledActiveLine.value = null
   selectedEpisodeId.value = episode.id
@@ -895,23 +1392,30 @@ function selectPlaybackOption(option: AnimePlaybackOption) {
  * 外站预览时预取随包线路：来源站点给出的直连地址会失效（例如 v8 线路 NXDOMAIN），
  * 这时用随包片库里的同一部作品接管播放，用户只看到画面继续出来。
  */
-async function prepareBundledLines(title?: string) {
+async function prepareBundledLines(title?: string, signal?: AbortSignal) {
   bundledLinePool.value = []
   const match = catalogMatchByTitle(title)
   if (!match || !/^\d+$/.test(match.slug)) return
+  // 先使用随包快照，外部接口不可达时也能立即切换到已打包线路。
+  const local = bundledEpisodesOf(Number(match.slug))
+  if (local.length) bundledLinePool.value = local
   try {
     const list = normalizePlaybackEpisodes(await animeApi.episodes(match.slug))
-    bundledLinePool.value = list
-      .flatMap((episode) => playbackOptionsOf(episode))
-      .filter((option) => Boolean(option?.url))
+    if (signal?.aborted) return
+    if (list.length) bundledLinePool.value = list
   } catch {
-    bundledLinePool.value = []
+    // 保留随包线路；失败只表示远端目录不可用，不应清空可播放回退。
   }
 }
 
 /** 线路池里还有没试过的随包线路时，静默切过去继续播。 */
 function switchToBundledLine(): boolean {
-  const next = bundledLinePool.value.find((option) => option.url !== activePlaybackUrl.value && !attemptedRoutes.has(option.url))
+  // 电视剧只能回退到同一集；集数无法确认时宁可显示重试，不能静默播放其他集。
+  const current = selectedEpisode.value
+  const candidates = bundledLinePool.value.filter(episode => isMovie.value
+    || Boolean(current && current.episodeNo > 0 && episode.episodeNo === current.episodeNo))
+  const next = candidates.flatMap(playbackOptionsOf)
+    .find((option) => option.url !== activePlaybackUrl.value && !attemptedRoutes.has(option.url))
   if (!next) return false
   attemptedRoutes.add(activePlaybackUrl.value)
   if (!pendingPlaybackResume) rememberPlaybackPosition()
@@ -929,17 +1433,50 @@ function stopAnime4K() {
   anime4KRequestVersion += 1
   anime4KSession?.stop()
   anime4KSession = null
+  anime4KSessionMode = null
   interpolationStats = null
   anime4KState.value = 'idle'
 }
 
+/**
+ * 全屏、退出全屏和窗口尺寸变化会短暂打断合成器回调。把这段一次性抖动排除在帧率和
+ * 画质预算之外，并在新呈现条件确定后重新给用户请求档位一次机会；若设备仍持续不足，
+ * 静默窗口结束后照常降档。
+ */
+function notePresentationChange(player: Artplayer, rearm = false) {
+  if (player !== artPlayer) return
+  presentationJudgementRearm ||= rearm
+  anime4KSession?.deferJudgement?.(PRESENTATION_JUDGEMENT_GRACE_MS, rearm)
+  if (presentationJudgementTimer) window.clearTimeout(presentationJudgementTimer)
+  presentationJudgementTimer = window.setTimeout(() => {
+    presentationJudgementTimer = 0
+    const session = anime4KSession
+    const shouldRearm = presentationJudgementRearm
+    presentationJudgementRearm = false
+    if (session && player === artPlayer) session.deferJudgement?.(PRESENTATION_JUDGEMENT_GRACE_MS, shouldRearm)
+  }, PRESENTATION_SETTLE_MS)
+}
+
+function installPresentationChangeStability(player: Artplayer) {
+  player.on('resize', () => notePresentationChange(player))
+  player.on('aspectRatio', () => notePresentationChange(player))
+  player.on('fullscreen', () => notePresentationChange(player, true))
+  player.on('fullscreenWeb', () => notePresentationChange(player, true))
+  player.on('window:orientationchange', () => notePresentationChange(player, true))
+}
+
 /** 释放 ArtPlayer 和 HLS 实例，避免切换剧集后继续请求上一集的分片。 */
 function destroyVideoPlayer() {
+  cancelAutoNext()
+  cancelHlsManifestPrefetch()
+  clearWarmMediaSources()
   flushPlayerProgress?.()
   flushPlayerProgress = null
   removePlayerProgressListeners?.()
   removePlayerProgressListeners = null
   stopAnime4K()
+  void clearDesktopMediaHeaders(desktopMediaHeaderOrigin)
+  desktopMediaHeaderOrigin = ''
   if (artPlayer) releaseInterpolationAudio(artPlayer.video)
   if (mediaLoadTimer) {
     window.clearTimeout(mediaLoadTimer)
@@ -949,28 +1486,59 @@ function destroyVideoPlayer() {
   stalledReconnects = 0
   lastAdvancingTime = 0
   clearPlayerMediaReveal()
-  abandonStartupQuality()
+  clearBufferingNotice()
+  if (presentationJudgementTimer) window.clearTimeout(presentationJudgementTimer)
+  presentationJudgementTimer = 0
+  presentationJudgementRearm = false
+  startupQualitySession.dispose()
   qualityObservability = null
-  startupQualityFallbackNote = null
+  clearLocalSubtitle(artPlayer ?? undefined, false)
+  danmakuOverlay?.destroy()
+  danmakuOverlay = null
+  danmakuLoadVersion += 1
+  danmakuBusy.value = false
   artHls?.destroy()
   artHls = null
+  artDash?.reset()
+  artDash = null
+  subtitleOverlay?.destroy()
+  subtitleOverlay = null
   artPlayer?.destroy()
   artPlayer = null
 }
 
 async function applyAnime4K(player: Artplayer, requestVersion: number) {
   const adaptationNotice = new AdaptationNotice()
-  const anime4KVersion = ++anime4KRequestVersion
-  anime4KSession?.stop()
-  anime4KSession = null
-  interpolationStats = null
-
-  if (!anime4KEnabled.value && !interpolationEnabled.value) {
+  const desiredMode = interpolationEnabled.value ? 'interpolation' : anime4KEnabled.value ? 'enhancement' : null
+  if (!desiredMode) {
+    anime4KRequestVersion += 1
+    anime4KSession?.stop()
+    anime4KSession = null
+    anime4KSessionMode = null
+    interpolationStats = null
     anime4KState.value = 'idle'
     updateAnime4KControl(player)
     return
   }
 
+  // 同一个 Worker 会话支持原地换档：帧率目标或画质档变化不再销毁画布、音频路由和帧队列。
+  if (anime4KSession?.configure && anime4KSessionMode === desiredMode) {
+    anime4KSession.configure({
+      profile: anime4KEnabled.value ? anime4KProfile.value : 'off',
+      targetFps: interpolationEnabled.value ? interpolationTarget.value : 'auto',
+    })
+    player.notice.show = desiredMode === 'interpolation'
+      ? '正在平滑调整帧率与画质'
+      : '正在平滑调整画质'
+    // 保留上一窗口的实际档位，等 Worker 下一窗口返回后再切换菜单高亮和“实际生效”文案。
+    return
+  }
+
+  const anime4KVersion = ++anime4KRequestVersion
+  anime4KSession?.stop()
+  anime4KSession = null
+  anime4KSessionMode = null
+  interpolationStats = null
   anime4KState.value = 'starting'
   updateAnime4KControl(player)
   const onError = (message: string) => {
@@ -987,11 +1555,9 @@ async function applyAnime4K(player: Artplayer, requestVersion: number) {
       if (requestVersion !== playerRequestVersion || anime4KVersion !== anime4KRequestVersion) return
       // 画质窗口（VQ-30）合并本窗口的落后帧、分析宽度与回退历史，供档位说明自证原因。
       qualityObservability?.observeStats(stats)
-      // 帧率与档位提示只属于补帧路径：仅增强路径移入 Worker 后不引入新的用户可见文案（VQ-28）。
-      if (interpolationEnabled.value) {
-        const notice = adaptationNotice.next(interpolationStats, stats, performance.now())
-        if (notice) player.notice.show = notice
-      }
+      // 帧率或画质自动调整时明确告知；纯增强路径的持续压力降档不应静默发生（VQ-32/VQ-59）。
+      const notice = adaptationNotice.next(interpolationStats, stats, performance.now())
+      if (notice) player.notice.show = notice
       interpolationStats = stats
       // Keep the existing open menu and its listeners while reflecting the effective adaptive rate.
       const selected = String(interpolationEnabled.value ? stats.nextTargetFps : 'off')
@@ -1009,6 +1575,10 @@ async function applyAnime4K(player: Artplayer, requestVersion: number) {
         targetFps: interpolationTarget.value,
         interpolationDelay: readPlaybackPreferences().interpolationDelay,
         presentationAlignment: readPlaybackPreferences().presentationAlignment,
+        // 真实 Electron 1080p A/B：CPU 中位 14.9ms，WebGPU 20.3ms；两者均约 120 输出帧/秒，
+        // CPU 还少 2 个源帧丢弃。PC 保持 CPU 默认，WebGPU 留作显式设备能力与回退验证；
+        // 安卓继续按设备优先 WebGPU，避免把桌面测得的结果套到手机 GPU。
+        flowBackend: 'cpu',
         onStats,
         onError,
       })
@@ -1023,12 +1593,14 @@ async function applyAnime4K(player: Artplayer, requestVersion: number) {
       return
     }
     anime4KSession = session
+    anime4KSessionMode = desiredMode
     anime4KState.value = 'active'
     updateAnime4KControl(player)
   } catch (error) {
     if (requestVersion !== playerRequestVersion || anime4KVersion !== anime4KRequestVersion) return
     anime4KEnabled.value = false
     interpolationEnabled.value = false
+    anime4KSessionMode = null
     anime4KState.value = 'failed'
     updateAnime4KControl(player)
     player.notice.show = '画面优化暂不可用，已恢复原画'
@@ -1040,8 +1612,14 @@ async function applyAnime4K(player: Artplayer, requestVersion: number) {
  * HLS 通过 customType 交给 hls.js，普通视频使用浏览器媒体能力。
  */
 async function mountVideoPlayer() {
+  const historySessionStartedAt = Date.now()
+  const recoveryBudget = new HlsRecoveryBudget()
   destroyVideoPlayer()
+  progressConflict.value = false
+  progressReloadError.value = ''
   const requestVersion = ++playerRequestVersion
+  playbackEnded.value = false
+  playerBuffering.value = false
   // 画质窗口按播放器会话重建：切换剧集或线路后不沿用上一段的档位与成本证据。
   const qualityWindows = new QualityObservability()
   qualityObservability = qualityWindows
@@ -1053,25 +1631,46 @@ async function mountVideoPlayer() {
   if (!episode || !container || !isVideoElement.value) return
   const source = activePlaybackUrl.value
   const isHlsSource = activePlaybackIsHls.value
+  const isDashSource = activePlaybackIsDash.value
   if (!source) return
   selectedPlaybackUrl.value = source
   playerLoading.value = true
   if (!pendingPlaybackNotice) playbackPhase.value = '正在加载视频'
   warmMediaSource(source)
 
+  const headerPlan = planMediaRequestHeaders(episode.requestHeaders, desktopMode)
+  if (!headerPlan.allowed) {
+    markPlayerError(headerPlan.reason)
+    return
+  }
+  if (Object.keys(headerPlan.headers).length) {
+    try {
+      const applied = await setDesktopMediaHeaders(source, headerPlan.headers)
+      if (requestVersion !== playerRequestVersion) return
+      desktopMediaHeaderOrigin = applied.origin
+    } catch (failure) {
+      if (requestVersion === playerRequestVersion) {
+        markPlayerError(failure instanceof Error ? failure.message : '媒体请求头无法应用，请更换线路或使用桌面应用')
+      }
+      return
+    }
+  }
+
   try {
     // 播放器只在详情页真正出现且存在可播放媒体时加载，避免阻塞普通页面切换。
     const artplayerModule = import('artplayer')
     const hlsModule = isHlsSource ? import('hls.js') : Promise.resolve(undefined)
-    const [{ default: Artplayer }, HlsModule] = await Promise.all([artplayerModule, hlsModule])
+    const dashModule = isDashSource ? import('dashjs') : Promise.resolve(undefined)
+    const [{ default: Artplayer }, HlsModule, DashModule] = await Promise.all([artplayerModule, hlsModule, dashModule])
     const HlsConstructor = HlsModule?.default
+    const DashModuleValue = DashModule
     if (requestVersion !== playerRequestVersion) return
     useSmoothProgress(Artplayer)
     const player = new Artplayer({
       id: `sanye-anime-${detail.value?.id ?? 'unknown'}`,
       container,
       url: source,
-      type: isHlsSource ? 'm3u8' : '',
+      type: isHlsSource ? 'm3u8' : isDashSource ? 'mpd' : '',
       poster: display.value?.cover,
       theme: '#e77d65',
       lang: 'zh-cn',
@@ -1102,9 +1701,11 @@ async function mountVideoPlayer() {
       playsInline: true,
       mutex: true,
       moreVideoAttr: {
-        crossOrigin: 'anonymous',
+        // 普通 MP4 不强制 anonymous：很多公开直链不返回 ACAO，强制 CORS 会让浏览器直接拒绝播放。
+        // HLS 的 hls.js 请求仍由其 loader 按跨域策略处理。
+        ...(isHlsSource || isDashSource ? { crossOrigin: 'anonymous' } : {}),
         playsInline: true,
-        preload: isHlsSource ? 'auto' : 'metadata',
+        preload: isHlsSource || isDashSource ? 'auto' : 'metadata',
       },
       customType: isHlsSource
         ? {
@@ -1125,18 +1726,22 @@ async function mountVideoPlayer() {
                 markPlayerError()
                 return
               }
-              const fragmentCache = createFragmentCache(HlsConstructor, () => hls.latestLevelDetails?.live === false)
+              const deviceMemoryGb = Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory) || 0
+              const memoryProfile = playbackMemoryProfile(false, deviceMemoryGb)
+              const fragmentCache = createFragmentCache(
+                HlsConstructor,
+                () => hls.latestLevelDetails?.live === false,
+                memoryProfile.fragmentCacheBytes,
+              )
               const startupQuality = readStartupQuality(url)
               const hls: Hls = new HlsConstructor({
-                ...hlsPlaybackConfig(false),
+                ...hlsPlaybackConfig(false, deviceMemoryGb, {
+                  abrUpFactor: abrUpFactorExperiment(window.location.search),
+                }),
                 fLoader: fragmentCache.Loader,
                 // 起播由本地清晰度记忆接管：清单解析后先定档，再显式开始加载。
                 autoStartLoad: false,
-                // 先用低档尽快出首帧，再按实测带宽升档，减少高码率首片阻塞。
-                startLevel: 0,
               })
-              let networkRetries = 0
-              let mediaRetries = 0
               artHls = hls
               art.hls = hls
               hls.on(HlsConstructor.Events.DESTROYING, fragmentCache.clear)
@@ -1146,33 +1751,49 @@ async function mountVideoPlayer() {
               hls.on(HlsConstructor.Events.MANIFEST_PARSED, () => {
                 if (requestVersion !== playerRequestVersion) return
                 mountHlsQuality(player, hls, requestVersion, url)
-                applyStartupQuality(hls, url, startupQuality, player, requestVersion)
+                applyHlsTracks(player, hls, requestVersion, titleKey(detail.value?.title || display.value?.title || slug.value) || slug.value)
+                const restoredQuality = startupQualitySession.apply(hls, url, startupQuality, player,
+                  () => requestVersion === playerRequestVersion && artHls === hls)
                 sampleQualityWindow(player, hls, requestVersion)
                 hls.startLoad()
+                // 自动记忆只在起播时提示一个起点；手动档是用户强偏好，起播后继续保持锁定。
+                if (restoredQuality?.mode === 'manual') hls.nextLevel = restoredQuality.index
               })
+              const refreshDynamicTracks = () => {
+                if (requestVersion !== playerRequestVersion || artHls !== hls) return
+                applyHlsTracks(
+                  player,
+                  hls,
+                  requestVersion,
+                  titleKey(detail.value?.title || display.value?.title || slug.value) || slug.value,
+                  false,
+                )
+              }
+              hls.on(HlsConstructor.Events.AUDIO_TRACKS_UPDATED, refreshDynamicTracks)
+              hls.on(HlsConstructor.Events.SUBTITLE_TRACKS_UPDATED, refreshDynamicTracks)
               // 档位切换时立即采样：瞬时提示不必等到下一次 timeupdate。
               hls.on(HlsConstructor.Events.LEVEL_SWITCHED, () => {
                 if (requestVersion !== playerRequestVersion) return
+                notePresentationChange(player)
                 sampleQualityWindow(player, hls, requestVersion)
               })
               hls.on(HlsConstructor.Events.FRAG_BUFFERED, (_event, data) => {
-                if (requestVersion === playerRequestVersion) confirmStartupQuality(data.frag.level)
+                if (requestVersion === playerRequestVersion) startupQualitySession.confirm(data.frag.level)
               })
               hls.on(HlsConstructor.Events.ERROR, (_event, data) => {
                 if (!data.fatal || requestVersion !== playerRequestVersion) return
+                playbackDiagnostics.recordError('hls', data.details || data.reason || 'HLS 致命错误', data.type)
                 // 记忆档位致命失败时作废记录，下次起播回到低档起步。
-                invalidateStartupQuality()
+                startupQualitySession.invalidate()
                 if (data.type === HlsConstructor.ErrorTypes.NETWORK_ERROR) {
-                  // 只重试一次，持续 DNS/CDN 失败时交给备用线路处理，避免播放器无限空转。
-                  if (networkRetries < 1) {
-                    networkRetries += 1
+                  // 每次稳定播放后恢复一次额度；连续故障仍交给备用线路，避免无限空转。
+                  if (recoveryBudget.attempt('network')) {
                     hls.startLoad()
                   } else {
                     markPlayerError('当前线路网络异常，已尝试切换备用线路')
                   }
                 } else if (data.type === HlsConstructor.ErrorTypes.MEDIA_ERROR) {
-                  if (mediaRetries < 1) {
-                    mediaRetries += 1
+                  if (recoveryBudget.attempt('media')) {
                     hls.recoverMediaError()
                   } else {
                     markPlayerError('当前线路解码异常，已尝试切换备用线路')
@@ -1185,11 +1806,99 @@ async function mountVideoPlayer() {
               installHlsSeekControl(video, hls)
             },
           }
-        : {},
+        : isDashSource
+          ? {
+              mpd(video, url, art) {
+                if (requestVersion !== playerRequestVersion) return
+                if (!DashModuleValue?.MediaPlayer) {
+                  markPlayerError()
+                  return
+                }
+                const dash = DashModuleValue.MediaPlayer().create()
+                artDash = dash
+                const dashArt = art as Artplayer & { dash?: MediaPlayerClass }
+                dashArt.dash = dash
+                const dashEvents = DashModuleValue.MediaPlayer.events
+                const scope = titleKey(detail.value?.title || display.value?.title || slug.value) || slug.value
+                dash.on(dashEvents.STREAM_INITIALIZED, () => {
+                  if (requestVersion === playerRequestVersion && artDash === dash) {
+                    applyDashTracks(player, dash, requestVersion, scope)
+                  }
+                })
+                const refreshTracks = () => {
+                  if (requestVersion === playerRequestVersion && artDash === dash) {
+                    applyDashTracks(player, dash, requestVersion, scope, false)
+                  }
+                }
+                dash.on(dashEvents.TEXT_TRACKS_ADDED, refreshTracks)
+                dash.on(dashEvents.STREAM_UPDATED, refreshTracks)
+                dash.on(DashModuleValue.MediaPlayer.events.ERROR, () => {
+                  if (requestVersion === playerRequestVersion) {
+                    playbackDiagnostics.recordError('dash', 'DASH 播放失败')
+                    markPlayerError('当前 DASH 线路不可用，已尝试切换备用线路')
+                  }
+                })
+                dash.initialize(video, url, pendingPlaybackResume?.shouldPlay ?? isExternalPreview.value)
+              },
+            }
+          : {},
     }, () => {
       // ArtPlayer 构造完成不代表清单已经可用，加载状态由媒体事件和超时统一判断。
     })
     artPlayer = player
+    const diagnosticsHost = window as typeof window & {
+      __sanyePlayerDiagnosticsV1?: () => unknown
+      __sanyeMediaCapabilities?: () => Promise<unknown>
+    }
+    diagnosticsHost.__sanyePlayerDiagnosticsV1 = () => playbackDiagnostics.snapshot({
+      platform: 'pc',
+      route: isHlsSource ? 'hls' : isDashSource ? 'dash' : 'progressive',
+      media: {
+        container: isHlsSource ? 'hls' : isDashSource ? 'dash' : 'progressive',
+        width: player.video.videoWidth || undefined,
+        height: player.video.videoHeight || undefined,
+      },
+      quality: {
+        windows: qualityWindows.history,
+        latest: qualityWindows.latest,
+      },
+      enhancement: {
+        requestedProfile: anime4KProfile.value,
+        targetFps: interpolationTarget.value,
+        stats: interpolationStats,
+      },
+      network: {
+        abrUpFactor: abrUpFactorExperiment(window.location.search),
+        bandwidthBps: artHls?.bandwidthEstimate,
+        hlsLevel: artHls?.currentLevel,
+      },
+      storage: safeStorageSnapshot([
+        'sanye:player:',
+        'sanye:danmaku:',
+        'sanye:subscription',
+        'sanye:external:',
+      ]),
+      device: {
+        userAgent: navigator.userAgent,
+        hardwareConcurrency: navigator.hardwareConcurrency,
+        deviceMemoryGb: Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory) || null,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        devicePixelRatio: window.devicePixelRatio,
+      },
+    })
+    diagnosticsHost.__sanyeMediaCapabilities = () => probeMediaCapabilities(
+      player.video,
+      mediaCapabilityInputs,
+      (navigator as Navigator & { mediaCapabilities?: MediaCapabilities }).mediaCapabilities,
+    )
+    installPresentationChangeStability(player)
+    subtitleOverlay = installSubtitleOverlay(player.video, player.template.$player)
+    danmakuOverlay?.destroy()
+    danmakuOverlay = installDanmaku(player.video, player.template.$player)
+    danmakuAddress.value = readDanmakuAddress(playbackKey.value)
+    danmakuStatus.value = ''
+    if (danmakuAddress.value) void loadDanmaku()
+    updateLocalSubtitleControl(player)
     // 诊断通道：把按窗口汇总的画质记录（VQ-30）挂到播放器实例上，供自证与自动化读取，不进入界面。
     const diagnostics = player as Artplayer & { sanyeQualityWindows?: readonly QualityWindow[] }
     diagnostics.sanyeQualityWindows = qualityWindows.history
@@ -1231,7 +1940,7 @@ async function mountVideoPlayer() {
     player.video.addEventListener('loadeddata', () => {
       if (requestVersion !== playerRequestVersion) return
       markPlayerLoaded()
-      confirmStartupQuality()
+      startupQualitySession.confirm()
       selectedPlaybackUrl.value = source
       clearPlayerMediaPendingSoon(player, requestVersion)
       if (pendingPlaybackNotice) {
@@ -1241,6 +1950,9 @@ async function mountVideoPlayer() {
       if (!player.video.paused && (anime4KEnabled.value || interpolationEnabled.value) && !anime4KSession
         && anime4KState.value !== 'starting') void applyAnime4K(player, requestVersion)
       if (!player.video.paused) scheduleStallRecovery(player, requestVersion)
+    })
+    player.video.addEventListener('play', () => {
+      if (requestVersion === playerRequestVersion) playbackEnded.value = false
     })
     let successfulPlayback = false
     for (const event of ['timeupdate', 'pause', 'seeked', 'volumechange', 'ratechange']) {
@@ -1254,12 +1966,16 @@ async function mountVideoPlayer() {
       if (requestVersion !== playerRequestVersion || successfulPlayback || player.video.currentTime < 2 || player.video.readyState < 2) return
       successfulPlayback = true
       recordPlaybackRoute(playbackKey.value, source, true)
+      // 当前集真正出画并推进后才预热邻集，避免清单请求与首个视频分片争抢连接。
+      prefetchNeighborEpisodes(episodes.value, episode)
     })
     player.video.addEventListener('timeupdate', () => {
       if (requestVersion !== playerRequestVersion || player.video.seeking) return
+      recoveryBudget.noteProgress(player.video.currentTime, performance.now())
       if (player.video.currentTime > lastAdvancingTime + 0.25) {
         lastAdvancingTime = player.video.currentTime
         stalledReconnects = 0
+        clearBufferingNotice()
         clearStallRecovery()
         if (!player.video.paused && !player.video.ended) scheduleStallRecovery(player, requestVersion)
       }
@@ -1271,7 +1987,7 @@ async function mountVideoPlayer() {
       if (!hls || requestVersion !== playerRequestVersion || player.video.currentTime < 1 || player.video.readyState < 2) return
       const levelIndex = hls.currentLevel >= 0 ? hls.currentLevel : hls.loadLevel
       if (levelIndex === recordedQualityLevel) return
-      if (recordStartupQualityLevel(hls, source, levelIndex)) recordedQualityLevel = levelIndex
+      if (startupQualitySession.record(hls, source, levelIndex)) recordedQualityLevel = levelIndex
     })
     // 播放期持续采样清晰度档位：跨窗口边界时汇总画质窗口并说明非最高档原因（VQ-30）。
     player.video.addEventListener('timeupdate', () => {
@@ -1287,11 +2003,15 @@ async function mountVideoPlayer() {
     })
     player.video.addEventListener('seeking', () => {
       if (requestVersion !== playerRequestVersion) return
+      clearBufferingNotice()
       clearStallRecovery()
       setPlayerMediaPending(player, true)
     })
     player.video.addEventListener('seeked', () => {
       if (requestVersion === playerRequestVersion) {
+        if (!Number.isFinite(player.video.duration) || player.video.currentTime < player.video.duration - 1) {
+          playbackEnded.value = false
+        }
         lastAdvancingTime = player.video.currentTime
         stalledReconnects = 0
         clearStallRecovery()
@@ -1305,39 +2025,80 @@ async function mountVideoPlayer() {
         // 露出原视频会让画面向前跳一个延迟、恢复后再跳回来。持续中断由渲染 Worker 在
         // 内容停止推进 800ms 后整层回退，届时这里看到的补间层已自行收起。
         if (!isInterpolationLayerActive(player)) setPlayerMediaPending(player, true)
+        scheduleBufferingNotice(player, requestVersion)
         scheduleStallRecovery(player, requestVersion)
         qualityObservability?.noteWaiting()
       }
     })
     player.video.addEventListener('stalled', () => {
-      if (requestVersion === playerRequestVersion) scheduleStallRecovery(player, requestVersion)
+      if (requestVersion === playerRequestVersion) {
+        scheduleBufferingNotice(player, requestVersion)
+        scheduleStallRecovery(player, requestVersion)
+      }
     })
     player.video.addEventListener('pause', () => {
-      if (requestVersion === playerRequestVersion) clearStallRecovery()
+      if (requestVersion === playerRequestVersion) {
+        clearBufferingNotice()
+        clearStallRecovery()
+      }
     })
     player.video.addEventListener('canplay', () => {
       if (requestVersion === playerRequestVersion) {
+        clearBufferingNotice()
         clearPlayerMediaPendingSoon(player, requestVersion)
       }
     })
     player.video.addEventListener('playing', () => {
       if (requestVersion === playerRequestVersion) {
+        clearBufferingNotice()
         if ((anime4KEnabled.value || interpolationEnabled.value) && !anime4KSession
           && anime4KState.value !== 'starting') void applyAnime4K(player, requestVersion)
         clearPlayerMediaPendingSoon(player, requestVersion)
         if (player.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) scheduleStallRecovery(player, requestVersion)
       }
     })
-    if (detail.value && !isExternalPreview.value) {
+    player.video.addEventListener('ended', () => {
+      if (requestVersion !== playerRequestVersion) return
+      clearBufferingNotice()
+      clearStallRecovery()
+      playbackEnded.value = true
+      scheduleAutoNext()
+    })
+    if (detail.value) {
       const animeId = detail.value.id
+      const externalEntry = isExternalPreview.value ? {
+        key: currentExternalWatchKey(), sourceUrl: previewSourceUrl.value,
+        previewSourceUrl: acceptedPreviewSourceUrl.value,
+        alternativeSourceUrls: [...new Set([previewSourceUrl.value, ...[route.query.alternatives].flat()]
+          .filter((source): source is string => typeof source === 'string' && /^https:\/\//i.test(source)))].slice(0, 4),
+        subscriptionUrl: isSubscriptionPreview.value ? String(route.query.subscription) : undefined,
+        sourceIndex: isSubscriptionPreview.value ? currentSubscriptionSourceIndex() : undefined,
+        aggregate: route.query.aggregate === 'saved' || undefined,
+        generation: route.query.aggregate === 'saved' ? String(route.query.generation) : undefined,
+        title: detail.value.title, coverUrl: display.value?.cover,
+        episodeId: episode.id, episodeSourceUrl: episode.sourcePageUrl, episodeTitle: episode.title,
+      } : null
       let lastProgressWriteAt = 0
+      let explicitlyAtStart = false
       const persistProgress = (force = false) => {
         // 换线重建或加载失败时的空媒体状态，不能覆盖已经保存的续播位置。
         if (player.video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA
-          || !Number.isFinite(player.video.currentTime) || player.video.currentTime < 1) return
+          || !Number.isFinite(player.video.currentTime) || (player.video.currentTime < 1 && (!force || !explicitlyAtStart))) return
         const now = Date.now()
         if (!force && now - lastProgressWriteAt < PROGRESS_WRITE_INTERVAL_MS) return
-        writeEpisodeProgress(animeId, episode, player.video)
+        if (externalEntry) {
+          saveExternalWatchHistory({ ...externalEntry,
+            positionSeconds: Math.max(0, Math.floor(player.video.currentTime)),
+            durationSeconds: Number.isFinite(player.video.duration) ? Math.max(0, Math.floor(player.video.duration)) : 0,
+            completed: player.video.ended || (Number.isFinite(player.video.duration) && player.video.duration - player.video.currentTime < 5),
+            updatedAt: now,
+          }, historySessionStartedAt)
+          lastProgressWriteAt = now
+          return
+        }
+        if (progressConflict.value || progressReloading.value) return
+        if (player.video.currentTime < 1) clearEpisodeProgress(animeId, episode.id)
+        else writeEpisodeProgress(animeId, episode, player.video)
         void favoriteApi.saveContinueWatching({
           animeId,
           episodeId: episode.id,
@@ -1345,14 +2106,16 @@ async function mountVideoPlayer() {
           positionSeconds: Math.max(0, Math.floor(player.video.currentTime)),
           durationSeconds: Number.isFinite(player.video.duration) ? Math.max(0, Math.floor(player.video.duration)) : 0,
           completed: player.video.ended || (Number.isFinite(player.video.duration) && player.video.duration > 0 && player.video.duration - player.video.currentTime < 5),
-        }).catch(() => undefined)
+        }).catch(error => {
+          if (artPlayer === player && typeof error === 'object' && error !== null && 'code' in error && error.code === 409) progressConflict.value = true
+        })
         lastProgressWriteAt = now
       }
       const handleTimeUpdate = () => persistProgress()
       const handleProgressBoundary = () => persistProgress(true)
       const handleSeeked = () => {
-        if (player.video.currentTime < 1) clearEpisodeProgress(animeId, episode.id)
-        else persistProgress(true)
+        explicitlyAtStart = player.video.currentTime < 1
+        persistProgress(true)
       }
       player.video.addEventListener('timeupdate', handleTimeUpdate)
       player.video.addEventListener('seeked', handleSeeked)
@@ -1384,10 +2147,12 @@ function markPlayerLoaded() {
   }
   playerLoading.value = false
   playerError.value = false
+  clearBufferingNotice()
 }
 
 /** 媒体元素报告错误时显示统一的播放器失败状态。 */
 function markPlayerError(notice = '') {
+  playbackDiagnostics.recordError('player', notice || '媒体播放失败', playerError.value ? 'E_PLAYER_RETRY' : 'E_PLAYER')
   if (!pendingPlaybackResume) rememberPlaybackPosition()
   recordPlaybackRoute(playbackKey.value, activePlaybackUrl.value, false)
   if (mediaLoadTimer) {
@@ -1395,6 +2160,7 @@ function markPlayerError(notice = '') {
     mediaLoadTimer = 0
   }
   clearStallRecovery()
+  clearBufferingNotice()
   if (advancePlaybackOption(notice)) return
   // 外站线路全部不通时改用随包线路：不显示失败态，保持加载态继续播放。
   if (isExternalPreview.value && switchToBundledLine()) return
@@ -1406,6 +2172,26 @@ function clearStallRecovery() {
   if (!stallRecoveryTimer) return
   window.clearTimeout(stallRecoveryTimer)
   stallRecoveryTimer = 0
+}
+
+/** 首帧之后的缓冲提示延迟出现，过滤切集和瞬时抖动造成的闪烁。 */
+function clearBufferingNotice() {
+  if (bufferingNoticeTimer) window.clearTimeout(bufferingNoticeTimer)
+  bufferingNoticeTimer = 0
+  playerBuffering.value = false
+}
+
+function scheduleBufferingNotice(player: Artplayer, requestVersion: number) {
+  if (bufferingNoticeTimer || requestVersion !== playerRequestVersion || player.video.paused || player.video.seeking
+    || player.video.currentTime <= 0.1 || document.hidden) return
+  const stalledAt = player.video.currentTime
+  bufferingNoticeTimer = window.setTimeout(() => {
+    bufferingNoticeTimer = 0
+    if (requestVersion !== playerRequestVersion || player.video !== artPlayer?.video
+      || player.video.paused || player.video.ended || player.video.seeking || document.hidden
+      || player.video.currentTime > stalledAt + 0.05) return
+    playerBuffering.value = true
+  }, 450)
 }
 
 /** 播放时间持续不前进时换线；没有备用线路则有限重连，并给出失败出口。 */
@@ -1484,11 +2270,36 @@ function clearPlayerMediaReveal() {
 /** 手动重新加载当前剧集视频。 */
 function retryPlayer() {
   playerError.value = false
+  playbackEnded.value = false
+  clearBufferingNotice()
   if (advancePlaybackOption('已切换备用线路')) return
   const resume = pendingPlaybackResume ?? rememberPlaybackPosition()
   if (resume && isExternalPreview.value && resume.currentTime === 0) resume.shouldPlay = true
   attemptedRoutes.clear()
+  if (isSubscriptionPreview.value && selectedEpisode.value?.sourcePageUrl) {
+    // 临时媒体链接可能已过期；重试应重新解析当前来源页，而不是重复加载旧地址。
+    selectedEpisode.value.playbackUrl = ''
+    selectedPlaybackUrl.value = ''
+    void resolveSelectedSubscriptionEpisode()
+    return
+  }
   void mountVideoPlayer()
+}
+
+/** 播完后重播当前集。 */
+function restartPlayback() {
+  cancelAutoNext()
+  const player = artPlayer
+  if (!player) return
+  playbackEnded.value = false
+  clearBufferingNotice()
+  player.video.currentTime = 0
+  void player.video.play().catch(() => undefined)
+}
+
+/** 从结束面板进入当前线路的下一集，并延续上一集音量、静音和倍速。 */
+function playNextEpisode() {
+  if (nextEpisode.value) selectEpisode(nextEpisode.value)
 }
 
 /** 选集或播放线路变化后重新挂载播放器，保证 ArtPlayer 地址和按钮同步。 */
@@ -1499,16 +2310,22 @@ watch([() => detail.value?.id, () => selectedEpisode.value?.id, activePlaybackUr
     return
   }
   void mountVideoPlayer()
-  prefetchNeighborEpisodes(episodes.value, selectedEpisode.value)
-}, { flush: 'post' })
+}, { immediate: true, flush: 'post' })
 
 /** 详情页离开时释放 HLS 网络连接和媒体资源。 */
 onBeforeUnmount(() => {
+  disposeAutoNext()
   subscriptionResolveVersion++
   playerRequestVersion += 1
   detailRequestController?.abort()
   episodesRequestController?.abort()
   destroyVideoPlayer()
+  const diagnosticsHost = window as typeof window & {
+    __sanyePlayerDiagnosticsV1?: () => unknown
+    __sanyeMediaCapabilities?: () => Promise<unknown>
+  }
+  delete diagnosticsHost.__sanyePlayerDiagnosticsV1
+  delete diagnosticsHost.__sanyeMediaCapabilities
 })
 
 /** 登录后尽力记录观看历史，不让历史接口影响详情展示。 */
@@ -1547,30 +2364,38 @@ async function toggleFavorite() {
 <template>
   <div class="page-stack anime-detail-page">
 
-    <div v-if="loading" class="detail-loading-state" role="status" aria-live="polite">
-      <span class="detail-loading-face" aria-hidden="true"><i></i><i></i><b></b></span>
+    <div v-if="loading && !display" class="detail-loading-state" role="status" aria-live="polite">
+      <SanyeLoadingMark class="detail-loading-mark" :size="72" />
       <span class="detail-loading-copy">
         <strong>{{ isExternalPreview ? '正在加载作品' : '正在打开作品' }}</strong>
-        <small>请稍候…</small>
+        <small>正在整理画面、选集与播放线路</small>
       </span>
       <span class="detail-loading-progress" role="progressbar" :aria-label="isExternalPreview ? '正在加载视频' : '正在加载作品详情'"><i></i></span>
     </div>
 
-    <section v-if="display && detail" class="anime-player-section" aria-label="剧集播放器">
+    <section v-if="display" class="anime-player-section" aria-label="剧集播放器">
       <div class="anime-player-heading">
         <div>
           <span class="eyebrow">{{ isExternalPreview ? '直接观看 · 站内播放器' : '授权来源播放' }}</span>
           <h3>{{ playerSectionTitle }}</h3>
           <small v-if="episodesUsingCache" class="player-cache-note">正在更新选集…</small>
         </div>
-        <a v-if="selectedEpisode" class="text-button" :href="selectedEpisode.sourcePageUrl" target="_blank" rel="noreferrer noopener">查看来源 →</a>
+        <div class="anime-player-heading-actions">
+          <button v-if="nextEpisode" class="text-button" type="button" @click="playNextEpisode">下一集 · {{ nextEpisode.title }} →</button>
+          <a v-if="selectedEpisode" class="text-button" :href="selectedEpisode.sourcePageUrl" target="_blank" rel="noreferrer noopener">查看来源 →</a>
+        </div>
       </div>
       <div v-if="episodesLoading" class="player-empty" aria-live="polite">正在加载选集…</div>
       <div v-else-if="episodesFailed" class="player-empty player-error" role="status">
-        <span>选集加载失败。</span><button class="text-button" type="button" @click="void loadEpisodes(detail.id)">重试</button>
+        <span>选集加载失败。</span><button class="text-button" type="button" @click="void loadEpisodes(detail?.id ?? Number(slug))">重试</button>
       </div>
       <div v-else-if="!episodes.length" class="player-empty" role="status">这部作品暂时不能播放。</div>
       <template v-else>
+        <div v-if="progressConflict" class="muted" role="status" aria-label="观看进度冲突">
+          <span>其他窗口已更新观看进度，重新读取后继续保存。</span>
+          <button type="button" class="secondary-button" :disabled="progressReloading" @click="reloadConflictingProgress">{{ progressReloading ? '正在读取…' : '读取并跳到最新进度' }}</button>
+          <span v-if="progressReloadError">{{ progressReloadError }}</span>
+        </div>
         <div class="anime-player-frame">
           <div
             v-if="isVideoElement"
@@ -1603,19 +2428,47 @@ async function toggleFavorite() {
             </a>
           </div>
           <div v-if="playerLoading && !playerError" class="player-loading-overlay" role="status" aria-live="polite">
-            <span class="detail-loading-face compact" aria-hidden="true"><i></i><i></i><b></b></span>
-            <strong>{{ playbackPhase }}</strong>
-            <small>正在加载视频…</small>
-            <span class="detail-loading-progress compact" role="progressbar" aria-label="正在加载视频"><i></i></span>
+            <div class="player-loading-cluster">
+              <span class="player-loading-copy">
+                <span class="player-loading-kicker">三叶动漫</span>
+                <strong>{{ playbackPhase }}</strong>
+                <small>{{ selectedEpisode?.title ? `${selectedEpisode.title}，正在准备画面` : '正在准备画面' }}</small>
+              </span>
+            </div>
+            <span class="player-loading-progress" role="progressbar" aria-label="正在加载视频"><i></i></span>
+          </div>
+          <div v-if="playerBuffering && !playerLoading && !playerError && !playbackEnded" class="player-buffering-overlay" role="status" aria-live="polite">
+            <span class="player-buffering-dot" aria-hidden="true"></span>
+            <span>网络较慢，正在缓冲…</span>
+          </div>
+          <div v-if="playbackEnded" class="anime-player-ended" role="status" aria-live="polite">
+            <strong>{{ autoNextRemaining > 0 ? `${autoNextRemaining} 秒后播放下一集` : '本集播放结束' }}</strong>
+            <div>
+              <button v-if="autoNextRemaining > 0" class="secondary-button" type="button" @click="cancelAutoNext">取消自动连播</button>
+              <button v-if="nextEpisode" class="primary-button" type="button" @click="playNextEpisode">下一集</button>
+              <button class="secondary-button" type="button" @click="restartPlayback">重播</button>
+            </div>
           </div>
           <div v-if="playerError" class="player-overlay" role="status">
             <span>播放失败，请重试或打开来源页。</span>
             <button v-if="playbackOptions.length > 1" class="text-button" type="button" @click="retryPlayer">切换线路</button>
-            <button v-if="isExternalPreview" class="text-button" type="button" @click="void load()">重新加载</button>
+            <button v-if="isExternalPreview" class="text-button" type="button" @click="void load()">重新读取详情</button>
             <RouterLink class="text-button" :to="searchReturn">返回搜索结果</RouterLink>
             <button class="secondary-button" type="button" @click="retryPlayer">重新加载</button>
           </div>
         </div>
+        <label v-if="nextEpisode" class="text-button"><input type="checkbox" :checked="autoNextEnabled" @change="setAutoNext" /> 自动连播下一集</label>
+        <details v-if="isVideoElement" class="anime-danmaku-panel">
+          <summary>第三方只读弹幕<small>{{ danmakuStatus ? ` · ${danmakuStatus}` : '' }}</small></summary>
+          <form @submit.prevent="loadDanmaku()">
+            <label>弹幕数据 URL<input v-model="danmakuAddress" type="url" maxlength="4096" autocomplete="off" placeholder="https://…（Bilibili XML 或 DandanPlay JSON）" :disabled="danmakuBusy" /></label>
+            <div>
+              <button class="secondary-button" type="submit" :disabled="danmakuBusy || !danmakuAddress.trim()">{{ danmakuBusy ? '读取中…' : '载入弹幕' }}</button>
+              <button class="text-button" type="button" :disabled="danmakuBusy" @click="clearDanmaku">关闭并清除</button>
+            </div>
+          </form>
+          <p role="status">{{ danmakuStatus || '只从你填写的公网 HTTPS 数据端点读取，不发送、举报或执行远端脚本。' }}</p>
+        </details>
         <details v-if="playbackOptions.length > 1" class="anime-playback-sources">
           <summary>播放线路 · {{ playbackOptions.length }} 条 <small>当前：{{ activePlaybackLabel }}</small></summary>
           <div class="anime-playback-source-options" role="group" aria-label="播放线路">
@@ -1632,6 +2485,12 @@ async function toggleFavorite() {
             </button>
           </div>
         </details>
+        <DesktopCastPanel
+          v-if="desktopMode && activePlaybackUrl"
+          :url="activePlaybackUrl"
+          :mime-type="activePlaybackOption?.mimeType || (activePlaybackIsHls ? 'application/x-mpegURL' : activePlaybackIsDash ? 'application/dash+xml' : 'video/mp4')"
+          :title="`${display?.title || 'sanye_anime'} ${selectedEpisode?.title || ''}`.trim()"
+        />
         <div v-if="showEpisodeList && groupedEpisodeList" class="anime-episode-list episode-grouped-list" role="list" :aria-label="playbackListLabel">
           <div v-for="group in episodeLineGroups" :key="group.key" class="episode-group" role="group" :aria-label="group.label">
             <span class="episode-group-label">{{ group.label }}<small class="episode-group-count">{{ group.episodes.length }} 集</small></span>
@@ -1680,7 +2539,8 @@ async function toggleFavorite() {
         </div>
         <p class="anime-detail-description">{{ display.description }}</p>
         <div class="anime-detail-meta"><span>更新安排</span><strong>{{ display.update }}</strong></div>
-        <p v-if="failed" class="detail-fallback-note">加载失败，当前为演示内容。</p>
+        <p v-if="isDisplayOnly" class="detail-fallback-note">热门目录展示：当前仅提供作品资料与封面来源，不提供视频播放或下载。请通过合法授权的来源观看。</p>
+        <p v-if="failed" class="detail-fallback-note">加载失败，当前为随包演示内容 · 目录快照 {{ new Date(catalogSnapshotAsOf).toLocaleDateString('zh-CN') }} · 非实时。</p>
         <div v-if="!isExternalPreview" class="anime-detail-actions">
           <RouterLink
             v-if="!desktopMode"
@@ -1693,9 +2553,10 @@ async function toggleFavorite() {
           >
             问 AI 关于这部作品
           </RouterLink>
-          <button class="secondary-button" type="button" :disabled="favoritePending" :aria-pressed="collected" @click="toggleFavorite">
+          <button v-if="!isDisplayOnly" class="secondary-button" type="button" :disabled="favoritePending" :aria-pressed="collected" @click="toggleFavorite">
             {{ collected ? '已收藏' : '收藏作品' }}
           </button>
+          <a v-else class="secondary-button" :href="local?.provenance.sourceUrl" target="_blank" rel="noreferrer noopener">查看来源资料</a>
         </div>
         <div v-else class="anime-detail-actions">
           <RouterLink class="secondary-button" :to="searchReturn">返回搜索结果</RouterLink>
@@ -1708,6 +2569,7 @@ async function toggleFavorite() {
       <h3>{{ failed ? (isExternalPreview ? '暂时无法加载站内播放' : '网络异常，加载失败') : '作品不存在或已下架' }}</h3>
       <p>{{ failed ? (isExternalPreview ? previewError : '请检查网络后重试，或返回首页继续浏览。') : '返回首页继续发现其他作品。' }}</p>
       <template v-if="failed">
+        <button v-if="externalHistoryUnavailable" class="primary-button" type="button" @click="void load(true)">从第一集开始</button>
         <button class="primary-button" type="button" @click="void load()">重试</button>
         <a v-if="isExternalPreview" class="secondary-button" :href="previewSourceUrl" target="_blank" rel="noreferrer noopener">打开来源页</a>
         <RouterLink class="text-button" to="/">返回首页 →</RouterLink>

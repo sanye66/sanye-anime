@@ -1,8 +1,10 @@
 package com.sanye.anime.sanye_search;
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch.core.SearchRequest;
 import co.elastic.clients.elasticsearch.core.SearchResponse;
 import co.elastic.clients.elasticsearch.core.search.HitsMetadata;
+import co.elastic.clients.util.ObjectBuilder;
 import com.sanye.anime.sanye_core.web.ApiResponse;
 import com.sanye.anime.sanye_core.web.PageResult;
 import com.sanye.anime.sanye_search.client.AnimeBrief;
@@ -44,7 +46,7 @@ class SearchServiceTest {
     @Test
     void searchDegradesWhenEsUnavailable() throws Exception {
         ElasticsearchClient es = mock(ElasticsearchClient.class);
-        doThrow(new IOException("es down")).when(es).search(any(Function.class), any(Class.class));
+        doThrow(new IOException("es down")).when(es).search(anySearchRequest(), eq(SearchDoc.class));
         SearchService service = new SearchService(es, animeClient, "sanye_anime");
 
         BusinessException ex = assertThrows(BusinessException.class,
@@ -71,15 +73,14 @@ class SearchServiceTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void zeroHitIndexFallsBackToAnimeCatalog() throws Exception {
         ElasticsearchClient es = mock(ElasticsearchClient.class);
-        SearchResponse<SearchDoc> response = mock(SearchResponse.class);
-        HitsMetadata<SearchDoc> hits = mock(HitsMetadata.class);
+        SearchResponse<SearchDoc> response = mock();
+        HitsMetadata<SearchDoc> hits = mock();
         when(response.hits()).thenReturn(hits);
         when(hits.hits()).thenReturn(List.of());
         when(hits.total()).thenReturn(null);
-        when(es.search(any(Function.class), eq(SearchDoc.class))).thenReturn(response);
+        when(es.search(anySearchRequest(), eq(SearchDoc.class))).thenReturn(response);
         AnimeBrief brief = new AnimeBrief(139, "天气之子", "Weathering with You", "剧场版", 2019,
                 8.8, "已发布", "/covers/weathering.jpg", List.of("爱情"), "已完结");
         when(animeClient.search("天气之子", null, null, null, null, 1, 20))
@@ -93,15 +94,14 @@ class SearchServiceTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
     void exactAliasExpandsCatalogFallbackAndKeepsOriginalMatches() throws Exception {
         ElasticsearchClient es = mock(ElasticsearchClient.class);
-        SearchResponse<SearchDoc> response = mock(SearchResponse.class);
-        HitsMetadata<SearchDoc> hits = mock(HitsMetadata.class);
+        SearchResponse<SearchDoc> response = mock();
+        HitsMetadata<SearchDoc> hits = mock();
         when(response.hits()).thenReturn(hits);
         when(hits.hits()).thenReturn(List.of());
         when(hits.total()).thenReturn(null);
-        when(es.search(any(Function.class), eq(SearchDoc.class))).thenReturn(response);
+        when(es.search(anySearchRequest(), eq(SearchDoc.class))).thenReturn(response);
         AnimeBrief brief = new AnimeBrief(200, "我的青春恋爱物语果然有问题", "やはり俺の青春ラブコメはまちがっている。",
                 "电视动画", 2013, 9.0, "已发布", "/covers/oregairu.jpg", List.of("恋爱"), "已完结");
         when(animeClient.search("我的青春恋爱物语果然有问题", null, null, null, null, 1, 20))
@@ -134,5 +134,9 @@ class SearchServiceTest {
         SearchDoc originalMatch = new SearchDoc(3, "战勇OVA：学园战勇，青春物语", "",
                 "电视动画", 2013, 7.0, "已发布", "/cover.jpg", List.of(), "已完结", "");
         assertTrue(SearchService.matchesTitle(originalMatch, "春物"));
+    }
+
+    private static Function<SearchRequest.Builder, ObjectBuilder<SearchRequest>> anySearchRequest() {
+        return any();
     }
 }

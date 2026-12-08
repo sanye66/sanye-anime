@@ -17,16 +17,66 @@ export function useSmoothProgress(constructor: typeof Artplayer) {
  */
 export function installRealtimeProgress(player: Artplayer) {
   let frame = 0
-  const update = () => {
+  let lastPosition = Number.NaN
+  let lastDuration = Number.NaN
+  let lastEmitAt = Number.NEGATIVE_INFINITY
+  let visibilityCheckedAt = Number.NEGATIVE_INFINITY
+  let controlsHidden = false
+  const hiddenIntervalMs = 250
+  const visibilitySampleMs = 500
+  const controlsHiddenNow = (now: number) => {
+    if (now - visibilityCheckedAt < visibilitySampleMs) return controlsHidden
+    visibilityCheckedAt = now
+    try {
+      const style = window.getComputedStyle(player.template.$controls)
+      controlsHidden = style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0
+    } catch {
+      controlsHidden = false
+    }
+    return controlsHidden
+  }
+  const update = (force = false) => {
+    frame = 0
     const video = player.video
     const duration = player.duration
-    if (duration > 0 && Number.isFinite(video.currentTime)) {
-      player.emit('setBar', 'played', Math.max(0, Math.min(1, video.currentTime / duration)))
+    if (duration > 0 && Number.isFinite(video.currentTime)
+      && (video.currentTime !== lastPosition || duration !== lastDuration)) {
+      const now = typeof performance === 'undefined' ? Date.now() : performance.now()
+      if (force || !controlsHiddenNow(now) || now - lastEmitAt >= hiddenIntervalMs) {
+        player.emit('setBar', 'played', Math.max(0, Math.min(1, video.currentTime / duration)))
+        lastPosition = video.currentTime
+        lastDuration = duration
+        lastEmitAt = now
+      }
     }
-    frame = window.requestAnimationFrame(update)
+    if (!video.paused && !video.ended && !document.hidden) {
+      frame = window.requestAnimationFrame(() => update())
+    }
   }
-  frame = window.requestAnimationFrame(update)
-  player.once('destroy', () => window.cancelAnimationFrame(frame))
+  const stop = () => {
+    if (!frame) return
+    window.cancelAnimationFrame(frame)
+    frame = 0
+  }
+  const sync = () => {
+    stop()
+    update(true)
+  }
+  const onVisibilityChange = () => sync()
+  const video = player.video
+  for (const event of ['play', 'playing', 'loadedmetadata', 'durationchange', 'seeked', 'ratechange']) {
+    video.addEventListener(event, sync)
+  }
+  for (const event of ['pause', 'ended']) video.addEventListener(event, sync)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  sync()
+  player.once('destroy', () => {
+    stop()
+    for (const event of ['play', 'playing', 'loadedmetadata', 'durationchange', 'seeked', 'ratechange', 'pause', 'ended']) {
+      video.removeEventListener(event, sync)
+    }
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  })
 }
 
 /** Keep Artplayer's built-in video click handling consistent across pointer types. */

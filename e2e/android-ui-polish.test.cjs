@@ -45,6 +45,12 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1 })
     await page.route('https://img.picbf.com/**', (route) => route.abort())
+    // 热门展示目录使用 AniList 封面；固定返回 1×1 PNG，避免外网尚未返回时把版式用例卡在图片等待。
+    await page.route('https://s4.anilist.co/**', (route) => route.fulfill({
+      status: 200,
+      contentType: 'image/png',
+      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'),
+    }))
     // 媒体请求保持挂起：用例只核对版式与控件，不依赖真实解码结果。
     await page.route('https://cdn.example.org/**', () => {})
     await page.addInitScript(() => {
@@ -104,12 +110,26 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
         await page.setViewportSize({ width, height: 844 })
         await page.getByRole('button', { name: '首页', exact: true }).click()
         await page.evaluate(() => window.scrollTo(0, 0))
-        await page.waitForFunction(() => [...document.querySelectorAll('.android-home img')].every((image) => image.complete && image.naturalWidth > 0))
-        const homeLayout = await page.locator('.android-catalog').evaluate((element) => ({ columns: getComputedStyle(element).gridTemplateColumns.split(' ').length, scrollWidth: document.documentElement.scrollWidth, width: innerWidth }))
+        try {
+          // 只等待首屏主动加载的图片；展示目录使用 loading="lazy"，滚动前没有 src 属于预期。
+          await page.waitForFunction(() => [...document.querySelectorAll('.android-home img')]
+            .filter(image => image.loading !== 'lazy')
+            .every(image => image.complete && image.naturalWidth > 0))
+        } catch (error) {
+          const images = await page.locator('.android-home img').evaluateAll(nodes => nodes.filter(image => image.loading !== 'lazy').map(image => ({
+            src: image.currentSrc || image.src,
+            complete: image.complete,
+            naturalWidth: image.naturalWidth,
+            alt: image.alt,
+          })))
+          throw new Error(`首页图片未全部加载：${JSON.stringify(images)}\n${error.message}`)
+        }
+        const bundledCatalog = page.locator('.android-catalog:not(.android-display-catalog)').first()
+        const homeLayout = await bundledCatalog.evaluate((element) => ({ columns: getComputedStyle(element).gridTemplateColumns.split(' ').length, scrollWidth: document.documentElement.scrollWidth, width: innerWidth }))
         assert.equal(homeLayout.columns, 3, '手机推荐应为三列海报网格')
         assert.ok(homeLayout.scrollWidth <= homeLayout.width, '首页海报网格不得横向溢出')
-        assert.equal(await page.locator('.android-catalog li').first().evaluate((element) => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)', '推荐海报不应带整块底板')
-        assert.equal(await page.locator('.android-catalog li').first().evaluate((element) => getComputedStyle(element).paddingLeft), '0px', '推荐海报不应有卡内留白')
+        assert.equal(await bundledCatalog.locator('li').first().evaluate((element) => getComputedStyle(element).backgroundColor), 'rgba(0, 0, 0, 0)', '推荐海报不应带整块底板')
+        assert.equal(await bundledCatalog.locator('li').first().evaluate((element) => getComputedStyle(element).paddingLeft), '0px', '推荐海报不应有卡内留白')
         const themeIcon = await page.locator('.android-theme-toggle').evaluate((button) => {
           const outer = button.getBoundingClientRect(); const icon = button.querySelector('svg').getBoundingClientRect()
           return { x: Math.abs(outer.x + outer.width / 2 - icon.x - icon.width / 2), y: Math.abs(outer.y + outer.height / 2 - icon.y - icon.height / 2) }
@@ -180,6 +200,13 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
           }
           if (entry.label === 'settings') {
             assert.equal(state.cardChips >= 1, true, `「我的」应按分组组织，实际分组 ${state.cardChips}`)
+            assert.deepEqual(await page.getByRole('list', { name: '本机资料概览' }).getByRole('listitem').allTextContents(), [
+              '2本机作品', '1收藏', '2观看记录',
+            ])
+            assert.equal(await page.locator('.android-personal-nav button').count(), 5)
+            assert.equal(await page.locator('.android-personal-nav button[aria-pressed="true"]').count(), 1)
+            assert.equal(await page.locator('.android-personal-stage').getAttribute('data-active-panel'), 'subscriptions')
+            assert.equal(await page.locator('#android-background-playback').evaluate(element => getComputedStyle(element).appearance), 'none')
             // 画质与帧率的档位只在播放器放大后的浮层里选（用户要求「我要的是全屏状态下在那选」），
             // 「我的」不承担档位入口；同时「数据」区块（媒体缓存 / 诊断摘要）按产品要求继续删除。
             assert.equal(await page.locator('.android-setting-group').filter({ hasText: '数据' }).count(), 0, '「我的」仍在显示用户看不懂的数据区块')
@@ -197,6 +224,9 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
             await page.waitForFunction(() => [...document.querySelectorAll('.android-library-grid img')].every((image) => image.complete && image.naturalWidth > 0))
           }
           await page.screenshot({ path: path.join(output, `${entry.label}-${theme}-${width}.png`) })
+          if (entry.label === 'settings' && width === 390) {
+            await page.screenshot({ path: path.join(output, `settings-${theme}-${width}-full.png`), fullPage: true })
+          }
         }
         await page.locator('.android-top-search').click()
         await page.getByLabel('作品关键词').fill('来源')

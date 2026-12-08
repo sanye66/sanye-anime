@@ -11,6 +11,14 @@ const bundleFiles = ['seed.sql']
 const pg = process.env.SANYE_DESKTOP_PG_HOME || 'C:/Program Files/PostgreSQL/18'
 const upload = process.env.SANYE_DESKTOP_COVER_ROOT || path.join(os.homedir(), '.sanye_anime/uploads')
 const ids = '127,128,133,135,136,137'
+const fixedCatalogFacts = new Map([
+  [127, { year: 2016, language: 'ja', broadcast_year: 2016, broadcast_quarter: 3 }],
+  [128, { year: 2026, language: 'ja', broadcast_year: 2026, broadcast_quarter: null }],
+  [133, { year: 2021, language: 'ja', broadcast_year: 2021, broadcast_quarter: 1 }],
+  [135, { year: 2024, language: 'ja', broadcast_year: 2024, broadcast_quarter: 2 }],
+  [136, { year: 2023, language: 'ja', broadcast_year: 2023, broadcast_quarter: 3 }],
+  [137, { year: 2022, language: 'ja', broadcast_year: 2022, broadcast_quarter: 1 }],
+])
 const args = ['-w', '-h', '127.0.0.1', '-p', process.env.SANYE_DESKTOP_SOURCE_PORT || '5433', '-U', process.env.SANYE_DESKTOP_SOURCE_USER || 'sanye', '-d', 'sanye_anime', '-At', '-v', 'ON_ERROR_STOP=1']
 async function query(sql) {
   const { stdout } = await promisify(execFile)(path.join(pg, 'bin/psql.exe'), [...args, '-c', sql], {
@@ -21,6 +29,10 @@ async function query(sql) {
 }
 const anime = await query(`select coalesce(json_agg(t),'[]') from (select * from sanye_anime.sanye_anime where id in (${ids}) and deleted_at is null order by id) t`)
 if (anime.length !== 6) throw new Error('All six fixed recommendations must exist in the local source catalog')
+// Existing development databases may predate V14. Keep the exported bundle
+// compatible with the current schema even when the source currently lacks the
+// structured catalog facts added by that migration.
+for (const record of anime) Object.assign(record, fixedCatalogFacts.get(record.id))
 const episodes = await query(`select coalesce(json_agg(t),'[]') from (select * from sanye_anime.sanye_anime_episode where anime_id in (${ids}) order by id) t`)
 for (const record of anime) {
   if (!record.cover_url?.startsWith('/admin-profile/profile/')) continue

@@ -126,6 +126,7 @@ public class SanyeCatalogPluginTest {
     public void settingsRejectSecretsAndUnboundedValues() {
         assertTrue(SanyeCatalogPlugin.validSetting("theme", "dark"));
         assertTrue(SanyeCatalogPlugin.validSetting("autoPlay", false));
+        assertTrue(SanyeCatalogPlugin.validSetting("backgroundPlayback", true));
         assertTrue(SanyeCatalogPlugin.validSetting("playbackRate", 1.25));
         assertTrue(SanyeCatalogPlugin.validSetting("qualityProfile", "balanced"));
         assertTrue(SanyeCatalogPlugin.validSetting("frameTarget", "auto"));
@@ -134,6 +135,7 @@ public class SanyeCatalogPluginTest {
         assertFalse(SanyeCatalogPlugin.validSetting("apiKey", "secret"));
         assertFalse(SanyeCatalogPlugin.validSetting("theme", "unknown"));
         assertFalse(SanyeCatalogPlugin.validSetting("autoPlay", "true"));
+        assertFalse(SanyeCatalogPlugin.validSetting("backgroundPlayback", "true"));
         assertFalse(SanyeCatalogPlugin.validSetting("playbackRate", Double.NaN));
         assertFalse(SanyeCatalogPlugin.validSetting("playbackRate", 2.5));
         assertFalse(SanyeCatalogPlugin.validSetting("qualityProfile", "upscale"));

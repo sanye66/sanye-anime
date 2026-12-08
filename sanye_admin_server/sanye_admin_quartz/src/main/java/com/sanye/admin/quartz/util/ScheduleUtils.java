@@ -1,5 +1,6 @@
 package com.sanye.admin.quartz.util;
 
+import org.apache.commons.lang3.Strings;
 import org.quartz.CronScheduleBuilder;
 import org.quartz.CronTrigger;
 import org.quartz.Job;
@@ -131,11 +132,11 @@ public class ScheduleUtils
         int count = StringUtils.countMatches(packageName, ".");
         if (count > 1)
         {
-            return StringUtils.startsWithAny(invokeTarget, Constants.JOB_WHITELIST_STR);
+            return Strings.CS.startsWithAny(invokeTarget, Constants.JOB_WHITELIST_STR);
         }
         Object obj = SpringUtils.getBean(StringUtils.split(invokeTarget, ".")[0]);
         String beanPackageName = obj.getClass().getPackage().getName();
-        return StringUtils.startsWithAny(beanPackageName, Constants.JOB_WHITELIST_STR)
-                && !StringUtils.startsWithAny(beanPackageName, Constants.JOB_ERROR_STR);
+        return Strings.CS.startsWithAny(beanPackageName, Constants.JOB_WHITELIST_STR)
+                && !Strings.CS.startsWithAny(beanPackageName, Constants.JOB_ERROR_STR);
     }
 }

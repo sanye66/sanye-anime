@@ -1,5 +1,7 @@
 package com.sanye.admin.framework.aspectj;
 
+import org.apache.commons.lang3.Strings;
+
 import java.util.Collection;
 import java.util.Map;
 import jakarta.servlet.http.HttpServletRequest;
@@ -181,7 +183,7 @@ public class LogAspect
     {
         String requestMethod = operLog.getRequestMethod();
         Map<?, ?> paramsMap = ServletUtils.getParamMap(ServletUtils.getRequest());
-        if (StringUtils.isEmpty(paramsMap) && StringUtils.equalsAny(requestMethod, HttpMethod.PUT.name(), HttpMethod.POST.name(), HttpMethod.DELETE.name()))
+        if (StringUtils.isEmpty(paramsMap) && Strings.CS.equalsAny(requestMethod, HttpMethod.PUT.name(), HttpMethod.POST.name(), HttpMethod.DELETE.name()))
         {
             String params = argsArrayToString(joinPoint.getArgs(), excludeParamNames);
             operLog.setOperParam(params);

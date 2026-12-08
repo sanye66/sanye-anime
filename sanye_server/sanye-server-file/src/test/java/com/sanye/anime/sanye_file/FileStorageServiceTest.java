@@ -94,7 +94,8 @@ class FileStorageServiceTest {
         Files.write(target, content);
         FileMetaView meta = new FileMetaView(1, "anime", "abc.svg", "a.svg", "image/svg+xml",
                 content.length, "sha", "PASS", "t");
-        when(jdbc.query(anyString(), any(RowMapper.class), eq(1L))).thenReturn(List.of(meta));
+        when(jdbc.query(anyString(), org.mockito.ArgumentMatchers.<RowMapper<FileMetaView>>any(), eq(1L)))
+                .thenReturn(List.of(meta));
 
         FileStorageService.StoredFile stored = service(tmp).read(1L);
 
@@ -105,7 +106,8 @@ class FileStorageServiceTest {
     @Test
     void downloadRejectsPathTraversal(@TempDir Path tmp) {
         FileMetaView meta = new FileMetaView(1, "anime", "../evil.txt", "a.txt", "text/plain", 4, "sha", "PASS", "t");
-        when(jdbc.query(anyString(), any(RowMapper.class), eq(1L))).thenReturn(List.of(meta));
+        when(jdbc.query(anyString(), org.mockito.ArgumentMatchers.<RowMapper<FileMetaView>>any(), eq(1L)))
+                .thenReturn(List.of(meta));
 
         BusinessException ex = assertThrows(BusinessException.class, () -> service(tmp).read(1L));
         assertEquals(ErrorCode.PARAM_INVALID, ex.errorCode());
@@ -113,7 +115,8 @@ class FileStorageServiceTest {
 
     @Test
     void downloadMissingMetaReturnsNotFound(@TempDir Path tmp) {
-        when(jdbc.query(anyString(), any(RowMapper.class), eq(999L))).thenReturn(List.of());
+        when(jdbc.query(anyString(), org.mockito.ArgumentMatchers.<RowMapper<FileMetaView>>any(), eq(999L)))
+                .thenReturn(List.of());
         BusinessException ex = assertThrows(BusinessException.class, () -> service(tmp).read(999L));
         assertEquals(ErrorCode.NOT_FOUND, ex.errorCode());
     }

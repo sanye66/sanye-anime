@@ -8,5 +8,6 @@ public record ContinueWatchingItem(
         long positionSeconds,
         long durationSeconds,
         boolean completed,
-        String updatedAt) {
+        String updatedAt,
+        long revision) {
 }

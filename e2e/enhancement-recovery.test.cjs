@@ -105,6 +105,50 @@ test('the policy exposes no recovery path or backoff state', () => {
     [], '策略不得返回 hold / downgrade 以外的动作')
 })
 
+test('the render worker applies the 4K frame budget to its queue and texture pool', { timeout: 60000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
+    await page.goto(origin)
+    const report = await page.evaluate(async () => {
+      const width = 3840, height = 2160
+      const canvas = document.createElement('canvas')
+      canvas.width = width; canvas.height = height
+      document.body.replaceChildren(canvas)
+      const worker = new Worker('/src/video/interpolationRenderer.worker.ts', { type: 'module' })
+      const stats = [], errors = []
+      worker.onmessage = ({ data }) => {
+        if (data.type === 'stats') stats.push(data.stats)
+        if (data.type === 'error') errors.push(data.message)
+      }
+      worker.onerror = event => errors.push(event.message)
+      const source = new OffscreenCanvas(width, height)
+      const ctx = source.getContext('2d')
+      ctx.fillStyle = '#203040'; ctx.fillRect(0, 0, width, height)
+      ctx.fillStyle = '#dddddd'; ctx.fillRect(120, 480, 960, 1080)
+      const offscreen = canvas.transferControlToOffscreen()
+      worker.postMessage({ type: 'init', canvas: offscreen, profile: 'off', delay: 0, targetFps: 60, interpolation: false }, [offscreen])
+      for (let index = 0; index < 14; index++) {
+        const bitmap = await createImageBitmap(source)
+        worker.postMessage({ type: 'frame', bitmap, time: index / 10, displayTime: performance.timeOrigin + performance.now(),
+          rate: 1, generation: 0 }, [bitmap])
+        await new Promise(resolve => setTimeout(resolve, 40))
+      }
+      await new Promise(resolve => setTimeout(resolve, 1400))
+      worker.terminate()
+      return { stats, errors }
+    })
+    assert.deepEqual(report.errors, [])
+    const latest = report.stats.at(-1)
+    assert.deepEqual(latest.resourcePolicy, {
+      budgetBytes: 256 * 1024 * 1024, estimatedFrameBytes: 3840 * 2160 * 4, queueFrames: 4, poolFrames: 2,
+    })
+    assert.equal(latest.resources.poolLimit, 2)
+    assert.ok(latest.resources.textures <= 24, `4K 纹理数量必须受限：${latest.resources.textures}`)
+  } finally { await browser.close() }
+})
+
 const LADDER = { fast: 0, restore: 1, upscale: 2 }
 
 test('the render worker keeps the enhancement profile monotone with the shared policy', { timeout: 180000 }, async () => {
@@ -119,10 +163,11 @@ test('the render worker keeps the enhancement profile monotone with the shared p
       canvas.width = width; canvas.height = height
       document.body.replaceChildren(canvas)
       const worker = new Worker('/src/video/interpolationRenderer.worker.ts', { type: 'module' })
-      const stats = [], errors = []
+      const stats = [], errors = [], activeTransitions = []
       worker.onmessage = ({ data }) => {
         if (data.type === 'stats') stats.push(data.stats)
         if (data.type === 'error') errors.push(data.message)
+        if (data.type === 'active') activeTransitions.push({ active: data.active === true, at: Math.round(performance.now()) })
       }
       worker.onerror = event => errors.push(event.message)
       const source = new OffscreenCanvas(width, height), ctx = source.getContext('2d')
@@ -142,18 +187,21 @@ test('the render worker keeps the enhancement profile monotone with the shared p
         const offscreen = canvas.transferControlToOffscreen()
         worker.postMessage({ type: 'init', canvas: offscreen, profile: 'upscale', delay: 0.15, targetFps: 60 }, [offscreen])
         // 受控夹具：2× 超分在该分辨率下持续超出增强预算，用于观测降档与有界恢复。
-        const deadline = performance.now() + 34000
+        // 整个观察窗口必须持续供帧；源输入停止超过安全回退时限后交回原视频是预期保护，
+        // 不属于“降档把增强层撤掉”的门禁范围。
+        const deadline = performance.now() + 35500
         while (performance.now() < deadline) { await frame(); await sleep(8) }
-        await sleep(1500)
         generation++
         worker.postMessage({ type: 'reset', generation })
       } finally { worker.terminate() }
-      return { stats, errors }
+      return { stats, errors, activeTransitions }
     })
     await fsp.mkdir(output, { recursive: true })
     await fsp.writeFile(path.join(output, 'worker-report.json'), JSON.stringify(report, null, 2))
-    const { stats, errors } = report
+    const { stats, errors, activeTransitions } = report
     assert.deepEqual(errors, [])
+    assert.deepEqual(activeTransitions.filter(entry => !entry.active), [],
+      `持续降档不得把增强层交回原视频：${JSON.stringify(activeTransitions)}`)
     assert.ok(stats.length >= 20, '必须收集到足够的统计窗口')
     assert.ok(stats.every(stat => stat.requestedProfile === 'upscale'), '请求档位在会话内必须保持不变')
     assert.ok(stats.every(stat => stat.recoveryCeiling === undefined), '稳定优先口径不再上报可恢复上限')

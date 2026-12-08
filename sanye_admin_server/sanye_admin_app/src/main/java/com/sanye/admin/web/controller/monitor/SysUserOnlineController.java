@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -18,6 +20,7 @@ import com.sanye.admin.common.core.domain.AjaxResult;
 import com.sanye.admin.common.core.domain.model.LoginUser;
 import com.sanye.admin.common.core.page.TableDataInfo;
 import com.sanye.admin.common.core.redis.RedisCache;
+import com.sanye.admin.common.core.redis.RedisCache.CacheBatchResult;
 import com.sanye.admin.common.enums.BusinessType;
 import com.sanye.admin.common.utils.StringUtils;
 import com.sanye.admin.system.domain.SysUserOnline;
@@ -32,6 +35,8 @@ import com.sanye.admin.system.service.ISysUserOnlineService;
 @RequestMapping("/monitor/online")
 public class SysUserOnlineController extends BaseController
 {
+    private static final Logger log = LoggerFactory.getLogger(SysUserOnlineController.class);
+
     @Autowired
     private ISysUserOnlineService userOnlineService;
 
@@ -43,10 +48,15 @@ public class SysUserOnlineController extends BaseController
     public TableDataInfo list(String ipaddr, String userName)
     {
         Collection<String> keys = redisCache.keys(CacheConstants.LOGIN_TOKEN_KEY + "*");
-        List<SysUserOnline> userOnlineList = new ArrayList<SysUserOnline>();
-        for (String key : keys)
+        CacheBatchResult<LoginUser> sessions = redisCache.getCacheObjects(keys);
+        if (!sessions.invalidKeys().isEmpty())
         {
-            LoginUser user = redisCache.getCacheObject(key);
+            log.warn("跳过并清理无法反序列化的登录会话 count={}", sessions.invalidKeys().size());
+            redisCache.deleteObject(sessions.invalidKeys());
+        }
+        List<SysUserOnline> userOnlineList = new ArrayList<SysUserOnline>();
+        for (LoginUser user : sessions.values().values())
+        {
             if (StringUtils.isNotEmpty(ipaddr) && StringUtils.isNotEmpty(userName))
             {
                 userOnlineList.add(userOnlineService.selectOnlineByInfo(ipaddr, userName, user));

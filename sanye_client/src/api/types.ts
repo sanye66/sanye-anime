@@ -46,6 +46,9 @@ export interface AnimeCard {
   coverUrl?: string
   tags: string[]
   updateText?: string
+  language?: string
+  broadcastYear?: number
+  broadcastQuarter?: number
 }
 
 export interface AnimeDetail {
@@ -65,6 +68,9 @@ export interface AnimeDetail {
   schedule?: { episodeNo: number; airDate: string; status: string }[]
   isFavorite?: boolean
   source?: string
+  language?: string
+  broadcastYear?: number
+  broadcastQuarter?: number
 }
 
 /** 播放页声明的一条备用线路；播放器只消费地址，不负责下载第三方媒体。 */
@@ -72,6 +78,7 @@ export interface AnimePlaybackOption {
   url: string
   mimeType: string
   label?: string
+  requestHeaders?: { Referer?: string; 'User-Agent'?: string }
 }
 
 /** 作品剧集媒体元数据；播放器只消费地址，不负责下载第三方媒体。 */
@@ -83,6 +90,7 @@ export interface AnimeEpisode {
   playbackUrl: string
   mimeType: string
   sourceLabel?: string
+  requestHeaders?: { Referer?: string; 'User-Agent'?: string }
   playbackOptions?: AnimePlaybackOption[]
 }
 

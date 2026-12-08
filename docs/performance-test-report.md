@@ -2,10 +2,10 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.3 |
+| 文档版本 | v1.7 |
 | 文档状态 | 基线 |
 | 关联文档 | [当前审计](./current-status-audit.md) |
-| 更新时间 | 2026-09-10 |
+| 更新时间 | 2026-11-09 |
 
 | 项目 | 内容 |
 | --- | --- |
@@ -16,6 +16,10 @@
 | 监控 | 网关 8090 + 8 个业务服务 `/actuator/prometheus`（HikariCP/线程池/业务指标） |
 
 ## 当前核对（2026-09-10）
+
+更新记录：2026-11-09，v1.7，新增客户端优化后的本地性能证据。PC 长播工具以 12 秒合成 1080p 夹具完成 3 次采样与 20 次定位：输出帧率中位 120 FPS、P95 121 FPS、计算 P95 17.7 ms，内容保持/跳跃/倒退/停顿帧均为 0；该结果只证明工具和短时合成路径，不替代 30 分钟整集。Android debug/release 包体为 `31,919,159`/`5,437,231` 字节，debug DEX 18.25 MiB，均在 36 MiB/8 MiB/24 MiB 门禁内。`pnpm perf:check` 的 client、admin、pet 三项包体预算通过。
+
+更新记录：2026-11-06，v1.6，完成完整本地业务栈实测。10 个端口同时运行，Mock CAS 与 AI `dev` 提供方可用；排除未配置的 XXL-JOB 后执行 60 个场景、3600 次请求，失败 0，P95 最大 34.2 ms、最大响应 37.4 ms。完整冒烟 76 通过、1 项 ES 跳过、0 失败；管理端登录和 24 个管理路由成功。首页和收藏 DELETE 各出现一次单轮约 0.9–1.5 秒长尾，独立 3×50 复测 P95 分别为 23.3 / 12.5 ms，均未复现。RabbitMQ、Elasticsearch、XXL-JOB、GC 与生产容量仍未执行。
 
 2026-09-10 已执行本机接口压测并修复两个问题。下文原有编号章节仍为 2026-08-21 历史证据，不与本轮结果合并。本轮不代表全部接口验收或生产容量验证，发布边界仍见[当前审计](./current-status-audit.md)。
 
@@ -153,6 +157,15 @@
 ## 7. 复跑方式
 
 ```powershell
+pnpm test:performance
+$env:PERF_REQUESTS = '20'
+$env:PERF_CONCURRENCY = '10'
+$env:PERF_ROUNDS = '3'
+$env:PERF_EXCLUDE = '/api/v1/admin/monitor/xxl-job'
+$env:PERF_BASELINE = 'sanye_deploy/.local/performance/accepted-baseline.json'
+$env:PERF_REGRESSION_MIN_DELTA_MS = '10'
+pnpm perf:api
+pnpm perf:api-report sanye_deploy/.local/performance/results.json
 node sanye_deploy/benchmark-all.mjs 20 100
 $m = (Invoke-WebRequest http://localhost:8082/actuator/prometheus).Content  # 核对 hikaricp/sanye_home_*
 ```
@@ -177,4 +190,7 @@ $m = (Invoke-WebRequest http://localhost:8082/actuator/prometheus).Content  # �
 
 | 日期 | 版本 | 变更 | 依据 |
 | --- | --- | --- | --- |
+| 2026-11-06 | v1.6 | 完整本地栈 60 场景 3600 请求全部通过；记录管理端认证修复、冒烟 76/76 和两类未复现长尾 | 全接口性能 JSON、完整冒烟、收藏 3×50、10 个运行端口 |
+| 2026-11-06 | v1.5 | 核心本地栈 11 场景 660 请求全部通过，P95 最大 65.4 ms；记录首页孤立长尾、修复后复测与基线复测 | 3×20 核心采样 JSON、首页 3×50 JSON、稳健基线复测 JSON、网关依赖树 |
+| 2026-11-06 | v1.4 | 性能工具增加多轮采样和 P95 基线回归；本轮未执行完整栈，因此不新增接口耗时结论 | `pnpm test:performance` 4/4、断网冒烟、Docker 与端口检查 |
 | 2026-08-21 | v0.2 | 将真实模型供应商、模型和外部阻塞统一为硅基流动/Qwen2.5-7B-Instruct/HTTP 402 | environment-config、压测联调记录 |

@@ -10,6 +10,7 @@ const autoQualityMaxAge = 7 * 86400000
 const manualQualityMaxAge = 30 * 86400000
 const startupQualityLimit = 50
 export interface PlaybackPreferences {
+  autoNext: boolean
   frameRate: FrameRateTarget | 'off'; quality: Anime4KProfile | 'off'
   /**
    * 仅增强路径（只开画质、不开补帧）的执行位置：默认 `worker`（渲染 Worker 内执行，VQ-28），
@@ -30,7 +31,7 @@ export interface PlaybackPreferences {
   presentationAlignment: 'deadline' | 'refresh'
   volume: number; rate: number; language: string
 }
-const defaults: PlaybackPreferences = { frameRate: 'auto', quality: 'off', enhancementPath: 'worker',
+const defaults: PlaybackPreferences = { autoNext: false, frameRate: 'auto', quality: 'off', enhancementPath: 'worker',
   interpolationDelay: 'adaptive', presentationAlignment: 'refresh', volume: 0.7, rate: 1, language: '' }
 function read(key: string): unknown {
   try { return JSON.parse(localStorage.getItem(key) || 'null') } catch { return null }
@@ -42,6 +43,7 @@ export function readPlaybackPreferences(): PlaybackPreferences {
   const raw = read(preferencesKey) as Partial<PlaybackPreferences> | null
   if (!raw || typeof raw !== 'object') return { ...defaults }
   return {
+    autoNext: raw.autoNext === true,
     frameRate: raw.frameRate === 'off' || raw.frameRate === 'auto' || FRAME_RATE_OPTIONS.includes(raw.frameRate as typeof FRAME_RATE_OPTIONS[number]) ? raw.frameRate! : defaults.frameRate,
     quality: raw.quality === 'off' || Object.prototype.hasOwnProperty.call(ANIME4K_PROFILE_LABELS, raw.quality || '') ? raw.quality! : defaults.quality,
     enhancementPath: raw.enhancementPath === 'main' ? 'main' : defaults.enhancementPath,

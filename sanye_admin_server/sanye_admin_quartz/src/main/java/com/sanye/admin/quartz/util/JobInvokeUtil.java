@@ -4,6 +4,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.LinkedList;
 import java.util.List;
+import org.apache.commons.lang3.Strings;
 import com.sanye.admin.common.utils.StringUtils;
 import com.sanye.admin.common.utils.spring.SpringUtils;
 import com.sanye.admin.quartz.domain.SysJob;
@@ -116,7 +117,7 @@ public class JobInvokeUtil
         {
             String str = StringUtils.trimToEmpty(methodParams[i]);
             // String字符串类型，以'或"开头
-            if (StringUtils.startsWithAny(str, "'", "\""))
+            if (Strings.CS.startsWithAny(str, "'", "\""))
             {
                 classs.add(new Object[] { StringUtils.substring(str, 1, str.length() - 1), String.class });
             }
@@ -126,12 +127,12 @@ public class JobInvokeUtil
                 classs.add(new Object[] { Boolean.valueOf(str), Boolean.class });
             }
             // long长整形，以L结尾
-            else if (StringUtils.endsWith(str, "L"))
+            else if (Strings.CS.endsWith(str, "L"))
             {
                 classs.add(new Object[] { Long.valueOf(StringUtils.substring(str, 0, str.length() - 1)), Long.class });
             }
             // double浮点类型，以D结尾
-            else if (StringUtils.endsWith(str, "D"))
+            else if (Strings.CS.endsWith(str, "D"))
             {
                 classs.add(new Object[] { Double.valueOf(StringUtils.substring(str, 0, str.length() - 1)), Double.class });
             }

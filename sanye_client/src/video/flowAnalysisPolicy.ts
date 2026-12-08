@@ -1,5 +1,17 @@
 export const FLOW_ANALYSIS_WIDTHS = [128, 192, 256, 384] as const
 
+/**
+ * 高目标帧率下的运动分析频率。
+ *
+ * 165 FPS 每个源帧需要生成约 5–7 个中间帧；CPU 光流若偶发接近源帧预算，继续每源帧分析
+ * 会让输出窗口偶尔跌到 94% 左右，表现为追帧和重复画面。此时每隔一个源帧分析一次并复用
+ * 上一份运动场，可把分析频率从 30 Hz 降到 15 Hz；目标的源帧率很高时需求策略本来就会
+ * 进入无补帧旁路，因此阈值取 165 FPS。
+ */
+export function highTargetFlowStride(targetFps: number) {
+  return targetFps >= 165 ? 2 : 1
+}
+
 export interface FlowAnalysisOptions {
   /**
    * 运动分析网格宽度上限。手机端在同等片源下比桌面更容易超预算，收窄上限可以避免

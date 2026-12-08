@@ -87,15 +87,22 @@ async function launch({ trayFails = false, startup, shutdown, startupFailures = 
       },
       showErrorBox(title, content) { state.errors.push({ title, content }) },
     },
-    session: { defaultSession: { setPermissionRequestHandler() {}, cookies: { async set() {} } } },
-    shell: { async openPath(target) { state.opened = target; return '' } } }
+    session: { defaultSession: {
+      setPermissionRequestHandler() {},
+      cookies: { async set() {} },
+      webRequest: { onBeforeSendHeaders(listener) { state.mediaHeadersListener = listener } },
+    } },
+    shell: {
+      async openPath(target) { state.opened = target; return '' },
+      async openExternal(target) { state.externalOpened = target; return '' },
+    } }
   app.getVersion = () => '0.1.0'
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), {
     require: name => name === 'electron' ? electron : name === './runtime.cjs' ? { LocalRuntime } : name === './progressCompanion.cjs' ? { startProgressCompanion() {} } : require(name),
     __dirname, process: { argv: [], on() {} }, URL,
   })
   await settle()
-  return { ...state, state, app }
+  return { ...state, state, app, ipcMain }
 }
 
 test('close pauses video and retains services and page through every restore entry', async () => {
@@ -269,4 +276,45 @@ test('main process failures are appended to the log the dialog points at', async
   assert.match(text, /主进程错误/)
   assert.match(text, /synthetic dialog failure/)
   fs.rmSync(state.userData, { recursive: true, force: true })
+})
+
+test('trusted renderer external open uses the validated desktop handoff', async () => {
+  const { ipcMain, state } = await launch()
+  const handler = ipcMain.handlers.get('sanye:open-external')
+  const event = { senderFrame: { url: 'http://127.0.0.1:1234/watch/external?sourceUrl=https%3A%2F%2Fmedia.example%2Fvideo.mp4' } }
+  const result = await handler(event, 'https://media.example/video.mp4?token=abc')
+  assert.equal(result.status, 'handed-off')
+  assert.equal(state.externalOpened, 'https://media.example/video.mp4?token=abc')
+  assert.match(result.message, /不代表视频已开始播放/)
+  await assert.rejects(
+    handler(event, 'https://user:secret@media.example/video.mp4'),
+    /外部媒体地址无效/,
+  )
+  let untrustedError
+  try {
+    handler({ senderFrame: { url: 'https://untrusted.example/' } }, 'https://media.example/video.mp4')
+  } catch (error) {
+    untrustedError = error
+  }
+  assert.match(untrustedError?.message ?? '', /不受信任的桌面调用/)
+})
+
+test('trusted renderer media headers only apply to the exact media origin', async () => {
+  const { ipcMain, state } = await launch()
+  const set = ipcMain.handlers.get('sanye:media-headers:set')
+  const clear = ipcMain.handlers.get('sanye:media-headers:clear')
+  const event = { senderFrame: { url: 'http://127.0.0.1:1234/anime/1' } }
+  const applied = await set(event, 'https://media.example.org/master.m3u8?token=secret', {
+    Referer: 'https://source.example.org/watch',
+  })
+  assert.equal(applied.origin, 'https://media.example.org')
+  let response
+  state.mediaHeadersListener({ url: 'https://media.example.org/segment.ts', requestHeaders: { Accept: '*/*' } }, value => { response = value })
+  assert.deepEqual(response.requestHeaders, { Accept: '*/*', Referer: 'https://source.example.org/watch' })
+  state.mediaHeadersListener({ url: 'https://other.example.org/segment.ts', requestHeaders: { Accept: '*/*' } }, value => { response = value })
+  assert.deepEqual(response.requestHeaders, { Accept: '*/*' })
+  await clear(event, applied.origin)
+  state.mediaHeadersListener({ url: 'https://media.example.org/segment.ts', requestHeaders: { Accept: '*/*' } }, value => { response = value })
+  assert.deepEqual(response.requestHeaders, { Accept: '*/*' })
+  assert.throws(() => set(event, 'https://media.example.org/video', { Authorization: 'Bearer secret' }), /不支持/)
 })

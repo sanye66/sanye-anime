@@ -13,7 +13,6 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -39,22 +38,22 @@ class AnimeMediaStoreTest {
     void jdbcStoreReadsAndReplacesRows() throws Exception {
         JdbcTemplate jdbc = mock(JdbcTemplate.class);
         JdbcAnimeMediaStore store = new JdbcAnimeMediaStore(jdbc, new ObjectMapper(), "sanye_anime");
-        when(jdbc.query(anyString(), any(RowMapper.class), anyLong())).thenAnswer(invocation -> {
-            @SuppressWarnings("unchecked")
-            RowMapper<AnimeEpisode> mapper = invocation.getArgument(1);
-            ResultSet rs = mock(ResultSet.class);
-            when(rs.getLong("id")).thenReturn(1L);
-            when(rs.getInt("episode_no")).thenReturn(1);
-            when(rs.getString("title")).thenReturn("第 1 集");
-            when(rs.getString("source_page_url")).thenReturn("https://example.com/p/1");
-            when(rs.getString("playback_url")).thenReturn("https://player.example/1");
-            when(rs.getString("mime_type")).thenReturn("application/vnd.apple.mpegurl");
-            when(rs.getString("source_label")).thenReturn("测试");
-            when(rs.getString("playback_options_json")).thenReturn("["
-                    + "{\"url\":\"https://player.example/1\",\"mimeType\":\"application/vnd.apple.mpegurl\",\"label\":\"主线路\"},"
-                    + "{\"url\":\"https://backup.example/1\",\"mimeType\":\"application/vnd.apple.mpegurl\",\"label\":\"备用线路\"}]");
-            return List.of(mapper.mapRow(rs, 0));
-        });
+        when(jdbc.query(anyString(), org.mockito.ArgumentMatchers.<RowMapper<AnimeEpisode>>any(), anyLong()))
+                .thenAnswer(invocation -> {
+                    RowMapper<AnimeEpisode> mapper = invocation.getArgument(1);
+                    ResultSet rs = mock(ResultSet.class);
+                    when(rs.getLong("id")).thenReturn(1L);
+                    when(rs.getInt("episode_no")).thenReturn(1);
+                    when(rs.getString("title")).thenReturn("第 1 集");
+                    when(rs.getString("source_page_url")).thenReturn("https://example.com/p/1");
+                    when(rs.getString("playback_url")).thenReturn("https://player.example/1");
+                    when(rs.getString("mime_type")).thenReturn("application/vnd.apple.mpegurl");
+                    when(rs.getString("source_label")).thenReturn("测试");
+                    when(rs.getString("playback_options_json")).thenReturn("["
+                            + "{\"url\":\"https://player.example/1\",\"mimeType\":\"application/vnd.apple.mpegurl\",\"label\":\"主线路\"},"
+                            + "{\"url\":\"https://backup.example/1\",\"mimeType\":\"application/vnd.apple.mpegurl\",\"label\":\"备用线路\"}]");
+                    return List.of(mapper.mapRow(rs, 0));
+                });
 
         AnimeEpisode restored = store.episodesOf(7).get(0);
         assertEquals(2, restored.playbackOptions().size());

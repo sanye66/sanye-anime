@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { androidDownloads, downloadSize, downloadsAvailable, type DownloadSnapshot, type DownloadState, type OfflinePlaybackItem } from './downloads'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { androidDownloads, downloadMimeTypeForUrl, downloadSize, downloadsAvailable, type DownloadSnapshot, type DownloadState, type OfflinePlaybackItem } from './downloads'
 
 const emit = defineEmits<{ play: [item: OfflinePlaybackItem] }>()
 const available = downloadsAvailable()
@@ -11,6 +11,8 @@ const error = ref('')
 const busy = ref(false)
 const confirming = ref('')
 const opened = ref(false)
+const root = ref<HTMLElement | null>(null)
+const refreshButton = ref<HTMLButtonElement | null>(null)
 const states: Record<DownloadState, string> = { queued: '排队中', downloading: '下载中', completed: '已下载', failed: '下载失败', cancelled: '已取消' }
 const pending = computed(() => snapshot.value.items.some(item => item.state === 'queued' || item.state === 'downloading'))
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -42,7 +44,8 @@ async function action(operation: () => Promise<DownloadSnapshot>, success?: () =
   finally { if (!disposed && request === revision) { busy.value = false; schedule() } }
 }
 async function add() {
-  await action(() => androidDownloads.enqueue(url.value.trim(), title.value), () => { title.value = ''; url.value = '' })
+  const address = url.value.trim()
+  await action(() => androidDownloads.enqueue(address, title.value, downloadMimeTypeForUrl(address)), () => { title.value = ''; url.value = '' })
 }
 async function play(id: string) {
   if (busy.value || disposed) return
@@ -56,7 +59,27 @@ async function play(id: string) {
 }
 async function remove(id: string) {
   if (confirming.value !== id) return
-  await action(() => androidDownloads.remove(id, true), () => { confirming.value = '' })
+  await action(() => androidDownloads.remove(id, true), () => {
+    confirming.value = ''
+    void nextTick(() => refreshButton.value?.focus())
+  })
+}
+function askRemove(id: string) {
+  confirming.value = id
+  void nextTick(() => {
+    const target = [...root.value?.querySelectorAll<HTMLElement>('button') || []]
+      .find(button => button.dataset.confirmDownload === id)
+    target?.focus()
+  })
+}
+function keepDownload() {
+  const id = confirming.value
+  confirming.value = ''
+  void nextTick(() => {
+    const target = [...root.value?.querySelectorAll<HTMLElement>('button') || []]
+      .find(button => button.dataset.deleteDownload === id)
+    target?.focus()
+  })
 }
 function toggle(event: Event) {
   opened.value = (event.target as HTMLDetailsElement).open
@@ -68,14 +91,14 @@ onUnmounted(() => { disposed = true; ++revision; clearTimeout(timer) })
 </script>
 
 <template>
-  <details class="android-setting-group android-downloads" @toggle="toggle">
+  <details ref="root" class="android-setting-group android-downloads" @toggle="toggle">
     <summary>离线下载<span v-if="snapshot.items.length"> · {{ snapshot.items.length }}</span></summary>
-    <p class="android-repository-note">仅支持公网 HTTPS MP4 直链；暂不支持 HLS、DASH、加密媒体和解析页。单个文件不超过 512 MiB，总容量不超过 2 GiB。</p>
+    <p class="android-repository-note">支持公网 HTTPS MP4、HLS 与 DASH；HLS/DASH 使用 Media3 缓存清单、分片、轨道和密钥。仍需登录、Cookie 或专用请求头的来源不能离线，总容量不超过 2 GiB。</p>
     <p v-if="!available" class="android-empty">离线下载仅在已安装的安卓应用中可用，浏览器预览不会下载视频。</p>
     <template v-else>
       <form class="android-download-form" @submit.prevent="add">
         <label>下载名称<input v-model="title" maxlength="200" autocomplete="off" placeholder="作品与集数" :disabled="busy" /></label>
-        <label>MP4 直链<input v-model="url" type="url" maxlength="4096" autocomplete="off" placeholder="https://…/video.mp4" :disabled="busy" /></label>
+        <label>媒体地址<input v-model="url" type="url" maxlength="4096" autocomplete="off" placeholder="https://…/video.mp4、.m3u8 或 .mpd" :disabled="busy" /></label>
         <button type="submit" class="android-primary-button" :disabled="busy || !title.trim() || !url.trim()">{{ busy ? '处理中…' : '加入下载队列' }}</button>
       </form>
       <p class="android-repository-note">已用 {{ downloadSize(snapshot.usedBytes) }} / {{ downloadSize(snapshot.maxStorageBytes) }}</p>
@@ -90,16 +113,16 @@ onUnmounted(() => { disposed = true; ++revision; clearTimeout(timer) })
             <button v-if="item.state === 'completed'" type="button" class="android-secondary-button" :disabled="busy" @click="play(item.id)">{{ item.position > 0 && item.position < item.duration - 5 ? '继续观看' : '离线播放' }}</button>
             <button v-if="item.state === 'downloading' || item.state === 'queued'" type="button" class="android-secondary-button" :disabled="busy" @click="action(() => androidDownloads.cancel(item.id))">取消下载</button>
             <button v-if="item.state === 'failed' || item.state === 'cancelled'" type="button" class="android-secondary-button" :disabled="busy" @click="action(() => androidDownloads.retry(item.id))">重新下载</button>
-            <button v-if="item.state !== 'downloading'" type="button" class="android-secondary-button" :disabled="busy" @click="confirming = item.id">删除下载</button>
+            <button v-if="item.state !== 'downloading'" type="button" class="android-secondary-button" :data-delete-download="item.id" :disabled="busy" @click="askRemove(item.id)">删除下载</button>
           </div>
           <div v-if="confirming === item.id" class="android-download-confirm" role="group" aria-label="确认删除下载">
             <p>删除“{{ item.title }}”的下载文件和任务？此操作不会删除收藏或观看历史。</p>
-            <button type="button" class="android-secondary-button" :disabled="busy" @click="remove(item.id)">确认删除</button>
-            <button type="button" class="android-secondary-button" :disabled="busy" @click="confirming = ''">保留</button>
+            <button type="button" class="android-secondary-button" :data-confirm-download="item.id" :disabled="busy" @click="remove(item.id)">确认删除</button>
+            <button type="button" class="android-secondary-button" :disabled="busy" @click="keepDownload">保留</button>
           </div>
         </li>
       </ul>
-      <button type="button" class="android-secondary-button" :disabled="busy" @click="refresh()">刷新下载状态</button>
+      <button ref="refreshButton" type="button" class="android-secondary-button" :disabled="busy" @click="refresh()">刷新下载状态</button>
     </template>
     <p v-if="error" role="alert" class="android-error">{{ error }}</p>
   </details>

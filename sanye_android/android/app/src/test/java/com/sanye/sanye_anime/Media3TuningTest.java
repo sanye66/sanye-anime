@@ -10,6 +10,9 @@ public class Media3TuningTest {
         assertTrue(Media3Tuning.REBUFFER_MS <= Media3Tuning.MIN_BUFFER_MS);
         assertTrue(Media3Tuning.MIN_BUFFER_MS <= Media3Tuning.MAX_BUFFER_MS);
         assertTrue(Media3Tuning.MAX_BUFFER_MS <= 50_000);
+        assertEquals(30_000, Media3Tuning.BACK_BUFFER_MS);
+        assertTrue(Media3Tuning.TARGET_BUFFER_BYTES >= 128 * 1024 * 1024);
+        assertTrue(Media3Tuning.TARGET_BUFFER_BYTES <= 256 * 1024 * 1024);
         assertEquals(1920, Media3Tuning.MAX_VIDEO_WIDTH);
         assertEquals(1080, Media3Tuning.MAX_VIDEO_HEIGHT);
     }
@@ -37,5 +40,25 @@ public class Media3TuningTest {
         metrics.rendered(320);
         metrics.rendered(700);
         assertEquals(120, metrics.seekLatencyMs);
+    }
+
+    @Test public void acceptsProgressiveAndHlsContainersForNativePlayback() {
+        for (String mime : new String[]{"video/mp4", "video/webm", "video/x-matroska", "video/mkv",
+                "application/x-mpegURL", "application/vnd.apple.mpegurl"}) {
+            assertTrue(mime, Media3PlaybackPolicy.supportedMimeType(mime));
+        }
+        assertFalse(Media3PlaybackPolicy.supportedMimeType("text/html"));
+        assertFalse(Media3PlaybackPolicy.supportedMimeType(null));
+    }
+
+    @Test public void videoEffectFailureOnlyFallsBackForEnabledModesAndFiniteAttempts() {
+        assertTrue(Media3PlaybackPolicy.shouldFallbackVideoEffect(
+                "ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED", "quality", 2));
+        assertFalse(Media3PlaybackPolicy.shouldFallbackVideoEffect(
+                "ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED", "quality", 0));
+        assertFalse(Media3PlaybackPolicy.shouldFallbackVideoEffect(
+                "ERROR_CODE_IO_NETWORK_CONNECTION_FAILED", "quality", 2));
+        assertFalse(Media3PlaybackPolicy.shouldFallbackVideoEffect(
+                "ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED", "off", 2));
     }
 }

@@ -6,6 +6,8 @@ import type { Anime4KShaderConstructor } from 'anime4k.js/shaders'
 
 /** `flow` 表示这一帧已经上传了可用的运动场；跳过光流补帧时该帧只有原帧纹理（VQ-27）。 */
 export interface MotionFrame { texture: WebGLTexture; flow: WebGLTexture; backward: WebGLTexture; time: number; cut: boolean; flowUploaded: boolean }
+
+const MAX_REUSABLE_FRAMES = 24
 interface TimerExtension {
   TIME_ELAPSED_EXT: number; QUERY_RESULT_AVAILABLE_EXT: number; QUERY_RESULT_EXT: number; GPU_DISJOINT_EXT: number
   createQueryEXT(): WebGLQuery; deleteQueryEXT(query: WebGLQuery): void
@@ -81,6 +83,7 @@ export class MotionRenderer {
   private storage = new Map<WebGLTexture, { width: number; height: number; type: number }>()
   private reusable: MotionFrame[] = []
   private pooled = new Set<MotionFrame>()
+  private reusableLimit = MAX_REUSABLE_FRAMES
   private disposed = false
   private position: number
   private uniforms: Record<string, WebGLUniformLocation | null>
@@ -104,8 +107,8 @@ export class MotionRenderer {
   get resourceStats() {
     let ownedTextureBytes = 0
     for (const value of this.storage.values()) ownedTextureBytes += value.width * value.height * (value.type === this.gl.FLOAT ? 16 : 4)
-    return { textures: this.textures.size, pooledFrames: this.reusable.length, ownedTextureBytes,
-      textureAllocations: this.textureAllocations, textureUpdates: this.textureUpdates }
+    return { textures: this.textures.size, pooledFrames: this.reusable.length, poolLimit: this.reusableLimit,
+      ownedTextureBytes, textureAllocations: this.textureAllocations, textureUpdates: this.textureUpdates }
   }
   constructor(readonly canvas: HTMLCanvasElement | OffscreenCanvas, private sharpness = 0.1, private measureCompletion = false, enhancement?: FrameEnhancement) {
     const gl = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: false }) as WebGLRenderingContext | null
@@ -226,11 +229,13 @@ export class MotionRenderer {
     this.uploadField(texture, field, data)
   }
   /** `frameOnly` 只输出 `previous` / `current` 中的一张原帧，不读取运动场（VQ-27 跳过补帧时的绘制路径）。 */
-  render(previous: MotionFrame, current: MotionFrame, phase: number, frameOnly = false) {
+  render(previous: MotionFrame, current: MotionFrame, phase: number, frameOnly = false): boolean {
     const gl = this.gl
     const started = performance.now()
     this.pollCompleted()
-    if (this.pending.length >= 16) return
+    // 完成查询队列满时不能再提交；调用方不能把未发生的绘制计入提交，也不能在画布已清空后
+    // 继续把增强层标记为可见。
+    if (this.pending.length >= 16) return false
     const query = this.timer?.createQueryEXT()
     if (query) this.timer!.beginQueryEXT(this.timer!.TIME_ELAPSED_EXT, query)
     gl.useProgram(this.program)
@@ -260,6 +265,7 @@ export class MotionRenderer {
       this.gpuMs += performance.now() - started
       if (interpolated) this.completedInterpolated++
     }
+    return true
   }
   private pollCompleted() {
     const timer = this.timer
@@ -302,9 +308,17 @@ export class MotionRenderer {
   }
   release(frame: MotionFrame) {
     if (this.disposed || this.pooled.has(frame)) return
-    if (this.reusable.length >= 24) { this.deleteFrame(frame); return }
+    if (this.reusable.length >= this.reusableLimit) { this.deleteFrame(frame); return }
     this.pooled.add(frame)
     this.reusable.push(frame)
+  }
+  setPoolFrameLimit(limit: number) {
+    this.reusableLimit = Math.max(1, Math.min(MAX_REUSABLE_FRAMES, Math.floor(limit) || 1))
+    while (this.reusable.length > this.reusableLimit) {
+      const frame = this.reusable.shift()!
+      this.pooled.delete(frame)
+      this.deleteFrame(frame)
+    }
   }
   private deleteFrame(frame: MotionFrame) {
     for (const texture of [frame.texture, frame.flow, frame.backward]) this.deleteTexture(texture)

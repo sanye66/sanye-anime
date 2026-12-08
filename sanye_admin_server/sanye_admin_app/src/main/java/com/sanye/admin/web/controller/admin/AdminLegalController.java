@@ -2,6 +2,7 @@ package com.sanye.admin.web.controller.admin;
 
 import com.sanye.admin.common.core.domain.AjaxResult;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,6 +24,8 @@ import java.util.Map;
 @RequestMapping("/legal")
 public class AdminLegalController {
 
+    private static final ParameterizedTypeReference<Map<String, Object>> JSON_OBJECT =
+            new ParameterizedTypeReference<>() { };
     private final RestClient restClient = RestClient.create();
     private final String animeServiceUrl;
     private final String manageToken;
@@ -44,7 +47,7 @@ public class AdminLegalController {
                 .header("X-Caller-Name", "sanye-admin-server")
                 .header("X-Internal-Token", manageToken)
                 .retrieve()
-                .body(Map.class));
+                .body(JSON_OBJECT));
     }
 
     /** 代理保存或发布单篇官网法律正文。 */
@@ -61,11 +64,10 @@ public class AdminLegalController {
                         "content", request.getOrDefault("content", ""),
                         "status", request.getOrDefault("status", "草稿")))
                 .retrieve()
-                .body(Map.class));
+                .body(JSON_OBJECT));
     }
 
     /** 将下游统一响应转换为管理端 AjaxResult。 */
-    @SuppressWarnings("unchecked")
     private AjaxResult unwrap(Map<String, Object> body) {
         if (body != null && Integer.valueOf(0).equals(body.get("code"))) {
             return AjaxResult.success(body.get("data"));

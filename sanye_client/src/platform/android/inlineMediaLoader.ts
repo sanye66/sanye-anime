@@ -37,6 +37,59 @@ export async function prewarmInlineManifest(url: string, headers: SourcePlayback
     if (child) await readManifest(new URL(child, value.url).href, headers)
   } catch { /* 预热失败交给正式加载，不能阻塞搜索或播放。 */ }
 }
+
+export interface InlineMediaProbe {
+  supported: boolean
+  reachable: boolean
+  elapsedMs: number
+  reason?: string
+}
+
+/**
+ * 后台检查 HLS 主/子清单是否可读。只读取清单，不拉取视频分片；
+ * 结果用于线路排序和提示，不能替代完整播放验收。
+ */
+export async function probeInlineMedia(
+  url: string,
+  mimeType = '',
+  headers: SourcePlaybackHeaders = {},
+): Promise<InlineMediaProbe> {
+  const started = performance.now()
+  if (!inlineMediaAvailable()) {
+    return { supported: false, reachable: false, elapsedMs: 0, reason: 'bridge-unavailable' }
+  }
+  if (!/mpegurl|m3u8/i.test(mimeType) && !/\.m3u8(?:$|\?)/i.test(url)) {
+    return { supported: false, reachable: false, elapsedMs: 0, reason: 'format-not-probed' }
+  }
+  try {
+    const value = await readManifest(url, headers)
+    if (value.data.length > 256 * 1024) {
+      return { supported: true, reachable: false, elapsedMs: performance.now() - started, reason: 'manifest-too-large' }
+    }
+    const text = atob(value.data)
+    if (!/^\s*#EXTM3U/.test(text) || !text.includes('#EXT-X-ENDLIST') && !text.includes('#EXT-X-STREAM-INF')) {
+      return { supported: true, reachable: false, elapsedMs: performance.now() - started, reason: 'invalid-manifest' }
+    }
+    const child = text.split(/\r?\n/).find((row, index, rows) =>
+      index > 0 && rows[index - 1]?.startsWith('#EXT-X-STREAM-INF') && row && !row.startsWith('#'))
+    if (child) {
+      const nested = await readManifest(new URL(child, value.url).href, headers)
+      const nestedText = nested.data.length <= 256 * 1024 ? atob(nested.data) : ''
+      if (!/^\s*#EXTM3U/.test(nestedText) || !nestedText.includes('#EXT-X-ENDLIST')) {
+        return { supported: true, reachable: false, elapsedMs: performance.now() - started, reason: 'invalid-child-manifest' }
+      }
+    }
+    return { supported: true, reachable: true, elapsedMs: performance.now() - started }
+  } catch (error) {
+    return {
+      supported: true,
+      reachable: false,
+      elapsedMs: performance.now() - started,
+      reason: error instanceof Error ? error.message : 'manifest-fetch-failed',
+    }
+  }
+}
+
 export function inlineMediaAvailable() { return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('SanyeMediaFetch') }
 
 export function inlineMediaLoader(HlsConstructor: typeof Hls, headers: SourcePlaybackHeaders = {}) {

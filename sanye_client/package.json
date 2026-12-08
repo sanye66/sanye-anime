@@ -21,6 +21,7 @@
     "@ffmpeg/ffmpeg": "0.12.15",
     "anime4k.js": "1.1.3",
     "artplayer": "5.4.0",
+    "dashjs": "5.2.1",
     "hls.js": "1.6.15",
     "jsfeat": "0.0.8",
     "m3u8-parser": "7.2.0",
@@ -32,7 +33,7 @@
     "@types/node": "22.10.2",
     "@vitejs/plugin-vue": "5.2.4",
     "typescript": "5.7.3",
-    "vite": "6.4.4",
+    "vite": "6.4.5",
     "vue-tsc": "2.2.0"
   }
 }

@@ -2,10 +2,28 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.11 |
+| 文档版本 | v1.20 |
 | 文档状态 | 基线（需求 → 任务 → 实现 → 测试 → 验收 追溯） |
 | 关联文档 | [产品需求](../product/product-requirements.md)、[功能规格](../product/feature-specification.md)、[开发任务](./development-tasks.md)、[接口契约](./api-contract.md)、[测试策略](./testing-strategy.md) |
-| 更新时间 | 2026-09-22 |
+| 更新时间 | 2026-11-06 |
+
+更新记录：2026-11-06，v1.20，补充后端优化方案追溯。参数绑定异常对应 `GlobalExceptionHandler` 与 `HttpContractTest`；首页标签对应 `HomeTab`、`AnimeController`、`AnimeCatalogService`、`HomeAggregationService` 和动漫 HTTP/缓存测试；真实来源、媒体导入、PostgreSQL、管理模块测试与 Java 21/Mockito/JaCoCo 分别由 `backend-test.ps1`、`backend-integration.yml`、模块测试和 POM 门禁承接。`GAP-024` 已关闭，`GAP-025` 仅剩完整运行栈和性能复采样。
+
+更新记录：2026-11-05，v1.19，补充 D-044 安卓详情选集恢复追溯。`currentPreviewEpisodes` 对可信随包接管使用本地白名单放行，`tryNextSource` 在备用来源全部失败后恢复接管前详情，`adoptBundledPreview` 清理旧来源上下文。`android-bundled-fallback` 验证当前订阅详情失败后仍显示两条随包线路；`android-aggregate-search-ui`、`android-subscription-source`、`android-episode-order` 与完整 Android 前端回归继续验证来源隔离和排序。
+
+更新记录：2026-11-05，v1.18，补充 D-043 安卓播放器中央播放控件与后台恢复提示追溯。样式与恢复分支对应 `androidApp.vue` 和 `android.css`；`android-playback-resilience` 覆盖 390px 深色截图、中央键尺寸/背景/边框、恢复卡状态、底栏显隐与继续播放，`android-ui` 和 `android-seek-alignment` 继续覆盖播放器整体布局。
+
+更新记录：2026-11-05，v1.17，补充 D-042 安卓“我的”页视觉重构追溯。概览、入口、管理舞台与自动定位对应 `androidApp.vue` 和 `android.css`；五个业务面板继续由订阅管理、下载、缓存、备份和诊断组件承担。`android-ui-polish`、`android-dialog-accessibility`、`android-front-experience` 与 `android-theme-parity` 覆盖 320/390px、深浅主题、功能名称、唯一当前项和管理区聚焦。
+
+更新记录：2026-11-05，v1.16，补充 D-041 安卓播放页精简追溯。外部、字幕、弹幕和投屏移除对应 `androidApp.vue`、`usePlayerChrome.ts` 与 `SanyeMediaPlayerActivity.java`；HLS 并行预热对应 `loadHlsModule`、`warmPreviewHosts` 和 `inlineMediaLoader`；布局与行为由 `android-seek-alignment`、`android-ui`、`android-playback-tracks-ui`、`android-playback-warmup` 和原生文本轨门禁验证。
+
+更新记录：2026-11-05，v1.15，补充 WP-04 与 WP-09 当前范围追溯。WP-04 的 PC DASH、Electron DLNA 受控协议和 Windows 外部打开错误映射对应 `pc-dash-media`、`sanye_desktop/dlna.test.cjs` 与 `sanye_desktop/externalPlayback.test.cjs`，按 D-040 标记当前范围`已验证`；目标 Windows、播放器返回和实体接收方仍由 D-038 移出。WP-09 汇总类型、构建、E2E、双后端、Android、桌面、打包、依赖和文档门禁，最终 Android 兼容修复进入 `SensitiveDataPolicyTest` 与 `lintDebug` 回归。
+
+更新记录：2026-11-05，v1.12，补充 D-038 范围裁决追溯。BT、Jellyfin/Emby、完整 ASS/SSA 样式、国际化、Android TV、实体 Android、长期外源、目标 Windows 接收方、同设备开源对比和任意远程 JavaScript 来源由 WP-08 移出当前交付；决策、产品规格、任务、差距与质量门禁同步，恢复条件集中在决策记录。
+
+更新记录：2026-11-05，v1.13，补充番剧仓库结构化语言与播出季度追溯：产品筛选要求对应 `AnimeCatalogService`、`animeRepositoryView.vue`、V14 迁移、`catalog-discovery.test.cjs` 与服务端目录测试；20 至 50 部授权数据仍由 GAP-004 单独阻塞。
+
+更新记录：2026-11-05，v1.14，补充 D-039 热门展示目录追溯：24 部 AniList `display-only` 元数据对应 `displayCatalog.ts`、首页、番剧仓库和来源清单；目录展示出口已满足，但不改变六部可播放白名单的媒体授权状态。
 
 更新记录：2026-09-21，v1.10，[功能规格](../product/feature-specification.md) 的「补帧（预处理生成）」关联 D-030、P7 任务（VQ-33～VQ-36）、实现模块 `sanye_desktop/neuralInterpolation.cjs` 与 `sanye_client/src/video/neuralInterpolation.ts`；本轮按用户要求只接线未验证，证据列写作待验证，真实显卡包内运行与接收方电脑保持待环境。
 
@@ -31,7 +49,7 @@
 | --- | --- | --- | --- | --- | --- |
 | C-P0-02 首页 | AI-0xx/首页 | T-C-02、T-D-01、T-D-05 | GET /api/v1/home（Redis 缓存+单飞+TTL 抖动）、/schedule/week | 冒烟、接口体检 B、E2E 首页/排期 | 已完成 |
 | C-P0-03 搜索 | 搜索 | T-D-03 | GET /api/v1/search（ES 空或失败回源公开目录）、外部候选 | 当前 SearchService 测试、外部候选自包含 E2E；旧 4002 为历史证据 | 已完成（本地 ES 已验证，正式环境待验收） |
-| C-P0-04 番剧仓库 | 仓库 | T-D-02 | GET /api/v1/anime（组合筛选+分页，PG 数据面） | 单测 7、冒烟、体检 B、E2E 仓库 | 已完成 |
+| C-P0-04 番剧仓库 | 仓库 | T-D-02、WP-05、D-039 | GET /api/v1/anime（类型/状态/标签/形态/季序/语言/播出季度/年份/排序+分页，PG 数据面）；管理端可维护语言与季度；24 部展示元数据可本地分页 | 目录专项 6/6、目录与管理服务定向 41/41、E2E 29 个脚本、来源清单逐项核对 | 已验证（展示范围）；六部可播放白名单媒体授权仍独立待环境 |
 | C-P0-05 作品详情 | 详情 | T-D-04 | GET /api/v1/anime/{id}（角色/相似/排期/来源） | 单测、冒烟、体检 B、E2E 详情 | 已完成 |
 | C-P0-06 AI 对话 | AI-0xx | T-C-03/04、T-E-01/02/04/07 | /api/v1/ai/*（会话/消息 SSE/额度/记忆/推荐/剧透） | 单测、冒烟、E2E AI 链路、体检 D | 进行中（真实模型额度待环境 GAP-006） |
 | C-P0-07 详情↔AI 上下文 | AI-014 | T-C-02、T-E-02 | contextAnimeId 传递 | E2E AI 上下文携带 | 已完成 |
@@ -52,6 +70,11 @@
 | AI 偏好配置 | AI-0xx | 模型配置页 | /api/v1/ai/model-info、/preferences | 单测 10、冒烟、E2E | 已完成 |
 | 排期真实绑定 | C-P0-02 | T-D-05 | /api/v1/schedule/week | 单测 7、冒烟、E2E | 已完成 |
 | 补帧（预处理生成） | **已下线并删除（2026-09-22）** | VQ-33～VQ-36、D-030 | 原实现 `sanye_client/src/video/neuralInterpolation.ts`、`sanye_desktop/neuralInterpolation.cjs`、`prepareInterp.cjs`（随包 RIFE v4.6/ncnn Vulkan）**均已删除** | 无（能力下线，相关测试与验收入口同时删除） | 不适用；播放期实时补帧由 `interpolationRenderer.worker.ts` 承担，运动估计见 P13（WebGPU/CPU 双路径） |
+| 当前范围裁决 | 功能规格 1.1、安卓需求当前范围 | WP-08、D-038 | [决策记录](./decision-log.md#11-d-038-剩余范围逐项裁决) | 跨文档范围检索、`pnpm docs:check`、`git diff --check` | 已验证（10 项均移出，恢复条件已登记） |
+| 安卓播放页精简与起播 | 安卓需求 v0.89、功能规格 v0.62 | D-041 | `androidApp.vue`、`usePlayerChrome.ts`、`SanyeMediaPlayerActivity.java`、`inlineMediaLoader.ts` | `android-ui`、`android-seek-alignment`、`android-playback-tracks-ui`、`android-playback-warmup`、`android-native-subtitle-state` | 源码与隔离浏览器已验证；实体手机、真实外源与弱网待环境 |
+| 安卓“我的”页视觉重构 | 安卓需求 v0.90、功能规格 v0.63 | D-042 | `androidApp.vue`、`android.css`、`subscriptionManager.vue`、`androidDownloads.vue`、`androidBackup.vue`、`androidDiagnostics.vue` | `android-ui-polish`、`android-dialog-accessibility`、`android-front-experience`、`android-theme-parity` | 源码与隔离浏览器已验证；实体手机、TalkBack 与真实字体设置待环境 |
+| 安卓播放器中央播放与后台恢复 | 安卓需求 v0.91、功能规格 v0.64 | D-043 | `androidApp.vue`、`android.css` | `android-playback-resilience`、`android-ui`、`android-seek-alignment` | 源码与隔离浏览器已验证；实体手机触感和 TalkBack 待环境 |
+| 安卓详情页选集恢复 | 安卓需求 v0.92、功能规格 v0.65 | D-044 | `androidApp.vue`、`catalogSnapshot.ts`、`source.ts` | `android-bundled-fallback`、`android-aggregate-search-ui`、`android-subscription-source`、`android-episode-order`、`android-ui` | 源码与隔离浏览器已验证；真实外部来源与实体设备待环境 |
 
 ## 3. 待环境/待开始需求
 

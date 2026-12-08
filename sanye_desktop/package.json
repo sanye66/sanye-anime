@@ -9,7 +9,7 @@
   "scripts": {
     "prepare:runtime": "node prepare.mjs",
     "start": "electron .",
-    "test": "node --test main.test.cjs trayMedia.test.cjs runtime.test.cjs runtimeClosure.test.cjs postgresTemplate.test.cjs nativeDependencies.test.cjs packaging.test.cjs seed-bundle.test.mjs seedCoverage.test.cjs install-package.test.cjs",
+    "test": "node --test main.test.cjs loadingPage.test.cjs trayMedia.test.cjs dlna.test.cjs externalPlayback.test.cjs reminders.test.cjs mediaHeaders.test.cjs runtime.test.cjs runtimeClosure.test.cjs postgresTemplate.test.cjs nativeDependencies.test.cjs packaging.test.cjs seed-bundle.test.mjs seedCoverage.test.cjs install-package.test.cjs",
     "pack": "electron-builder --win dir",
     "pack:portable": "node build-portable.cjs",
     "dist": "node build.cjs",
@@ -25,7 +25,7 @@
     "appId": "com.sanye.sanye_desktop",
     "productName": "三叶动漫",
     "directories": { "output": "dist" },
-    "files": ["main.cjs", "progressCompanion.cjs", "runtime.cjs", "postgresTemplate.cjs", "processEnvironment.cjs", "trayMedia.cjs", "preload.cjs", "package.json", "assets/icon.ico", "assets/icon.png"],
+    "files": ["main.cjs", "loadingPage.cjs", "progressCompanion.cjs", "dlna.cjs", "externalPlayback.cjs", "reminders.cjs", "mediaHeaders.cjs", "runtime.cjs", "postgresTemplate.cjs", "processEnvironment.cjs", "trayMedia.cjs", "preload.cjs", "package.json", "assets/icon.ico", "assets/icon.png"],
     "extraResources": [
       { "from": "runtime", "to": "runtime" },
       { "from": "../sanye_pet/dist/runner", "to": "pet/renderer" },

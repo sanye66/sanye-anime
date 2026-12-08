@@ -41,6 +41,20 @@ test('不同订阅、站点或来源索引不能合并，相同 URL 仍按原规
   assert.equal(groupSearchVersions([original, original])[0].versions.length, 1)
 })
 
+test('全部已保存来源模式可按作品合并跨站结果，同时保留每个来源上下文', () => {
+  const hits = [
+    hit('作品 第2季', 1),
+    hit('作品 第二季 [1080p]', 2, { sourceName: '站点乙', sourceIndex: 1, sourceContext: { content: '订阅乙', sourceIndex: 1 } }),
+    hit('作品 第2季', 3, { sourceName: '站点乙', sourceIndex: 1, sourceContext: { content: '订阅乙', sourceIndex: 1 } }),
+  ]
+  assert.equal(groupSearchVersions(hits).length, 2)
+  const grouped = groupSearchVersions(hits, new Set(), true)
+  assert.equal(grouped.length, 1)
+  assert.equal(grouped[0].versions.length, 3)
+  assert.deepEqual(new Set(grouped[0].versions.map(version => version.sourceContext.content)), new Set(['订阅甲', '订阅乙']))
+  assert.equal(new Set(grouped[0].versions.map(searchVersionKey)).size, 3)
+})
+
 test('详情无选集才淘汰，使用作品原始来源上下文', async () => {
   const candidate = hit('作品', 1)
   let received
@@ -60,7 +74,7 @@ test('详情无选集才淘汰，使用作品原始来源上下文', async () =>
   assert.equal(checks.rejectedKeys.size, 0)
 })
 
-test('仅检查同集线路，全部明确不支持或空解析才淘汰', async () => {
+test('按多个集号抽样检查，避免首集失效误淘汰后续可播来源', async () => {
   const candidate = hit('作品', 1)
   const used = []
   const context = { content: '原始选集规则', sourceIndex: 3 }
@@ -70,8 +84,21 @@ test('仅检查同集线路，全部明确不支持或空解析才淘汰', async
   })
   const [result] = await checks.enqueue([candidate])
   assert.equal(result.status, 'unsupported')
-  assert.equal(used.length, 2)
-  assert.equal(used.some(url => url.endsWith('/later')), false)
+  assert.equal(used.length, 3)
+  assert.equal(used.some(url => url.endsWith('/later')), true)
+})
+
+test('首集解析失败但第二集可播时保留来源', async () => {
+  const candidate = hit('作品', 9)
+  const checks = createSearchVersionChecks({
+    preview: async () => preview([episode('第1集', 'first'), episode('第2集', 'second')]),
+    resolve: async url => url.endsWith('/second')
+      ? { playbackUrl: 'https://media.example/second.m3u8', mimeType: 'application/vnd.apple.mpegurl' }
+      : null,
+  })
+  const [result] = await checks.enqueue([candidate])
+  assert.equal(result.status, 'resolved')
+  assert.equal(checks.rejectedKeys.size, 0)
 })
 
 test('直链和成功解析只报告 resolved，不等同实播通过且不拉取完整媒体', async () => {
@@ -176,4 +203,26 @@ test('取消立即结束等待，但旧请求完成前不突破两并发', async
 
 test('当前静态解析器明确拒绝的媒体版本从结果中剔除', async () => {
  const candidate=hit('作品',1);const checks=createSearchVersionChecks({preview:async()=>preview([episode('1','a')]),resolve:async()=>{throw Error('未找到静态媒体直链；此来源可能需要脚本、播放器嗅探或验证码，请保留选集并换线')}});assert.equal((await checks.enqueue([candidate]))[0].status,'unsupported');assert.equal(checks.rejectedKeys.has(searchVersionKey(candidate)),true)
+})
+
+test('后台清单探活成功后标记地址可达，失败只保持未知且允许重试', async () => {
+  const reachable = createSearchVersionChecks({
+    preview: async () => preview([episode('1', 'a', { playbackUrl: 'https://media.example/a.m3u8', mimeType: 'application/vnd.apple.mpegurl' })]),
+    resolve: async () => empty,
+    probe: async () => ({ supported: true, reachable: true }),
+  })
+  const [ok] = await reachable.enqueue([hit('作品', 1)])
+  assert.equal(ok.status, 'resolved')
+  assert.equal(ok.playbackVerified, true)
+  assert.equal(ok.reason, 'manifest-reachable')
+
+  const failed = createSearchVersionChecks({
+    preview: async () => preview([episode('1', 'a', { playbackUrl: 'https://media.example/a.m3u8', mimeType: 'application/vnd.apple.mpegurl' })]),
+    resolve: async () => empty,
+    probe: async () => ({ supported: true, reachable: false }),
+  })
+  const [unknown] = await failed.enqueue([hit('作品', 2)])
+  assert.equal(unknown.status, 'unknown')
+  assert.equal(unknown.playbackVerified, false)
+  assert.equal(failed.rejectedKeys.size, 0)
 })

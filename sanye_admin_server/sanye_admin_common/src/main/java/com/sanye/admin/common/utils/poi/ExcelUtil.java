@@ -1,5 +1,7 @@
 package com.sanye.admin.common.utils.poi;
 
+import org.apache.commons.lang3.Strings;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -1135,11 +1137,11 @@ public class ExcelUtil<T>
         {
             String cellValue = Convert.toStr(value);
             // 对于任何以表达式触发字符 =-+@开头的单元格，直接使用tab字符作为前缀，防止CSV注入。
-            if (StringUtils.startsWithAny(cellValue, FORMULA_STR))
+            if (Strings.CS.startsWithAny(cellValue, FORMULA_STR))
             {
                 cellValue = RegExUtils.replaceFirst(cellValue, FORMULA_REGEX_STR, "\t$0");
             }
-            if (value instanceof Collection && StringUtils.equals("[]", cellValue))
+            if (value instanceof Collection && Strings.CS.equals("[]", cellValue))
             {
                 cellValue = StringUtils.EMPTY;
             }
@@ -1149,7 +1151,7 @@ public class ExcelUtil<T>
         {
             if (StringUtils.isNotNull(value))
             {
-                cell.setCellValue(StringUtils.contains(Convert.toStr(value), ".") ? Convert.toDouble(value) : Convert.toInt(value));
+                cell.setCellValue(Strings.CS.contains(Convert.toStr(value), ".") ? Convert.toDouble(value) : Convert.toInt(value));
             }
         }
         else if (ColumnType.IMAGE == attr.cellType())

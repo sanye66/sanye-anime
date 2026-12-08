@@ -8,21 +8,28 @@ const { createRequire } = require('node:module')
 const { chromium } = require('playwright')
 const clientRequire = createRequire(path.resolve(__dirname, '../sanye_client/package.json'))
 const ts = clientRequire('typescript')
-const source = fs.readFileSync(path.resolve(__dirname, '../sanye_client/src/platform/android/subtitles.ts'), 'utf8')
+const source = fs.readFileSync(path.resolve(__dirname, '../sanye_client/src/video/subtitles.ts'), 'utf8')
 const compile = (source, module) => ts.transpileModule(source, { compilerOptions: { module, target: ts.ScriptTarget.ES2022 } }).outputText
 const exportsObject = {}
 vm.runInNewContext(compile(source, ts.ModuleKind.CommonJS), { exports: exportsObject, TextEncoder })
-test('本地字幕支持 SRT/WebVTT，拒绝空文件、无效时间和超量文本', () => {
+test('本地字幕支持 SRT/WebVTT/ASS/SSA，拒绝空文件、无效时间和超量文本', () => {
   const { parseSubtitles } = exportsObject
   assert.equal(parseSubtitles('\uFEFF1\r\n00:00:01,000 --> 00:00:03,500\r\n<b>你好</b>')[0].text, '你好')
   assert.equal(parseSubtitles('WEBVTT\n\n00:01.000 --> 00:03.500 align:start\n字幕')[0].end, 3.5)
-  for (const content of ['', '1\n00:99:01,000 --> 00:99:03,000\n字幕', '1\n00:00:03,000 --> 00:00:01,000\n字幕', 'x'.repeat(2 * 1024 * 1024 + 1)]) assert.throws(() => parseSubtitles(content))
+  const ass = '[Script Info]\nScriptType: v4.00+\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,1:02:03.50,1:02:05.75,Default,,0,0,0,,{\\i1}你好\\N世界{\\i0}\n'
+  const assCue = parseSubtitles(ass)[0]
+  assert.equal(assCue.start, 3723.5)
+  assert.equal(assCue.end, 3725.75)
+  assert.equal(assCue.text, '你好\n世界')
+  const ssa = '[Events]\nFormat: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: Marked=0,0:00:01.00,0:00:02.00,Default,,,,0,,旁白\\h字幕\n'
+  assert.equal(parseSubtitles(ssa)[0].text, '旁白 字幕')
+  for (const content of ['', '1\n00:99:01,000 --> 00:99:03,000\n字幕', '1\n00:00:03,000 --> 00:00:01,000\n字幕', '[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:99:01.00,0:99:02.00,Default,,0,0,0,,坏时间', 'x'.repeat(2 * 1024 * 1024 + 1)]) assert.throws(() => parseSubtitles(content))
 })
 test('真实播放器工具可调速、导入与偏移字幕、定时暂停并清理', async () => {
   const { parse, compileScript } = clientRequire('vue/compiler-sfc')
   const component = fs.readFileSync(path.resolve(__dirname, '../sanye_client/src/platform/android/androidPlaybackTools.vue'), 'utf8')
   const script = compile(compileScript(parse(component).descriptor, { id: 'playback-tools', inlineTemplate: true }).content, ts.ModuleKind.ESNext)
-    .replaceAll('from "vue"', 'from "/vue.js"').replaceAll("from 'vue'", "from '/vue.js'").replaceAll("from './subtitles'", "from '/subtitles.js'")
+    .replaceAll('from "vue"', 'from "/vue.js"').replaceAll("from 'vue'", "from '/vue.js'").replaceAll("from '../../video/subtitles'", "from '/subtitles.js'")
   const vue = fs.readFileSync(path.join(path.dirname(clientRequire.resolve('vue/package.json')), 'dist/vue.esm-browser.js'), 'utf8')
   const css = fs.readFileSync(path.resolve(__dirname, '../sanye_client/src/platform/android/android.css'), 'utf8')
   const server = createServer((request, response) => {
@@ -38,7 +45,7 @@ test('真实播放器工具可调速、导入与偏移字幕、定时暂停并�
     assert.equal(await page.getByText('播放设置', { exact: true }).count(), 0)
     await page.getByLabel('速度').selectOption('1.5')
     assert.equal(await page.getByLabel('速度').inputValue(), '1.5')
-    await page.getByLabel('导入本地字幕').setInputFiles({ name: '测试.srt', mimeType: 'text/plain', buffer: Buffer.from('1\n00:00:01,000 --> 00:00:03,500\n你好') })
+    await page.getByLabel('导入本地字幕').setInputFiles({ name: '测试.ass', mimeType: 'text/plain', buffer: Buffer.from('[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:01.00,0:00:03.50,Default,,0,0,0,,{\\i1}你好{\\i0}') })
     await page.getByRole('button', { name: '关闭字幕' }).waitFor()
     assert.equal(await page.evaluate(() => window.video.textTracks[0].cues[0].startTime), 1)
     await page.getByLabel('字幕时间偏移').fill('2')

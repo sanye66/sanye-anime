@@ -1,5 +1,6 @@
 package com.sanye.anime.sanye_core.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanye.anime.sanye_core.auth.AuthContextFilter;
 import com.sanye.anime.sanye_core.controller.SystemController;
 import com.sanye.anime.sanye_core.exception.GlobalExceptionHandler;
@@ -28,6 +29,7 @@ class SanyeWebAutoConfigurationTest {
     @Test
     void registersAllSharedWebBeans() {
         runner.run(context -> {
+            assertThat(context).hasSingleBean(ObjectMapper.class);
             assertThat(context).hasSingleBean(RequestIdFilter.class);
             assertThat(context).hasSingleBean(AuthContextFilter.class);
             assertThat(context).hasSingleBean(GlobalExceptionHandler.class);

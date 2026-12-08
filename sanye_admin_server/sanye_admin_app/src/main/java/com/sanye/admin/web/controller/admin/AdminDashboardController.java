@@ -1,7 +1,9 @@
 package com.sanye.admin.web.controller.admin;
 
 import com.sanye.admin.common.core.domain.AjaxResult;
+import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -12,6 +14,10 @@ import org.springframework.web.client.RestClient;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 /**
  * 管理端仪表盘统计（真实数据）：经服务间调用聚合 anime/feedback 业务数据，
@@ -21,12 +27,15 @@ import java.util.Map;
 @RequestMapping("/dashboard")
 public class AdminDashboardController {
 
+    private static final ParameterizedTypeReference<Map<String, Object>> JSON_OBJECT =
+            new ParameterizedTypeReference<>() { };
     private final RestClient restClient = RestClient.create();
     private final String animeServiceUrl;
     private final String feedbackServiceUrl;
     private final String aiServiceUrl;
     private final String manageToken;
     private final JdbcTemplate jdbc;
+    private final ExecutorService statsExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     /** 统计快照本地 TTL 缓存（5 秒），避免每次请求串行聚合三个业务服务 */
     private static final long CACHE_TTL_MS = 5_000L;
@@ -68,12 +77,18 @@ public class AdminDashboardController {
 
     /** 聚合动画、反馈、AI、任务和用户统计，转换为前端仪表盘字段。 */
     private Map<String, Object> buildStats() {
-        List<Map<String, Object>> animeRows = callList(animeServiceUrl + "/api/v1/manage/anime");
-        List<Map<String, Object>> feedbackRows = callList(feedbackServiceUrl + "/api/v1/manage/feedback");
-        Map<String, Object> aiStats = callData(aiServiceUrl + "/api/v1/manage/ai/stats");
+        CompletableFuture<List<Map<String, Object>>> animeFuture =
+                submit(() -> callList(animeServiceUrl + "/api/v1/manage/anime"));
+        CompletableFuture<List<Map<String, Object>>> feedbackFuture =
+                submit(() -> callList(feedbackServiceUrl + "/api/v1/manage/feedback"));
+        CompletableFuture<Map<String, Object>> aiFuture =
+                submit(() -> callData(aiServiceUrl + "/api/v1/manage/ai/stats"));
         long jobs = count("select count(*) from sanye_sys_job");
         long failedJobs = count("select count(*) from sanye_sys_job_log where status = '1'");
         long users = count("select count(*) from sanye_sys_user");
+        List<Map<String, Object>> animeRows = animeFuture.join();
+        List<Map<String, Object>> feedbackRows = feedbackFuture.join();
+        Map<String, Object> aiStats = aiFuture.join();
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("animeTotal", animeRows.size());
@@ -99,35 +114,45 @@ public class AdminDashboardController {
         return data;
     }
 
-    @SuppressWarnings("unchecked")
     /** 调用下游列表接口并将列表包装成统一内部结构。 */
-    private List<Map<String, Object>> callList(String url) {
+    protected List<Map<String, Object>> callList(String url) {
         Object data = callData(url).get("__list__");
-        if (!(data instanceof List)) {
+        if (!(data instanceof List<?> rows)) {
             return List.of();
         }
-        return (List<Map<String, Object>>) data;
+        return rows.stream().map(this::objectMap).toList();
     }
 
-    @SuppressWarnings("unchecked")
     /** 调用下游统一接口，兼容 data 为列表或对象两种响应形态。 */
-    private Map<String, Object> callData(String url) {
+    protected Map<String, Object> callData(String url) {
         Map<String, Object> body = restClient.get()
                 .uri(url)
                 .header("X-Caller-Name", "sanye-admin-server")
                 .header("X-Internal-Token", manageToken)
                 .retrieve()
-                .body(Map.class);
+                .body(JSON_OBJECT);
         if (body == null || !Integer.valueOf(0).equals(body.get("code"))) {
             return Map.of();
         }
-        if (body.get("data") instanceof List) {
-            return Map.of("__list__", body.get("data"));
+        Object data = body.get("data");
+        if (data instanceof List<?> rows) {
+            return Map.of("__list__", rows.stream().map(this::objectMap).toList());
         }
-        if (body.get("data") instanceof Map) {
-            return (Map<String, Object>) body.get("data");
+        return objectMap(data);
+    }
+
+    /** 将下游对象复制为字符串键映射，非法或缺失结构按空映射处理。 */
+    private Map<String, Object> objectMap(Object value) {
+        if (!(value instanceof Map<?, ?> source)) {
+            return Map.of();
         }
-        return Map.of();
+        Map<String, Object> result = new LinkedHashMap<>();
+        source.forEach((key, item) -> {
+            if (key instanceof String name) {
+                result.put(name, item);
+            }
+        });
+        return result;
     }
 
     /** 统计聚合结果中指定业务状态的记录数量。 */
@@ -144,5 +169,14 @@ public class AdminDashboardController {
     /** 将下游数字字段安全转换为 long，缺失字段按零处理。 */
     private long num(Object value) {
         return value instanceof Number number ? number.longValue() : 0;
+    }
+
+    private <T> CompletableFuture<T> submit(Supplier<T> task) {
+        return CompletableFuture.supplyAsync(task, statsExecutor);
+    }
+
+    @PreDestroy
+    public void shutdownStatsExecutor() {
+        statsExecutor.shutdown();
     }
 }

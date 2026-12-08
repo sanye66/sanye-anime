@@ -7,8 +7,10 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import androidx.media3.common.util.UnstableApi;
 import java.io.IOException;
 
+@androidx.annotation.OptIn(markerClass = UnstableApi.class)
 @CapacitorPlugin(name = "SanyeDownload")
 public class SanyeDownloadPlugin extends Plugin {
     private DownloadRuntime runtime() throws IOException { return DownloadRuntime.get(getContext()); }
@@ -16,6 +18,7 @@ public class SanyeDownloadPlugin extends Plugin {
         getContext().startForegroundService(new Intent(getContext(), SanyeDownloadService.class));
     }
     private JSObject snapshot() throws IOException {
+        runtime().reconcile();
         DownloadStore store = runtime().store;
         JSArray items = new JSArray();
         for (DownloadStore.Item item : store.list()) {
@@ -23,12 +26,30 @@ public class SanyeDownloadPlugin extends Plugin {
             value.put("id", item.id); value.put("title", item.title); value.put("state", item.state);
             value.put("bytes", item.bytes); value.put("total", item.total); value.put("error", item.error);
             value.put("createdAt", item.createdAt);
-            value.put("position", item.position); value.put("duration", item.duration); value.put("mimeType", "video/mp4");
+            value.put("position", item.position); value.put("duration", item.duration); value.put("mimeType", item.mimeType);
+            value.put("kind", item.kind);
             items.put(value);
         }
         JSObject result = new JSObject();
-        result.put("items", items); result.put("usedBytes", store.usedBytes());
+        long fileBytes = store.fileBytes();
+        long cacheBytes = runtime().cacheBytes();
+        StreamDownloadBridge.Reconciliation accounting = runtime().reconciliation();
+        result.put("items", items); result.put("usedBytes", fileBytes + cacheBytes);
         result.put("maxStorageBytes", DownloadStore.MAX_STORAGE_BYTES); result.put("maxFileBytes", DownloadFetchPolicy.MAX_FILE_BYTES);
+        JSObject disk = new JSObject();
+        disk.put("fileTasksBytes", fileBytes);
+        disk.put("streamCacheBytes", cacheBytes);
+        disk.put("streamQueueBytes", accounting.queueBytes());
+        disk.put("reservedBytes", DownloadStore.RESERVED_BYTES);
+        disk.put("maxBytes", DownloadStore.MAX_STORAGE_BYTES);
+        result.put("disk", disk);
+        JSObject reconciliation = new JSObject();
+        reconciliation.put("queueStreams", accounting.queueStreams());
+        reconciliation.put("indexEntries", accounting.indexEntries());
+        reconciliation.put("missingIndexEntries", accounting.missingIndexEntries());
+        reconciliation.put("orphanIndexEntries", accounting.orphanIndexEntries());
+        reconciliation.put("cacheKeys", accounting.cacheKeys());
+        result.put("reconciliation", reconciliation);
         return result;
     }
     private void reject(PluginCall call, Exception failure) {
@@ -49,7 +70,10 @@ public class SanyeDownloadPlugin extends Plugin {
     @PluginMethod public void enqueue(PluginCall call) {
         DownloadStore.Item item = null;
         try {
-            item = runtime().store.add(call.getString("url", ""), call.getString("title", ""));
+            String url = call.getString("url", ""), title = call.getString("title", "");
+            String mimeType = call.getString("mimeType", "video/mp4");
+            if (isStreamMime(mimeType)) item = runtime().addStream(url, title, mimeType);
+            else item = runtime().store.add(url, title);
             startService(); call.resolve(snapshot());
         } catch (Exception failure) {
             if (item != null) try { runtime().store.fail(item, "下载服务启动失败，请重试"); } catch (IOException ignored) {}
@@ -80,10 +104,12 @@ public class SanyeDownloadPlugin extends Plugin {
         try {
             String id = call.getString("id", "");
             JSObject result = new JSObject();
-            result.put("path", "file://" + runtime().store.playable(id).getAbsolutePath());
-            DownloadStore.Item item = runtime().store.get(id);
+            DownloadStore.Item item = runtime().playable(id);
+            result.put("path", item.kind.equals("file")
+                    ? "file://" + runtime().store.playable(id).getAbsolutePath()
+                    : "sanye-cache://" + id);
             result.put("id", id); result.put("title", item.title);
-            result.put("position", item.position); result.put("duration", item.duration); result.put("mimeType", "video/mp4");
+            result.put("position", item.position); result.put("duration", item.duration); result.put("mimeType", item.mimeType);
             call.resolve(result);
         } catch (Exception failure) { reject(call, failure); }
     }
@@ -94,5 +120,10 @@ public class SanyeDownloadPlugin extends Plugin {
             runtime().store.recordProgress(call.getString("id", ""), position, duration);
             call.resolve();
         } catch (Exception failure) { reject(call, failure); }
+    }
+    private static boolean isStreamMime(String value) {
+        return "application/x-mpegurl".equalsIgnoreCase(value)
+                || "application/vnd.apple.mpegurl".equalsIgnoreCase(value)
+                || "application/dash+xml".equalsIgnoreCase(value);
     }
 }

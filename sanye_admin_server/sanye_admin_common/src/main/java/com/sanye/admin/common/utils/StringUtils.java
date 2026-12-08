@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.util.AntPathMatcher;
+import org.apache.commons.lang3.Strings;
 import com.sanye.admin.common.constant.Constants;
 import com.sanye.admin.common.core.text.StrFormatter;
 
@@ -15,9 +16,16 @@ import com.sanye.admin.common.core.text.StrFormatter;
  * 
  * @author ruoyi
  */
-@SuppressWarnings("deprecation")
 public class StringUtils extends org.apache.commons.lang3.StringUtils
 {
+    /**
+     * 保留原有公开构造契约；本类仅为兼容既有继承式静态调用。
+     */
+    @SuppressWarnings("deprecation")
+    public StringUtils()
+    {
+    }
+
     /** 空字符串 */
     private static final String NULLSTR = "";
 
@@ -367,7 +375,7 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils
      */
     public static boolean ishttp(String link)
     {
-        return StringUtils.startsWithAny(link, Constants.HTTP, Constants.HTTPS);
+        return Strings.CS.startsWithAny(link, Constants.HTTP, Constants.HTTPS);
     }
 
     /**
@@ -466,20 +474,15 @@ public class StringUtils extends org.apache.commons.lang3.StringUtils
      * @param searchCharSequences 需要检查的字符串数组
      * @return 是否包含任意一个字符串
      */
+    // 同名父类方法已弃用；保留签名以避免调用方迁移，内部已改用 Strings.CI。
+    @SuppressWarnings("deprecation")
     public static boolean containsAnyIgnoreCase(CharSequence cs, CharSequence... searchCharSequences)
     {
         if (isEmpty(cs) || isEmpty(searchCharSequences))
         {
             return false;
         }
-        for (CharSequence testStr : searchCharSequences)
-        {
-            if (containsIgnoreCase(cs, testStr))
-            {
-                return true;
-            }
-        }
-        return false;
+        return Strings.CI.containsAny(cs, searchCharSequences);
     }
 
     /**

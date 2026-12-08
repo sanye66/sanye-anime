@@ -26,15 +26,15 @@ test('frame menu follows effective downgrade without recovering during playback'
   assert.equal(JSON.stringify(menu()), '[165]')
   for (let i = 0; i < 5; i++) cadence.observe(50, 12)
   scope.interpolationStats = { targetFps: 165, nextTargetFps: cadence.target }
-  assert.equal(JSON.stringify(menu()), '[60]')
+  assert.equal(JSON.stringify(menu()), '[144]')
   assert.equal(scope.interpolationTarget.value, 165)
   // 稳定优先（VQ-32）：降档后持续有余量也不回升，菜单必须一直跟随实际档位。
   for (let i = 0; i < 60; i++) cadence.observe(cadence.target, 0.5)
-  scope.interpolationStats = { targetFps: 60, nextTargetFps: cadence.target }
-  assert.equal(JSON.stringify(menu()), '[60]')
+  scope.interpolationStats = { targetFps: 144, nextTargetFps: cadence.target }
+  assert.equal(JSON.stringify(menu()), '[144]')
   assert.equal(scope.interpolationTarget.value, 165, '自动降档不得改写用户请求档位')
   cadence.reset()
-  scope.interpolationStats = { targetFps: 60, nextTargetFps: cadence.target }
+  scope.interpolationStats = { targetFps: 144, nextTargetFps: cadence.target }
   assert.equal(JSON.stringify(menu()), '[165]', '新播放段回到请求档位')
   scope.interpolationEnabled.value = false
   assert.equal(JSON.stringify(menu()), '["off"]')

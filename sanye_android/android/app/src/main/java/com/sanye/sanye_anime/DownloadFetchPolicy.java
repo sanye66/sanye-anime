@@ -47,6 +47,17 @@ final class DownloadFetchPolicy {
         if (!uri.toASCIIString().equals(value)) throw new IOException("下载地址需要使用完整编码的 HTTPS 地址");
         return uri;
     }
+    static URI validateStream(String value, String mimeType) throws IOException {
+        URI uri = SubscriptionFetchPolicy.validateUrl(value);
+        String normalized = mimeType == null ? "" : mimeType.toLowerCase(Locale.ROOT).trim();
+        if (!normalized.equals("application/x-mpegurl")
+                && !normalized.equals("application/vnd.apple.mpegurl")
+                && !normalized.equals("application/dash+xml")) {
+            throw new IOException("流媒体离线仅支持 HLS 或 DASH 清单");
+        }
+        if (!uri.toASCIIString().equals(value)) throw new IOException("下载地址需要使用完整编码的 HTTPS 地址");
+        return uri;
+    }
     static long download(String value, OutputStream output, Transfer transfer) throws Exception {
         return download(value, output, transfer, 0, "", 0);
     }

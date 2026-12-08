@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 
@@ -58,11 +59,14 @@ public class CasService {
     }
 
     /** 验证一次性 ticket，自动建号并创建本地双令牌会话。 */
+    @Transactional
     public Map<String, Object> handleCallback(String ticket, String service) {
         if (ticket == null || ticket.isBlank()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "缺少 CAS ticket");
         }
         String casUser = validateTicket(ticket, service);
+        jdbc.query("select pg_advisory_xact_lock(hashtextextended(?, 0))",
+                resultSet -> null, schema + ":CAS:" + casUser);
         boolean isNewAccount = false;
         Long userId = findUserIdByCas(casUser);
         if (userId == null) {
@@ -96,8 +100,12 @@ public class CasService {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "refreshToken 无效或已使用");
         }
         String newRefresh = "rt-" + UUID.randomUUID();
-        jdbc.update("update " + schema + ".sanye_user_auth set refresh_token_id = ? where id = ?",
-                newRefresh, row.authId());
+        int updated = jdbc.update("update " + schema + ".sanye_user_auth set refresh_token_id = ? "
+                        + "where id = ? and refresh_token_id = ?",
+                newRefresh, row.authId(), refreshToken);
+        if (updated != 1) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "refreshToken 无效或已使用");
+        }
         Map<String, Object> session = new LinkedHashMap<>();
         session.put("accessToken", jwtService.issue(row.userId(), row.username()));
         session.put("refreshToken", newRefresh);

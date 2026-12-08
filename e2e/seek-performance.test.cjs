@@ -4,6 +4,7 @@ const { chromium } = require('playwright')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const origin = process.env.SANYE_FRONTEND_URL || 'http://127.0.0.1:5188'
+const mediaOrigin = 'https://seek.example.test'
 const output = path.resolve(__dirname, '../sanye_deploy/.local/seek-performance')
 const fixture = path.resolve(__dirname, '../sanye_deploy/.local/realtime-interpolation/source-1080p.mp4')
 
@@ -13,7 +14,7 @@ test.before(async () => {
   try { await fs.access(fixture) } catch { needMp4 = true }
   try { await fs.access(path.join(output, 'stream.m3u8')) } catch { needHls = true }
   if (!needMp4 && !needHls) return
-  const browser = await chromium.launch()
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
   try {
     const page = await browser.newPage()
     await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
@@ -117,11 +118,13 @@ test('real ArtPlayer mouse and touch scrubs preview live and commit at most one 
       await fs.writeFile(path.join(output, mobile ? 'mobile.json' : 'desktop.json'), JSON.stringify({ baseline, ...result }, null, 2))
       if (!mobile) {
         await page.evaluate(async () => { seeks.length = 0; await player.video.play() })
+        await page.waitForFunction(() => !player.video.paused, null, { timeout: 3000 })
         await page.mouse.move(box.x + box.width * 0.2, box.y + box.height / 2)
         await page.mouse.down()
         await page.mouse.move(box.x + box.width * 0.4, box.y + box.height / 2, { steps: 10 })
         await page.evaluate(() => window.dispatchEvent(new Event('blur')))
         await page.mouse.up()
+        await page.waitForFunction(() => !player.video.seeking && !player.video.paused, null, { timeout: 3000 })
         assert.deepEqual(await page.evaluate(() => ({ count: seeks.length, paused: player.video.paused })), { count: 0, paused: false })
         await page.mouse.move(box.x + box.width * 0.2, box.y + box.height / 2)
         await page.mouse.down()
@@ -299,14 +302,15 @@ test('detail page HLS decodes and resumes interpolation after cached seek with n
     const requests = []
     await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
     await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, message: 'ok', data: {
-      title: '拖动定位测试', originalTitle: '', type: '电影', tags: [], episodes: [{ id: 901, episodeNo: 1, title: '测试片段', playbackUrl: `${origin}/seek-hls/stream.m3u8`, mimeType: 'application/vnd.apple.mpegurl' }],
+      title: '拖动定位测试', originalTitle: '', type: '电影', tags: [], episodes: [{ id: 901, episodeNo: 1, title: '测试片段', playbackUrl: `${mediaOrigin}/seek-hls/stream.m3u8`, mimeType: 'application/vnd.apple.mpegurl' }],
     } } }))
     await page.route('**/seek-hls/*', async route => {
       const name = path.basename(new URL(route.request().url()).pathname)
       if (name.endsWith('.ts')) { requests.push(name); await new Promise(resolve => setTimeout(resolve, 150)) }
-      await route.fulfill({ path: path.join(output, name), contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl', headers: { 'Cache-Control': 'max-age=600' } })
+      await route.fulfill({ path: path.join(output, name), contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
+        headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'max-age=600' } })
     })
-    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(origin + '/seek-hls/stream.m3u8')}`)
+    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(mediaOrigin + '/seek-hls/stream.m3u8')}`)
     await page.waitForFunction(() => { const video = document.querySelector('video'); return video && video.currentTime > 0.5 && video.buffered.length && video.buffered.end(video.buffered.length - 1) > 11.5 })
     await page.waitForSelector('.sanye-realtime-interpolation-active', { timeout: 15000 })
     await page.evaluate(async () => {

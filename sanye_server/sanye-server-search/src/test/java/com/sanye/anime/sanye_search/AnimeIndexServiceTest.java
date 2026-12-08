@@ -3,13 +3,19 @@ package com.sanye.anime.sanye_search;
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch.core.BulkRequest;
 import co.elastic.clients.elasticsearch.core.BulkResponse;
+import co.elastic.clients.elasticsearch.core.CountRequest;
 import co.elastic.clients.elasticsearch.core.CountResponse;
 import co.elastic.clients.elasticsearch.indices.CreateIndexRequest;
+import co.elastic.clients.elasticsearch.indices.DeleteIndexRequest;
 import co.elastic.clients.elasticsearch.indices.ElasticsearchIndicesClient;
+import co.elastic.clients.elasticsearch.indices.ExistsAliasRequest;
+import co.elastic.clients.elasticsearch.indices.ExistsRequest;
 import co.elastic.clients.elasticsearch.indices.GetAliasResponse;
+import co.elastic.clients.elasticsearch.indices.GetAliasRequest;
 import co.elastic.clients.elasticsearch.indices.UpdateAliasesRequest;
 import co.elastic.clients.elasticsearch.indices.UpdateAliasesResponse;
 import co.elastic.clients.transport.endpoints.BooleanResponse;
+import co.elastic.clients.util.ObjectBuilder;
 import com.sanye.anime.sanye_core.web.ApiResponse;
 import com.sanye.anime.sanye_core.web.PageResult;
 import com.sanye.anime.sanye_search.client.AnimeBrief;
@@ -22,7 +28,6 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,7 +54,7 @@ class AnimeIndexServiceTest {
     void ensureIndexCreatesWhenMissing() throws Exception {
         BooleanResponse exists = mock(BooleanResponse.class);
         when(exists.value()).thenReturn(false);
-        when(indices.exists(any(Function.class))).thenReturn(exists);
+        when(indices.exists(anyExistsRequest())).thenReturn(exists);
 
         service.ensureIndex();
 
@@ -60,7 +65,7 @@ class AnimeIndexServiceTest {
     void ensureIndexSkipsWhenExists() throws Exception {
         BooleanResponse exists = mock(BooleanResponse.class);
         when(exists.value()).thenReturn(true);
-        when(indices.exists(any(Function.class))).thenReturn(exists);
+        when(indices.exists(anyExistsRequest())).thenReturn(exists);
 
         service.ensureIndex();
 
@@ -71,7 +76,7 @@ class AnimeIndexServiceTest {
     void countDelegates() throws Exception {
         CountResponse count = mock(CountResponse.class);
         when(count.count()).thenReturn(5L);
-        when(es.count(any(Function.class))).thenReturn(count);
+        when(es.count(anyCountRequest())).thenReturn(count);
 
         assertEquals(5L, service.count());
     }
@@ -100,7 +105,7 @@ class AnimeIndexServiceTest {
         assertFalse("sanye_anime_previous".equals(add.index()));
         assertEquals("sanye_anime", add.alias());
         assertEquals(Boolean.TRUE, add.isWriteIndex());
-        verify(indices, never()).delete(any(Function.class));
+        verify(indices, never()).delete(anyDeleteIndexRequest());
     }
 
     @Test
@@ -178,11 +183,11 @@ class AnimeIndexServiceTest {
     private void prepareAlias(String oldIndex) throws IOException {
         BooleanResponse exists = mock(BooleanResponse.class);
         when(exists.value()).thenReturn(true);
-        when(indices.existsAlias(any(Function.class))).thenReturn(exists);
+        when(indices.existsAlias(anyExistsAliasRequest())).thenReturn(exists);
         GetAliasResponse aliases = mock(GetAliasResponse.class);
         when(aliases.result()).thenReturn(Map.of(oldIndex,
                 mock(co.elastic.clients.elasticsearch.indices.get_alias.IndexAliases.class)));
-        when(indices.getAlias(any(Function.class))).thenReturn(aliases);
+        when(indices.getAlias(anyGetAliasRequest())).thenReturn(aliases);
     }
 
     private void successfulBulk() throws IOException {
@@ -194,7 +199,27 @@ class AnimeIndexServiceTest {
     private void candidateCount(long value) throws IOException {
         CountResponse count = mock(CountResponse.class);
         when(count.count()).thenReturn(value);
-        when(es.count(any(Function.class))).thenReturn(count);
+        when(es.count(anyCountRequest())).thenReturn(count);
+    }
+
+    private static Function<ExistsRequest.Builder, ObjectBuilder<ExistsRequest>> anyExistsRequest() {
+        return any();
+    }
+
+    private static Function<CountRequest.Builder, ObjectBuilder<CountRequest>> anyCountRequest() {
+        return any();
+    }
+
+    private static Function<DeleteIndexRequest.Builder, ObjectBuilder<DeleteIndexRequest>> anyDeleteIndexRequest() {
+        return any();
+    }
+
+    private static Function<ExistsAliasRequest.Builder, ObjectBuilder<ExistsAliasRequest>> anyExistsAliasRequest() {
+        return any();
+    }
+
+    private static Function<GetAliasRequest.Builder, ObjectBuilder<GetAliasRequest>> anyGetAliasRequest() {
+        return any();
     }
 
     private AnimeBrief published(long id) {

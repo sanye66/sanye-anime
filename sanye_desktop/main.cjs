@@ -1,9 +1,14 @@
-const { app, BrowserWindow, Tray, Menu, dialog, session, shell } = require('electron')
+const { app, BrowserWindow, Tray, Menu, dialog, session, shell, ipcMain, Notification } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { LocalRuntime } = require('./runtime.cjs')
 const { trayMediaScript } = require('./trayMedia.cjs')
 const { startProgressCompanion } = require('./progressCompanion.cjs')
+const { createLoadingPage, startupStatusScript } = require('./loadingPage.cjs')
+const dlna = require('./dlna.cjs')
+const { openExternalMedia } = require('./externalPlayback.cjs')
+const { createReminderScheduler } = require('./reminders.cjs')
+const { createMediaHeaderStore, injectHeaders } = require('./mediaHeaders.cjs')
 
 let runtime, window, tray, quitting = false, starting = Promise.resolve()
 let trayHidden = false, root
@@ -17,7 +22,21 @@ function recordMainFailure(error) {
     fs.appendFileSync(path.join(directory, 'startup-error.log'), `[sanye] 主进程错误 ${new Date().toISOString()}\n${error && error.stack ? error.stack : String(error)}\n\n`)
   } catch {}
 }
-const loadingPage = 'data:text/html;charset=utf-8,' + encodeURIComponent('<html lang="zh-CN"><meta charset="utf-8"><style>body{background:#17191d;color:#eee;font:16px system-ui;padding:48px}h1{font-size:28px}</style><h1>三叶动漫</h1><p>正在启动本地服务...</p></html>')
+function loadingDocument() {
+  try {
+    const icon = fs.readFileSync(path.join(__dirname, 'assets', 'icon.png')).toString('base64')
+    return 'data:text/html;charset=utf-8,' + encodeURIComponent(createLoadingPage(icon))
+  } catch {
+    return 'data:text/html;charset=utf-8,' + encodeURIComponent(createLoadingPage())
+  }
+}
+
+function publishStartupStatus(status) {
+  if (!window || window.isDestroyed()) return
+  window.setTitle(`三叶动漫 - ${status}`)
+  if (typeof window.webContents?.executeJavaScript !== 'function') return
+  void window.webContents.executeJavaScript(startupStatusScript(status)).catch(() => {})
+}
 
 function runtimeRoot() {
   const candidates = app.isPackaged
@@ -67,7 +86,7 @@ async function reportStartupFailure(error) {
 
 async function bootRuntime() {
   runtime = new LocalRuntime(root, path.join(app.getPath('userData'), 'local-services'),
-    status => { if (!window.isDestroyed()) window.setTitle(`三叶动漫 - ${status}`) },
+    publishStartupStatus,
     error => { void dialog.showMessageBox({
       type: 'error', noLink: true, title: '三叶动漫', message: '本地服务已停止', detail: error.message,
     }).then(() => app.quit()) })
@@ -169,10 +188,58 @@ else {
       }
     })
     window.webContents.on('did-finish-load', syncTrayMedia)
-    await window.loadURL(loadingPage)
+    await window.loadURL(loadingDocument())
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+    const mediaHeaderStore = createMediaHeaderStore()
+    session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => {
+      callback({ cancel: false, requestHeaders: injectHeaders(details.requestHeaders, mediaHeaderStore.forUrl(details.url)) })
+    })
     root = runtimeRoot()
     startProgressCompanion(app)
+    const reminders = createReminderScheduler(path.join(app.getPath('userData'), 'local-reminders.json'), Notification)
+    const trusted = event => {
+      try { return !!runtime?.origin && new URL(event.senderFrame.url).origin === new URL(runtime.origin).origin }
+      catch { return false }
+    }
+    ipcMain.handle('sanye:dlna:discover', event => {
+      if (!trusted(event)) throw new Error('不受信任的桌面调用')
+      return dlna.discover()
+    })
+    ipcMain.handle('sanye:dlna:cast', (event, options) => {
+      if (!trusted(event)) throw new Error('不受信任的桌面调用')
+      return dlna.cast(options)
+    })
+    ipcMain.handle('sanye:dlna:stop', (event, id) => {
+      if (!trusted(event)) throw new Error('不受信任的桌面调用')
+      return dlna.stop(id)
+    })
+    ipcMain.handle('sanye:open-external', (event, value) => {
+      if (!trusted(event)) throw new Error('不受信任的桌面调用')
+      return openExternalMedia(value, shell)
+    })
+    ipcMain.handle('sanye:reminder:capabilities', event => {
+      if (!trusted(event)) throw new Error('不受信任的桌面调用')
+      return { supported: reminders.supported() }
+    })
+    ipcMain.handle('sanye:reminder:schedule', (event, item) => {
+      if (!trusted(event)) throw new Error('不受信任的桌面调用')
+      if (!reminders.supported()) return { accepted: false, supported: false }
+      return { accepted: reminders.schedule(item), supported: true }
+    })
+    ipcMain.handle('sanye:reminder:cancel', (event, id) => {
+      if (!trusted(event)) throw new Error('不受信任的桌面调用')
+      const value = String(id || '')
+      if (!value || value.length > 240) throw new Error('提醒标识无效')
+      reminders.cancel(value)
+    })
+    ipcMain.handle('sanye:media-headers:set', (event, url, headers) => {
+      if (!trusted(event)) throw new Error('不受信任的桌面调用')
+      return mediaHeaderStore.set(url, headers)
+    })
+    ipcMain.handle('sanye:media-headers:clear', (event, origin) => {
+      if (!trusted(event)) throw new Error('不受信任的桌面调用')
+      mediaHeaderStore.clear(String(origin || ''))
+    })
     window.webContents.setWindowOpenHandler(({ url }) => {
       if (/^https?:\/\//.test(url)) void shell.openExternal(url)
       return { action: 'deny' }

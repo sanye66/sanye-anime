@@ -20,6 +20,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HomeAggregationServiceTest {
@@ -117,6 +118,42 @@ class HomeAggregationServiceTest {
         service.home("FEATURED", HomeAggregationServiceTest::sample);
         service.invalidate("FEATURED");
         assertFalse(cache.containsKey("home:FEATURED"));
+    }
+
+    @Test
+    void tabIsCanonicalizedBeforeCacheAndInvalidValuesNeverLoad() {
+        FakeCache cache = new FakeCache();
+        HomeAggregationService service = new HomeAggregationService(cache, objectMapper, homeMetrics, 300, 30);
+        AtomicInteger loads = new AtomicInteger();
+
+        service.home(" featured ", () -> {
+            loads.incrementAndGet();
+            return sample();
+        });
+
+        assertTrue(cache.containsKey("home:FEATURED"));
+        assertFalse(cache.containsKey("home: featured "));
+        assertThrows(RuntimeException.class, () -> service.home("INVALID", () -> {
+            loads.incrementAndGet();
+            return sample();
+        }));
+        assertEquals(1, loads.get());
+        assertFalse(cache.containsKey("home:INVALID"));
+    }
+
+    @Test
+    void invalidateAllClearsEveryContractTab() {
+        FakeCache cache = new FakeCache();
+        HomeAggregationService service = new HomeAggregationService(cache, objectMapper, homeMetrics, 300, 30);
+        for (HomeTab tab : HomeTab.values()) {
+            service.home(tab, HomeAggregationServiceTest::sample);
+        }
+
+        service.invalidateAll();
+
+        for (HomeTab tab : HomeTab.values()) {
+            assertFalse(cache.containsKey("home:" + tab.name()));
+        }
     }
 
     private static final class FakeCache implements HomeCache {

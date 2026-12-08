@@ -1,5 +1,16 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { recordExperience, recordNativePerformance } from './experience'
+import type { Anime4KProfile } from '../../video/anime4k'
+
+export type NativeEnhancementMode = 'off' | 'performance' | 'quality'
+export function nativeEnhancementMode(profile: Anime4KProfile | 'off'): NativeEnhancementMode {
+  if (profile === 'fast') return 'performance'
+  return profile === 'off' ? 'off' : 'quality'
+}
+export function nativeQualityProfile(mode: NativeEnhancementMode): Anime4KProfile | 'off' {
+  if (mode === 'performance') return 'fast'
+  return mode === 'quality' ? 'sharp' : 'off'
+}
 
 export interface NativePlaybackRequest {
   sessionId: string
@@ -12,6 +23,7 @@ export interface NativePlaybackRequest {
   rate: number
   volume: number
   autoPlay: boolean
+  allowBackgroundPlayback: boolean
   nextChoiceId?: string
   previousChoiceId?: string
   firstFrameTimeoutMs: number
@@ -19,6 +31,7 @@ export interface NativePlaybackRequest {
   lightTheme?: boolean
   replaceId?: string
   autoNext?: boolean
+  enhancementMode?: NativeEnhancementMode
 }
 export interface NativePlaybackProgress {
   sessionId: string
@@ -29,6 +42,15 @@ export interface NativePlaybackProgress {
   completed: boolean
   rate: number
   volume?: number
+  enhancementMode?: NativeEnhancementMode
+  enhancementChanged?: boolean
+  enhancementBackend?: 'off' | 'contrast' | 'anime4k-lite' | 'anime4k-cnn' | 'anime4k-fallback'
+  thermalStatus?: number
+  memoryTier?: 'low' | 'standard' | 'high'
+  bufferTargetBytes?: number
+  decodeMaxWidth?: number
+  decodeMaxHeight?: number
+  memoryPolicyReason?: string
 }
 export interface NativePlaybackResult extends NativePlaybackProgress {
   action: 'close' | 'choice' | 'episodes' | 'retry' | 'switch' | 'error'
@@ -46,10 +68,25 @@ interface NativeState {
   rate?: number; volume?: number; firstFrameMs?: number; watchedSeconds?: number; stallSeconds?: number
   errorCode?: string; pictureInPicture?: boolean
   videoWidth?: number; videoHeight?: number; videoFps?: number; videoBitrate?: number; droppedFrames?: number; seekLatencyMs?: number; bufferedMs?: number; decoder?: string
+  enhancementMode?: NativeEnhancementMode; enhancementChanged?: boolean
+  enhancementBackend?: 'off' | 'contrast' | 'anime4k-lite' | 'anime4k-cnn' | 'anime4k-fallback'
+  thermalStatus?: number
+  memoryTier?: 'low' | 'standard' | 'high'
+  bufferTargetBytes?: number
+  decodeMaxWidth?: number
+  decodeMaxHeight?: number
+  memoryPolicyReason?: string
 }
 export interface NativePlaybackCapabilities {
-  supported: boolean; inPlaceSwitch?: boolean; pictureInPicture?: boolean; appVersion?: string; appBuild?: number
-  androidSdk?: number; manufacturer?: string; model?: string; engine?: string
+  supported: boolean; inPlaceSwitch?: boolean; pictureInPicture?: boolean; formats?: string[]; appVersion?: string; appBuild?: number
+  androidSdk?: number; manufacturer?: string; model?: string; engine?: string; videoEffects?: boolean
+  enhancementModes?: NativeEnhancementMode[]
+  memoryProfile?: string
+  memoryTotalBytes?: number
+  bufferTargetBytes?: number
+  decodeMaxWidth?: number
+  decodeMaxHeight?: number
+  codecCapabilities?: { state?: string; reason?: string; entries?: Array<{ label?: string; mimeType?: string; resolution?: string; state?: string; decoder?: string; reason?: string }> }
 }
 interface NativePlaybackPlugin {
   capabilities(): Promise<NativePlaybackCapabilities>
@@ -72,10 +109,16 @@ export async function nativePlaybackDiagnostics(): Promise<NativePlaybackCapabil
   try {
     const value = await bounded(bridge.capabilities())
     const text = (value: unknown) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 120) : undefined
-    return { supported: value.supported === true, pictureInPicture: value.pictureInPicture === true,
+    const formats = ['hls', 'dash', 'mp4', 'webm', 'mkv'].filter(format => value[format as keyof typeof value] === true)
+    return { supported: value.supported === true, pictureInPicture: value.pictureInPicture === true, formats,
       appVersion: text(value.appVersion), appBuild: Number.isSafeInteger(value.appBuild) && value.appBuild! >= 0 ? value.appBuild : undefined,
       androidSdk: Number.isSafeInteger(value.androidSdk) && value.androidSdk! > 0 ? value.androidSdk : undefined,
-      manufacturer: text(value.manufacturer), model: text(value.model), engine: text(value.engine) }
+      manufacturer: text(value.manufacturer), model: text(value.model), engine: text(value.engine),
+      memoryProfile: text(value.memoryProfile), memoryTotalBytes: Number.isSafeInteger(value.memoryTotalBytes) ? value.memoryTotalBytes : undefined,
+      bufferTargetBytes: Number.isSafeInteger(value.bufferTargetBytes) ? value.bufferTargetBytes : undefined,
+      decodeMaxWidth: Number.isSafeInteger(value.decodeMaxWidth) ? value.decodeMaxWidth : undefined,
+      decodeMaxHeight: Number.isSafeInteger(value.decodeMaxHeight) ? value.decodeMaxHeight : undefined,
+      codecCapabilities: value.codecCapabilities }
   } catch { return undefined }
 }
 function bounded<T>(operation: Promise<T>, milliseconds = 2000): Promise<T> {
@@ -112,7 +155,19 @@ export async function openNativePlayback(request: NativePlaybackRequest, progres
     }
     latest = { sessionId: event.id, positionSeconds: event.position, durationSeconds: event.duration, playing: event.playing === true,
       buffering: event.buffering === true, completed: event.ended === true, rate: Number.isFinite(event.rate) ? event.rate! : request.rate,
-      volume: Number.isFinite(event.volume) && event.volume! >= 0 && event.volume! <= 1 ? event.volume : undefined }
+      volume: Number.isFinite(event.volume) && event.volume! >= 0 && event.volume! <= 1 ? event.volume : undefined,
+      enhancementMode: event.enhancementMode === 'performance' || event.enhancementMode === 'quality' ? event.enhancementMode : event.enhancementMode === 'off' ? 'off' : undefined,
+      enhancementChanged: event.enhancementChanged === true,
+      enhancementBackend: ['off', 'contrast', 'anime4k-lite', 'anime4k-cnn', 'anime4k-fallback'].includes(event.enhancementBackend || '')
+        ? event.enhancementBackend : undefined,
+      thermalStatus: Number.isSafeInteger(event.thermalStatus) && event.thermalStatus! >= 0 && event.thermalStatus! <= 6
+        ? event.thermalStatus : undefined,
+      memoryTier: ['low', 'standard', 'high'].includes(event.memoryTier || '') ? event.memoryTier : undefined,
+      bufferTargetBytes: Number.isSafeInteger(event.bufferTargetBytes) ? event.bufferTargetBytes : undefined,
+      decodeMaxWidth: Number.isSafeInteger(event.decodeMaxWidth) ? event.decodeMaxWidth : undefined,
+      decodeMaxHeight: Number.isSafeInteger(event.decodeMaxHeight) ? event.decodeMaxHeight : undefined,
+      memoryPolicyReason: typeof event.memoryPolicyReason === 'string'
+        ? event.memoryPolicyReason.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 120) : undefined }
     if (!closing) progress(latest)
     const transition = capabilities.inPlaceSwitch === true && event.reason === 'transition' && !event.closed
     const retained = transition && (event.action === 'retry' || event.action === 'switch'
@@ -137,8 +192,10 @@ export async function openNativePlayback(request: NativePlaybackRequest, progres
   try {
     const opened = await bounded(bridge.open({ id: request.sessionId, url: request.url, mimeType: request.mimeType, requestHeaders: request.requestHeaders, title: request.title,
       episode: request.episodeTitle, position: request.positionSeconds, rate: request.rate, volume: request.volume, autoPlay: request.autoPlay,
+      allowBackgroundPlayback: request.allowBackgroundPlayback,
       firstFrameTimeoutMs: request.firstFrameTimeoutMs, choices: request.choices, lightTheme: request.lightTheme === true,
       replaceId: request.replaceId, autoNext: request.autoNext === true,
+      enhancementMode: request.enhancementMode ?? 'off',
       hasNext: Boolean(request.nextChoiceId), hasPrevious: Boolean(request.previousChoiceId) }))
     if (!opened.accepted) throw new Error('原生播放器启动失败，请重试。')
   } catch (failure) { clean(); void bounded(bridge.close({ id: request.sessionId })).catch(() => {}); throw failure }

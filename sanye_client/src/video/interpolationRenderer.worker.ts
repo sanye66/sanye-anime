@@ -2,9 +2,10 @@ import { MotionRenderer, type MotionFrame } from './motionRenderer'
 import type { MotionField } from './motionFlow'
 import type { Anime4KProfile } from './anime4k'
 import { FrameCadence, type FrameRateTarget } from './frameCadence'
-import { FlowAnalysisPolicy } from './flowAnalysisPolicy'
+import { FlowAnalysisPolicy, highTargetFlowStride } from './flowAnalysisPolicy'
 import { PresentationScheduler } from './presentationScheduler'
 import { PresentationLedger } from './presentationLayers'
+import { renderResourceLimits, type RenderResourceLimits } from './renderResourcePolicy'
 import { EnhancementBudgetPolicy } from './enhancementBudgetPolicy'
 import { JudgementGrace } from './judgementGrace'
 import { InterpolationDemandPolicy } from './interpolationDemandPolicy'
@@ -38,6 +39,8 @@ const scheduler = new PresentationScheduler()
 const presentationLedger = new PresentationLedger()
 /** 最近一次提交的内容时刻（该帧对应的展示时刻），用于计算刷新边界上的内容陈旧度。 */
 let lastContentAt = 0
+/** 最近一次成功接收源帧的时刻。只有输入本身中断时才允许收起增强层。 */
+let lastSourceAt = 0
 let frameHandle = 0, boundaryHandle = 0, probeHandle = 0, timerHandle = 0, guardHandle = 0
 /** 边界交付确认：连续三个边界回调到达后不再逐次挂确认计时器，与展示时钟的交付确认同义。 */
 let boundaryConfirmed = false
@@ -135,8 +138,12 @@ let flowStarvedFrames = 0, flowBorrowedFrames = 0
 let flowConservative = false
 const qualityFallbacks: { from: Anime4KProfile | 'off'; to: Anime4KProfile | 'off'; reason: string; atMs: number }[] = []
 let sourceWidth = 0, sourceHeight = 0
+let frameQueueLimit = 24
+let resourceLimits: RenderResourceLimits = renderResourceLimits(0, 0)
 let cadence = new FrameCadence()
 let flowAnalysis = new FlowAnalysisPolicy()
+/** 高目标帧率下用于复用运动场的源帧序号；新播放段或重新配置时归零。 */
+let flowFrameIndex = 0
 let lastRender = 0, frameIntervals: number[] = [], scheduleLate: number[] = []
 /** 画面内容停止推进超过该时长才整层回到原画；短暂落后改用最近可用帧维持增强与补间层。 */
 const STALL_FALLBACK_MS = 800
@@ -235,7 +242,10 @@ function downgradeEnhancement(reason: string): boolean {
   if (!renderer || !next) return false
   const canvas = renderer.canvas as OffscreenCanvas
   const previousProfile = effectiveProfile
-  reset()
+  // 保留最近一帧跨越重配置。档位下降不应先露出原视频再等 600ms 重新接管，否则用户会把
+  // 一次正常的性能保护看成“画面突然变差又恢复”。
+  const preserved = frames.at(-1) ?? pending
+  reset(false, false, { preserve: preserved, keepActive: active })
   effectiveProfile = next
   fallbackReason = reason
   // 仅增强路径按档位链路执行（性能档 = Deblur_DoG）；带补帧的路径用「重链路 + 锐化量」表达同一档位。
@@ -244,10 +254,28 @@ function downgradeEnhancement(reason: string): boolean {
   if (renderer.enhancementFailure) { fallbackReason += '；' + renderer.enhancementFailure; effectiveProfile = 'fast' }
   qualityFallbacks.push({ from: previousProfile, to: effectiveProfile, reason: fallbackReason, atMs: performance.now() })
   if (qualityFallbacks.length > 8) qualityFallbacks.shift()
-  // 改画布尺寸会清空后备存储：此时画布是空的，必须立刻退回原画，
-  // 否则隐藏原画后用户看到的就是一块黑屏（VQ-53）。
-  setActive(false)
+  // 改画布尺寸会清空后备存储；在同一 Worker 任务内按新尺寸重绘旧帧，
+  // 浏览器只会看到最终画面，不会暴露中间的全黑或未增强原画。
   canvas.width = sourceWidth; canvas.height = sourceHeight
+  if (preserved) {
+    try {
+      if (renderer.render(preserved, preserved, 1, true)) {
+        presentationLedger.addSubmission()
+        lastContentAt = performance.now()
+        lastSourceAt = lastContentAt
+        lastDrawnTime = Math.max(lastDrawnTime, preserved.time)
+        reportDrawn(lastContentAt)
+      } else {
+        setActive(false)
+      }
+    } catch {
+      setActive(false)
+    } finally {
+      renderer.release(preserved)
+    }
+  } else if (active) {
+    setActive(false)
+  }
   qualityChange = 'downgrade'
   enhancementPolicy.noteDowngrade()
   return true
@@ -259,6 +287,13 @@ function overTextureBudget() {
   const requiredFrames = Math.max(6, Math.ceil(nominalDelay * Math.max(sourceFps * rate, 30)) + 3)
   return sourceWidth > 1920 || sourceHeight > 1080
     || sourceWidth * sourceHeight * (16 * (requiredFrames + 1) + 4) > 256 * 1024 * 1024
+}
+
+/** 分辨率变化后同步帧队列与纹理池，4K 源不得沿用 1080p 的 24 帧常驻上限。 */
+function applyRenderResourceLimits() {
+  resourceLimits = renderResourceLimits(sourceWidth, sourceHeight)
+  frameQueueLimit = resourceLimits.queueFrames
+  renderer?.setPoolFrameLimit(resourceLimits.poolFrames)
 }
 
 /** 接管退避（VQ-53）：一旦从画布退回原画，短期内不再接管，避免两层反复切换造成画面波动。 */
@@ -292,14 +327,18 @@ function setActive(value: boolean) {
 function broadcastDelay() {
   if (active) self.postMessage({ type: 'delay', delayMs: Math.round(delay * 1000 * 10) / 10, generation })
 }
-function reset(resetAnalysis = false, epoch = false) {
+function reset(resetAnalysis = false, epoch = false,
+  options: { preserve?: MotionFrame | null; keepActive?: boolean } = {}) {
   version++
   clearSchedule()
   boundaryConfirmed = false; boundaryPendingTicks = 0
   scheduler.reset(performance.now())
   busy = false
-  while (frames.length) renderer?.release(frames.shift()!)
-  if (pending) renderer?.release(pending)
+  while (frames.length) {
+    const frame = frames.shift()!
+    if (frame !== options.preserve) renderer?.release(frame)
+  }
+  if (pending && pending !== options.preserve) renderer?.release(pending)
   pending = null; previousTime = -1; displayTime = 0
   renderer?.resetMeasurements()
   // 只有新的播放段才把目标帧率恢复到请求档位；画质档内部重建保留已经稳定下来的帧率（VQ-32）。
@@ -307,9 +346,11 @@ function reset(resetAnalysis = false, epoch = false) {
   enhancementPolicy.reset()
   demand.reset()
   lastRender = 0; frameIntervals = []; scheduleLate = []
+  lastSourceAt = 0
   lastDrawnTime = -1; frozenSince = 0; stallDraws = 0
   renderTicks = []; renderTickMaxMs = 0; longRenderTicks = 0
   droppedSourceFrames = 0; flowSkippedFrames = 0
+  flowFrameIndex = 0
   clearQueuedFrame(); deferredSourceFrames = 0
   presentationLedger.reset()
   rewinds = 0; rewindMaxMs = 0; resumeRewinds = 0
@@ -318,7 +359,7 @@ function reset(resetAnalysis = false, epoch = false) {
   // 播放段边界（起播、定位、暂停恢复、换源与时间轴跳变）才重开延迟预算；画质档切换保持当前延迟。
   if (epoch) { awaitingEpoch = true; epochFirstFrameAt = 0; epochAwaitingMs = 0 }
   for (const key of Object.keys(stageSamples)) stageSamples[key] = []
-  setActive(false)
+  if (!options.keepActive) setActive(false)
 }
 
 /** 释放等待位并关闭其位图；播放段边界与失败清理都必须调用，避免跨段处理旧帧或泄漏位图。 */
@@ -572,45 +613,54 @@ function drawFrame(now: number): boolean {
         : frameOnly ? (target - before.time >= gap / 2 ? 1 : 0)
           : index < 0 ? 1 : 0
       const submitStarted = measureStages ? performance.now() : 0
-      renderer.render(before, afterView ?? after, phase, frameOnly)
+      const rendered = renderer.render(before, afterView ?? after, phase, frameOnly)
       afterView = null
       if (measureStages) sample('interpolationSubmit', performance.now() - submitStarted)
-      submitted = true
-      if (lastRender) frameIntervals.push(now - lastRender)
-      lastRender = now
-      // 记录本次绘制内容在媒体时间轴上的位置：内容持续前进时绝不切换展示层。
-      const drawnTime = interpolatable ? target
-        : frameOnly ? (phase < 0.5 ? before.time : after.time)
-          : index < 0 ? after.time : before.time
-      if (drawnTime > lastDrawnTime + 1e-3) { lastDrawnTime = drawnTime; frozenSince = 0 }
-      // 延迟只在未接管呈现时加宽，正常播放期画面整体回跳应恒为 0；此处计数用于证明该性质。
-      else if (drawnTime < lastDrawnTime - 1e-3) {
-        // 恢复余量造成的回退已在恢复时计入 `resumeRewinds`：那段画面本来就在重复，不属于推进中的画面回跳。
-        if (now > growUntil) rewinds++
-        rewindMaxMs = Math.max(rewindMaxMs, (lastDrawnTime - drawnTime) * 1000)
-        lastDrawnTime = drawnTime
-      }
-      else if (!frozenSince) frozenSince = now
-      if (interpolatable || frameOnly) {
-        // 延迟已在播放段起点按上一段实测需要定档，因此这里可以立即接管，不需要等待证据。
-        setActive(true)
-      } else {
-        // 管线短暂落后或超出窗口：计入统计但不切换展示层，避免画质反复波动。
+      if (!rendered) {
+        // GPU 完成查询队列已满时这次没有真正提交；不能更新内容时刻或生成计数。
         missedPairs++
         stallDraws++
+      } else {
+        submitted = true
+        if (lastRender) frameIntervals.push(now - lastRender)
+        lastRender = now
+        // 记录本次绘制内容在媒体时间轴上的位置：内容持续前进时绝不切换展示层。
+        const drawnTime = interpolatable ? target
+          : frameOnly ? (phase < 0.5 ? before.time : after.time)
+            : index < 0 ? after.time : before.time
+        if (drawnTime > lastDrawnTime + 1e-3) { lastDrawnTime = drawnTime; frozenSince = 0 }
+        // 延迟只在未接管呈现时加宽，正常播放期画面整体回跳应恒为 0；此处计数用于证明该性质。
+        else if (drawnTime < lastDrawnTime - 1e-3) {
+          // 恢复余量造成的回退已在恢复时计入 `resumeRewinds`：那段画面本来就在重复，不属于推进中的画面回跳。
+          if (now > growUntil) rewinds++
+          rewindMaxMs = Math.max(rewindMaxMs, (lastDrawnTime - drawnTime) * 1000)
+          lastDrawnTime = drawnTime
+        }
+        else if (!frozenSince) frozenSince = now
+        if (interpolatable || frameOnly) {
+          // 延迟已在播放段起点按上一段实测需要定档，因此这里可以立即接管，不需要等待证据。
+          setActive(true)
+        } else {
+          // 管线短暂落后或超出窗口：计入统计但不切换展示层，避免画质反复波动。
+          missedPairs++
+          stallDraws++
+        }
+        // 内容推进量只统计用户看得见的画面（补间层已接管），否则会把接管前的不可见提交算成卡断。
+        if (active) noteContentStep(drawnTime)
+        // 队列保留深度按会话上限而不是当前生效延迟计算：自适应收缩只改变展示时刻，不减少可回退的缓冲，
+        // 否则媒体时间轴修正或持续抖动会把目标时刻推到队首之前，重新出现 VQ-24 修过的整层波动。
+        const releaseBefore = Math.min(target, mediaTime - nominalDelay * 0.9 * rate) - 0.04 * rate
+        while (frames.length > 3 && frames[2].time < releaseBefore) renderer.release(frames.shift()!)
       }
-      // 内容推进量只统计用户看得见的画面（补间层已接管），否则会把接管前的不可见提交算成卡断。
-      if (active) noteContentStep(drawnTime)
-      // 队列保留深度按会话上限而不是当前生效延迟计算：自适应收缩只改变展示时刻，不减少可回退的缓冲，
-      // 否则媒体时间轴修正或持续抖动会把目标时刻推到队首之前，重新出现 VQ-24 修过的整层波动。
-      const releaseBefore = Math.min(target, mediaTime - nominalDelay * 0.9 * rate) - 0.04 * rate
-      while (frames.length > 3 && frames[2].time < releaseBefore) renderer.release(frames.shift()!)
     } else {
       missedPairs++
     }
   }
-  // 只有画面内容停止推进（输入或处理真正中断）才回到原画；短暂抖动不再开关补间层。
-  if (active && frozenSince && now - frozenSince > STALL_FALLBACK_MS) {
+  // 源帧率低于目标时，同一张原帧会被连续提交两次或多次，这是正常保持而不是输入冻结。
+  // 只有源帧本身也停止到达且画面持续没有推进时才回到原画，避免 30→60 等常规补帧
+  // 被“内容时刻未变化”误判为处理中断。
+  if (active && frozenSince && now - frozenSince > STALL_FALLBACK_MS
+    && (!lastSourceAt || now - lastSourceAt > STALL_FALLBACK_MS)) {
     setActive(false); frozenSince = 0; lastDrawnTime = -1
   }
   if (submitted) reportDrawn(now)
@@ -636,15 +686,16 @@ function drawEnhancementOnly(now: number): boolean {
     const selected = later < 0 ? frames[frames.length - 1] : frames[Math.max(0, later - 1)]
     if (selected.time > lastDrawnTime + 1e-3) {
       const submitStarted = measureStages ? performance.now() : 0
-      activeRenderer.render(selected, selected, 1, true)
+      submitted = activeRenderer.render(selected, selected, 1, true)
       if (measureStages) sample('interpolationSubmit', performance.now() - submitStarted)
-      submitted = true
-      if (lastRender) frameIntervals.push(now - lastRender)
-      lastRender = now
-      lastDrawnTime = selected.time
-      noteContentStep(selected.time)
-      frozenSince = 0
-      setActive(true)
+      if (submitted) {
+        if (lastRender) frameIntervals.push(now - lastRender)
+        lastRender = now
+        lastDrawnTime = selected.time
+        noteContentStep(selected.time)
+        frozenSince = 0
+        setActive(true)
+      }
     }
     while (frames.length > 3) activeRenderer.release(frames.shift()!)
   }
@@ -728,6 +779,7 @@ function reportWindow(now: number) {
       lastEnhancementMs: renderer.enhancementMs, lastQueueDepth: renderer.enhancementQueueDepth },
     outputWidth: renderer.canvas.width, outputHeight: renderer.canvas.height,
     resources: renderer.resourceStats,
+    resourcePolicy: resourceLimits,
     presentation,
     ...(measureStages ? { measurement: { clock: 'performance.now', unit: 'ms', captureP95Ms: null,
       uploadP95Ms: p95('upload'), resizeP95Ms: p95('resize'), analysisP95Ms: p95('analysis'),
@@ -781,12 +833,21 @@ function percentileOf(values: number[], quantile: number) {
  * 听到声音抖一下。这里把换档做成 Worker 内部的一次重配置，画布、帧队列、呈现时钟都不动。
  */
 function reconfigure(message: Extract<Command, { type: 'config' }>) {
+  const previousDisplayHz = cadence.displayHz
   requestedProfile = message.profile
   // 与 init 同一口径：240 极致帧率让出增强预算；用户显式换档时重置「只降不升」的会话状态。
   const extremeRate = !enhancementOnly && message.targetFps === 240
   effectiveProfile = extremeRate && message.profile !== 'off' && message.profile !== 'fast' ? 'fast' : message.profile
   fallbackReason = effectiveProfile !== requestedProfile ? '240 FPS 极致帧率，画质已平衡到性能档' : ''
-  cadence = new FrameCadence(message.targetFps)
+  // 只换画质时保留已经稳定下来的帧率目标。原实现每次换档都新建 FrameCadence，会把负载后
+  // 已经降下来的帧率重新顶回请求值，形成「切画质 → 帧率回弹 → 再超载」的可见波动。
+  if (message.targetFps !== cadence.requested) {
+    cadence = new FrameCadence(message.targetFps)
+    if (previousDisplayHz) cadence.observeDisplay(previousDisplayHz)
+    flowFrameIndex = 0
+  }
+  // 新画质是一次独立预算会话：旧档位累计的压力样本不能立即把用户刚选的档位再次降掉。
+  enhancementPolicy.reset()
   qualityChange = ''
   // 刻意不调 reset()：那会把画面层交回原视频一帧，用户看到的就是「切档闪一下」。
   // 换档不改变画布尺寸，下一帧直接用新链路绘制即可。
@@ -836,19 +897,38 @@ async function receiveFrame(message: Extract<Command, { type: 'frame' }>) {
     // 这里只跟随新尺寸并重新评估分析精度：保留帧队列与生效延迟，下一次绘制立刻用旧尺寸的帧补上
     // 画面，新尺寸的帧随后接管，画面不会跳到另一个时刻。
     const firstSize = !sourceWidth && !sourceHeight
+    const preserved = frames.at(-1) ?? pending
     sourceWidth = bitmap.width; sourceHeight = bitmap.height
-    // 改后备存储尺寸会清空画布内容：先交回原视频，等新尺寸的第一帧画上再接管（VQ-53）。
-    setActive(false)
+    applyRenderResourceLimits()
     renderer.canvas.width = bitmap.width; renderer.canvas.height = bitmap.height
     // 只回收已释放的纹理（尺寸已不匹配），队列里正在显示的画面不受影响。
     renderer.clearFramePool()
     // 分析网格要按新分辨率重新评估均值与预热，但保持已经验证过的精度档位。
     flowAnalysis.reset(true)
+    if (preserved) {
+      try {
+        // 改后备存储尺寸会清空画布。立即按新尺寸重绘最近一帧，避免等待下一帧完整走完
+        // 采集和光流期间把增强与补间层整层撤掉，形成一次可见的原画闪烁。
+        if (renderer.render(preserved, preserved, 1, true)) {
+          presentationLedger.addSubmission()
+          lastContentAt = performance.now()
+          lastSourceAt = lastContentAt
+          // 同步页面侧“最近已绘制媒体时刻”，否则切档后的第一帧尚未处理完时会被呈现看门狗误判为冻结。
+          lastDrawnTime = Math.max(lastDrawnTime, preserved.time)
+          reportDrawn(lastContentAt)
+        } else {
+          setActive(false)
+        }
+      } catch {
+        setActive(false)
+      }
+    } else if (active) {
+      setActive(false)
+    }
     // 首次确定尺寸（会话刚开始）没有可保留的画面，仍按播放段起点重建。
     if (firstSize) reset(true, true)
     else previousTime = -1
   }
-  // 仅增强路径不改变用户请求的档位：结构性限制由页面回退原主线程路径，不在 Worker 内静默降档。
   if (!enhancementOnly && effectiveProfile === 'upscale' && overTextureBudget()) {
     downgradeEnhancement('超分超过纹理预算，已回退修复档')
   }
@@ -882,15 +962,22 @@ async function receiveFrame(message: Extract<Command, { type: 'frame' }>) {
   }
   if (awaitingEpoch) beginDelayEpoch(performance.now())
   // 定位预览期不跑光流：没有新运动场，渲染自然落到「只出原帧」的廉价位（VQ-59）。
-  const needFlow = !previewMode
-    && demand.observe({ nowMs: performance.now(), sourceFps: deliveredSourceFps, targetFps: cadence.target }) === 'flow'
+  const demandMode = previewMode
+    ? 'none'
+    : demand.observe({ nowMs: performance.now(), sourceFps: deliveredSourceFps, targetFps: cadence.target })
+  const analyzeThisFrame = flowFrameIndex++ % highTargetFlowStride(cadence.target) === 0
+  const reusePreviousFlow = demandMode === 'flow' && !analyzeThisFrame
+  const needFlow = demandMode === 'flow' && analyzeThisFrame
   previousTime = message.time
   busy = true
   const currentVersion = version
   try {
     try {
       const uploadStarted = measureStages ? performance.now() : 0
-      pending = renderer.upload(bitmap, message.time, { width: 1, height: 1, data: new Float32Array(4), sceneCut: true }, true)
+      // 源帧率已达目标时不需要运动场；高目标帧率的交替分析则保留“非切镜”标记，
+      // 下一帧可借用上一份运动场继续插值，不能把正常帧误标成场景切换而输出重复原帧。
+      pending = renderer.upload(bitmap, message.time, { width: 1, height: 1, data: new Float32Array(4), sceneCut: !reusePreviousFlow }, true)
+      lastSourceAt = performance.now()
       if (measureStages) sample('upload', performance.now() - uploadStarted)
     } catch (error) {
       if (effectiveProfile !== 'restore' && effectiveProfile !== 'upscale') throw error
@@ -898,20 +985,20 @@ async function receiveFrame(message: Extract<Command, { type: 'frame' }>) {
       releaseBusy()
       return
     }
-    if (!enhancementOnly) {
-      // 降档按持续压力窗口判定：瞬时抖动不会降档，档位在一次会话内只降不升（VQ-32 稳定优先）。
-      const action = enhancementPolicy.observe({ nowMs: performance.now(), enhancementMs: renderer.enhancementMs,
-        budgetMs: 1000 / Math.max(sourceFps * rate, 30), queueDepth: renderer.enhancementQueueDepth })
-      if (action === 'downgrade') {
-        if (downgradeEnhancement('增强超出处理预算，已降低质量档位')) { releaseBusy(); return }
-        // 已在地板档：没有更省的处理链可让。这里不能像降档那样直接返回——降档分支依赖
-        // downgradeEnhancement→reset() 释放 pending，而地板档不执行 reset；直接返回会让
-        // 下面 receiveFrame 里对 pending 的覆盖变成真正的丢弃：被覆盖的帧既不呈现也不
-        // release，它已经上传的 3 张纹理就永久留在 renderer.textures 里（1080p RGBA 单帧
-        // 可达数十 MB），同时每累积一个压力窗口就少输出一帧。
-        // 因此改为：重开预算窗口，然后按当前档位正常交付这一帧。
-        enhancementPolicy.noteDowngrade()
-      }
+    // 降档按持续压力窗口判定：瞬时抖动不会降档，档位在一次会话内只降不升（VQ-32 稳定优先）。
+    // 纯增强路径同样适用：弱 GPU 上持续跑不动时先让位到性能档，避免画布被看门狗收起后一直
+    // 停留在“选了增强但实际只看原画”的状态。
+    const action = enhancementPolicy.observe({ nowMs: performance.now(), enhancementMs: renderer.enhancementMs,
+      budgetMs: 1000 / Math.max(sourceFps * rate, 30), queueDepth: renderer.enhancementQueueDepth })
+    if (action === 'downgrade') {
+      if (downgradeEnhancement('增强超出处理预算，已降低质量档位')) { releaseBusy(); return }
+      // 已在地板档：没有更省的处理链可让。这里不能像降档那样直接返回——降档分支依赖
+      // downgradeEnhancement→reset() 释放 pending，而地板档不执行 reset；直接返回会让
+      // 下面 receiveFrame 里对 pending 的覆盖变成真正的丢弃：被覆盖的帧既不呈现也不
+      // release，它已经上传的 3 张纹理就永久留在 renderer.textures 里（1080p RGBA 单帧
+      // 可达数十 MB），同时每累积一个压力窗口就少输出一帧。
+      // 因此改为：重开预算窗口，然后按当前档位正常交付这一帧。
+      enhancementPolicy.noteDowngrade()
     }
     // 源帧率已达标：跳过缩放、光流分析与运动场上传，只保留增强与原帧呈现。
     if (!needFlow) {
@@ -919,7 +1006,7 @@ async function receiveFrame(message: Extract<Command, { type: 'frame' }>) {
       computeMs = 0
       frames.push(pending)
       pending = null
-      while (frames.length > 24) renderer.release(frames.shift()!)
+      while (frames.length > frameQueueLimit) renderer.release(frames.shift()!)
       releaseBusy()
       return
     }
@@ -982,7 +1069,7 @@ self.onmessage = (event: MessageEvent<Command>) => {
     // 不传上限时保持桌面既有行为（四档分析宽度、默认阈值、只回退超分/修复）。
     const limits = message.limits ?? {}
     enhancementPolicy = new EnhancementBudgetPolicy(limits.budget)
-    allowMidTierFallback = limits.allowMidTierFallback === true
+    allowMidTierFallback = enhancementOnly || limits.allowMidTierFallback === true
     // 240 FPS 是极致帧率档：让出增强预算给插帧与渲染，其他档位保留用户画质选择。
     const extremeRate = !enhancementOnly && message.targetFps === 240
     effectiveProfile = extremeRate && message.profile !== 'off' && message.profile !== 'fast' ? 'fast' : message.profile
@@ -1001,6 +1088,7 @@ self.onmessage = (event: MessageEvent<Command>) => {
     demand = new InterpolationDemandPolicy({ forceFlow: !enhancementOnly && message.interpolationDemand === 'always',
       forceBypass: enhancementOnly })
     renderer = createRenderer(message.canvas)
+    applyRenderResourceLimits()
     // 240 FPS 平衡与增强初始化失败的降级在此固化：档位在一次会话内只降不升（VQ-32）。
     message.canvas.addEventListener('webglcontextlost', () => fail('GPU 上下文丢失，已恢复原始播放'))
     // 仅增强路径不执行光流分析，也就不需要运动估计线程。
@@ -1038,7 +1126,7 @@ function attachFlowWorker() {
     renderer.updateFlow(pending, data.field); frames.push(pending); pending = null
     computeMs = data.computeMs
     flowAnalysis.observe(computeMs, sourceFps * rate)
-    while (frames.length > 24) renderer.release(frames.shift()!)
+    while (frames.length > frameQueueLimit) renderer.release(frames.shift()!)
     // 当前帧已经带运动场进入帧队列，此时才让出 busy 并补上等待位里的源帧。
     releaseBusy()
   }

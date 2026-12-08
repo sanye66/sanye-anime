@@ -122,4 +122,28 @@ class AnimeManageServiceTest {
                 "非法封面", "", "电视动画", 2026, "", "", "",
                 "https://example.com/page", "javascript:alert(1)"));
     }
+
+    @Test
+    void createsAndUpdatesStructuredLanguageAndBroadcastQuarter() {
+        AdminAnimeDetailView created = service.create(
+                "结构化目录作品", "", "电视动画", 2021, "简介", "奇幻", "已完结",
+                null, null, "ja", "2021", "1");
+        assertEquals("ja", created.language());
+        assertEquals(2021, created.broadcastYear());
+        assertEquals(1, created.broadcastQuarter());
+
+        AdminAnimeDetailView updated = service.update(
+                created.id(), null, null, null, null, null, null, null,
+                null, null, "zh-CN", "", "");
+        assertEquals("zh-cn", updated.language());
+        assertEquals(null, updated.broadcastYear());
+        assertEquals(null, updated.broadcastQuarter());
+
+        assertThrows(BusinessException.class, () -> service.create(
+                "非法语言", "", "电视动画", 2021, "", "", "", null, null,
+                "javascript", "2021", "1"));
+        assertThrows(BusinessException.class, () -> service.create(
+                "孤立季度", "", "电视动画", 2021, "", "", "", null, null,
+                "ja", "", "2"));
+    }
 }

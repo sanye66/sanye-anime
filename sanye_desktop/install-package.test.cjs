@@ -44,9 +44,11 @@ exit $LASTEXITCODE
       assert.equal(result.status, scenario.code, result.stdout + result.stderr)
       assert.equal(fs.existsSync(installer), !scenario.deleted)
       assert.equal(fs.existsSync(path.join(directory, 'started')), !['check', 'invalid-hash', 'sac-enforced'].includes(scenario.name))
-      if (scenario.name === 'sac-enforced') assert.match(result.stderr, /Smart App Control is enforcing/)
+      // PowerShell 会按宿主窗口宽度折行，甚至把单词拆开；忽略全部空白后再校验提示语义。
+      const compactText = `${result.stdout}\n${result.stderr}`.replace(/\s+/g, '')
+      if (scenario.name === 'sac-enforced') assert.match(compactText, /SmartAppControlisenforcing/)
       assert.equal(fs.readFileSync(path.join(directory, 'keep.zip'), 'utf8'), 'unrelated archive')
-      if (scenario.name === 'locked') assert.match(result.stdout, /could not be deleted/)
+      if (scenario.name === 'locked') assert.match(compactText, /couldnotbedeleted/)
     } finally {
       fs.rmSync(directory, { recursive: true, force: true })
     }

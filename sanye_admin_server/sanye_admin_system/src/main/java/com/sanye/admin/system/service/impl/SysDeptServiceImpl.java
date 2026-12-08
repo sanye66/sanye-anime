@@ -1,5 +1,7 @@
 package com.sanye.admin.system.service.impl;
 
+import org.apache.commons.lang3.Strings;
+
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -241,7 +243,7 @@ public class SysDeptServiceImpl implements ISysDeptService
         }
         int result = deptMapper.updateDept(dept);
         if (UserConstants.DEPT_NORMAL.equals(dept.getStatus()) && StringUtils.isNotEmpty(dept.getAncestors())
-                && !StringUtils.equals("0", dept.getAncestors()))
+                && !Strings.CS.equals("0", dept.getAncestors()))
         {
             // 如果该部门是启用状态，则启用该部门的所有上级部门
             updateParentDeptStatusNormal(dept);

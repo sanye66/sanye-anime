@@ -8,10 +8,21 @@ import java.util.Map;
 /** 为明确的作品简称补充正式标题，同时保留用户原词的正常召回。 */
 final class SearchKeywordAliases {
 
-    private static final Map<String, String> ALIASES = Map.of(
-            "春物", "我的青春恋爱物语果然有问题",
-            "俺ガイル", "我的青春恋爱物语果然有问题",
-            "oregairu", "我的青春恋爱物语果然有问题"
+    private static final Map<String, String> ALIASES = Map.ofEntries(
+            Map.entry("春物", "我的青春恋爱物语果然有问题"),
+            Map.entry("俺ガイル", "我的青春恋爱物语果然有问题"),
+            Map.entry("oregairu", "我的青春恋爱物语果然有问题"),
+            Map.entry("无职", "无职转生"),
+            Map.entry("wuzhizhuansheng", "无职转生"),
+            Map.entry("wzzs", "无职转生"),
+            Map.entry("mushokutensei", "无职转生"),
+            Map.entry("wuzhizhuansheng3", "无职转生 第三季"),
+            Map.entry("wuzhizhuansheng2", "无职转生 第二季"),
+            Map.entry("wuzhizhuansheng2part2", "无职转生 第二季 Part.2"),
+            Map.entry("wuzhizhuanshengoad", "无职转生 OAD"),
+            Map.entry("nidemingzi", "你的名字"),
+            Map.entry("ndmz", "你的名字"),
+            Map.entry("yourname", "你的名字")
     );
 
     private SearchKeywordAliases() {

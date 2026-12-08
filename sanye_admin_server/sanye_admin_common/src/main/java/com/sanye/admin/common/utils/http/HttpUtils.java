@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.net.ConnectException;
+import java.net.URI;
 import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLConnection;
@@ -64,7 +65,7 @@ public class HttpUtils
         {
             String urlNameString = StringUtils.isNotBlank(param) ? url + "?" + param : url;
             log.debug("HTTP GET started");
-            URL realUrl = new URL(urlNameString);
+            URL realUrl = URI.create(urlNameString).toURL();
             URLConnection connection = realUrl.openConnection();
             connection.setRequestProperty("accept", "*/*");
             connection.setRequestProperty("connection", "Keep-Alive");
@@ -139,7 +140,7 @@ public class HttpUtils
         try
         {
             log.debug("HTTP POST started");
-            URL realUrl = new URL(url);
+            URL realUrl = URI.create(url).toURL();
             URLConnection conn = realUrl.openConnection();
             conn.setRequestProperty("accept", "*/*");
             conn.setRequestProperty("connection", "Keep-Alive");
@@ -207,7 +208,7 @@ public class HttpUtils
         try
         {
             log.debug("HTTP SSL POST started");
-            URL console = new URL(url);
+            URL console = URI.create(url).toURL();
             HttpsURLConnection conn = (HttpsURLConnection) console.openConnection();
             conn.setRequestProperty("accept", "*/*");
             conn.setRequestProperty("connection", "Keep-Alive");

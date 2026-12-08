@@ -60,7 +60,7 @@ test('已缓冲目标采用短节流，未缓冲目标避免连续网络定位',
 test('manifest 预取合并在途和短期命中，失败不污染下一次请求', async () => {
   let now = 1000
   const requests = []
-  const scope = load('function prefetchHlsManifest(', '/** 详情页解析完成时', {
+  const scope = load('function prefetchHlsManifest(', 'function warmPreviewHosts(', {
     manifestPrefetches: new Map(), PREFETCH_MANIFEST_TIMEOUT_MS: 6000,
     Date: { now: () => now }, AbortController, playbackType: () => 'hls',
     window: { setTimeout, clearTimeout },
@@ -102,6 +102,34 @@ test('下一集预热等待复用的来源解析，再预连接并预取媒体�
   finish([{ playbackUrl: 'https://media.example/2.m3u8' }])
   await new Promise(setImmediate)
   assert.deepEqual(calls.slice(1), [['warm', 'https://media.example/2.m3u8'], ['prefetch', 'https://media.example/2.m3u8']])
+})
+
+test('详情页只预热最多三个媒体主机的 HLS 清单，不重复读取同源选集', () => {
+  const manifests = []
+  const hosts = []
+  const scope = load('function warmPreviewHosts(', '/** 只在浏览器空闲时', {
+    inlineMediaAvailable: () => true,
+    prewarmInlineManifest: (url, headers) => manifests.push([url, headers]),
+    prefetchHlsManifest: (url) => manifests.push([url]),
+    warmMediaHost: (url) => hosts.push(url),
+    playbackType: () => 'hls',
+    Set, URL,
+  })
+  scope.warmPreviewHosts({
+    episodes: [
+      { playbackUrl: 'https://a.example/1.m3u8', requestHeaders: { Referer: 'https://a.example/' } },
+      { playbackUrl: 'https://a.example/2.m3u8' },
+      { playbackUrl: 'https://b.example/1.m3u8' },
+      { playbackUrl: 'https://c.example/1.m3u8' },
+      { playbackUrl: 'https://d.example/ignored.m3u8' },
+    ],
+  })
+  assert.deepEqual(hosts, ['https://a.example', 'https://b.example', 'https://c.example'])
+  assert.deepEqual(manifests, [
+    ['https://a.example/1.m3u8', { Referer: 'https://a.example/' }],
+    ['https://b.example/1.m3u8', undefined],
+    ['https://c.example/1.m3u8', undefined],
+  ])
 })
 
 test('相邻集等待真实播放事件，旧播放代次不能发起预热', () => {
@@ -146,6 +174,7 @@ test('续播异步回调同时校验 generation 与集数线路，不依赖 vide
   const positions = []
   const scope = load('function restorePosition(', 'let pendingLinePosition:', {
     video: { value: element }, selected: { value: { url: 'https://source.example/work' } }, playbackGeneration: 1, hlsResumeGeneration: -1,
+    explicitSeekGeneration: -1, explicitSeekSequence: 0,
     activeEpisodeId: { value: 'ep1' }, activeLineId: { value: 'main' }, pendingLinePosition: null,
     seekingPlayback: { value: false }, history: { value: [] }, playbackSeconds: { value: 0 },
     downloadedPlaybackUrl: '', offlineResumePosition: 0,
@@ -173,6 +202,7 @@ test('HLS 已指定续播位置时 metadata 不再次 seek 或补读历史', () 
   const element = { get currentTime() { return 0 }, set currentTime(_) { seeks++ }, duration: 1000 }
   const scope = load('function restorePosition(', 'let pendingLinePosition:', {
     video: { value: element }, selected: { value: { url: 'work' } }, playbackGeneration: 3, hlsResumeGeneration: 3,
+    explicitSeekGeneration: -1, explicitSeekSequence: 0,
     pendingLinePosition: { generation: 3, seconds: 100 }, reloadHistory: () => { reads++; return Promise.resolve() },
   })
   scope.restorePosition()

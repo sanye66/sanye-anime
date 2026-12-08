@@ -257,6 +257,7 @@ html[data-sanye-theme="dark"] .legal-field { color: #c3ccd4; }
 /* 内容管理：新建/编辑作品（T-F-03 深化） */
 .anime-draft-form .el-form-item { margin-bottom: 16px; }
 .anime-draft-row { display: grid; grid-template-columns: 1fr 150px; gap: 12px; }
+.anime-draft-row--metadata { grid-template-columns: minmax(0, 1fr) 150px 150px; }
 @media (max-width: 640px) {
   .anime-draft-row { grid-template-columns: 1fr; }
 }

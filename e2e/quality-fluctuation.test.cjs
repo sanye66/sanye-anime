@@ -7,6 +7,7 @@ const origin = process.env.SANYE_FRONTEND_URL || 'http://127.0.0.1:5173'
 const output = path.resolve(__dirname, '../sanye_deploy/.local/quality-fluctuation')
 const hlsDirectory = path.resolve(__dirname, '../sanye_deploy/.local/quality-fluctuation/media')
 const longPlaylist = path.join(hlsDirectory, 'long.m3u8')
+const externalMediaOrigin = 'https://quality.sanye.test'
 
 /** 双档本地 HLS 夹具：低档复用 640×360 分片，高档为同一素材的 1280×720 转码。 */
 before(async () => {
@@ -81,15 +82,15 @@ test('playback keeps a stable quality profile over a sustained window', { timeou
     await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
     await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, message: 'ok', data: {
       title: '画质波动观测', originalTitle: '', type: '电影', tags: [],
-      episodes: [{ id: 901, episodeNo: 1, title: '测试片段', playbackUrl: `${origin}/quality-hls/long.m3u8`, mimeType: 'application/vnd.apple.mpegurl' }],
+      episodes: [{ id: 901, episodeNo: 1, title: '测试片段', playbackUrl: `${externalMediaOrigin}/long.m3u8`, mimeType: 'application/vnd.apple.mpegurl' }],
     } } }))
-    await page.route('**/quality-hls/*', async route => {
+    await page.route(`${externalMediaOrigin}/*`, async route => {
       const name = path.basename(new URL(route.request().url()).pathname)
       await route.fulfill({ path: path.join(hlsDirectory, name),
         contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
         headers: { 'Cache-Control': 'no-store' } })
     })
-    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${origin}/quality-hls/long.m3u8`)}`)
+    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${externalMediaOrigin}/long.m3u8`)}`)
     await page.waitForFunction(() => {
       const video = document.querySelector('video')
       return video && video.readyState >= 3 && video.currentTime > 0.5
@@ -97,7 +98,7 @@ test('playback keeps a stable quality profile over a sustained window', { timeou
     await page.waitForSelector('.sanye-realtime-interpolation-active', { timeout: 20000 })
     await page.evaluate(async () => {
       const moduleUrl = performance.getEntriesByType('resource').map(entry => entry.name)
-        .find(url => /artplayer(?:\.js|\/)/.test(url))
+        .find(url => /\/assets\/artplayer-[^/]+\.js|\/src\/node_modules\/\.vite\/deps\/artplayer/.test(url))
       const { default: Artplayer } = await import(moduleUrl)
       const player = Artplayer.instances[0]
       window.qualityLog = []

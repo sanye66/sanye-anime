@@ -47,7 +47,7 @@ test('片库空筛选可恢复，排期进入作品，AI 停止后不产生延�
       await page.route('**/api/v1/**', route => {
         const url = new URL(route.request().url())
         if (url.pathname.includes('/ai/conversations')) return route.fulfill({ status: 503, json: { code: 5002 } })
-        const items = url.searchParams.has('keyword') || url.searchParams.has('type') ? [] : [card]
+        const items = url.searchParams.has('keyword') || url.searchParams.has('type') || url.searchParams.has('tag') ? [] : [card]
         const data = url.pathname.endsWith('/schedule/week') ? { generatedAt: '2026-10-10T12:00:00+08:00', days: [{ day: 'saturday', items: [{ animeId: 133, title: card.title, time: '21:00', state: '待播出', episode: '第 1 集', description: '新的旅程', tone: 'blue' }] }] }
           : url.pathname.endsWith('/ai/quota') ? { used: 0, limit: 5, anonymous: true }
           : { items, total: items.length, totalPages: 1 }
@@ -57,13 +57,40 @@ test('片库空筛选可恢复，排期进入作品，AI 停止后不产生延�
         await page.addInitScript(theme => { localStorage.setItem('sanyeThemeModeV2', theme); localStorage.removeItem('sanye:schedule:watch-marks:v1') }, theme)
         await page.goto(origin + '/anime-repository?keyword=不存在&keep=1')
         await page.getByRole('heading', { name: '没有找到匹配作品' }).waitFor()
+        if (width === 1280) {
+          const sky = page.locator('.app-shell > .client-sky')
+          assert.equal(await sky.evaluate(node => getComputedStyle(node).display), 'block')
+          const meteorLayer = page.locator('.client-meteor-layer')
+          if (theme === 'light') {
+            assert.equal(await meteorLayer.evaluate(node => getComputedStyle(node).display), 'none',
+              '亮色主题不应显示流星层')
+          } else {
+            assert.notEqual(await meteorLayer.evaluate(node => getComputedStyle(node).display), 'none')
+            assert.equal(await meteorLayer.evaluate(node => getComputedStyle(node).zIndex), '0',
+              '流星应位于页面内容层下方')
+            const meteors = await page.locator('.client-meteor-layer > .client-meteor').evaluateAll(nodes => nodes.map(node => ({
+              display: getComputedStyle(node).display,
+              animation: getComputedStyle(node).animationName,
+            })))
+            assert.equal(meteors.filter(item => item.display === 'block').length, 3, '暗色主题只保留三条稀疏流星')
+            assert.ok(meteors.filter(item => item.display === 'block')
+              .every(item => item.animation === 'sanye-client-meteor-ambient'))
+          }
+        }
         await page.getByLabel('按类型筛选').selectOption('电视动画')
         await page.getByRole('button', { name: '查看全部作品', exact: true }).click()
-        await page.locator('.repository-card').waitFor()
+        // 本地优先会先显示随包目录，再被接口结果替换；这里只断言片库已从空筛选恢复。
+        await page.locator('.repository-card').first().waitFor()
         assert.equal(new URL(page.url()).searchParams.has('keyword'), false)
         assert.equal(new URL(page.url()).searchParams.get('keep'), '1')
         assert.equal(await page.getByLabel('按类型筛选').inputValue(), '全部类型')
         assert.equal(await page.getByRole('button', { name: '清除筛选', exact: true }).count(), 0)
+        await page.getByLabel('按类型筛选').selectOption('剧场版')
+        await page.getByLabel('按状态筛选').selectOption('连载中')
+        await page.getByRole('heading', { name: '没有找到匹配作品' }).waitFor()
+        await page.getByRole('button', { name: '清除筛选', exact: true }).click()
+        await page.locator('.repository-card').first().waitFor()
+        assert.equal(await page.getByLabel('按标签筛选').inputValue(), '全部标签')
         await page.screenshot({ path: path.join(output, `repository-${theme}-${width}.png`), fullPage: true })
 
         await page.goto(origin + '/schedule')
@@ -73,6 +100,14 @@ test('片库空筛选可恢复，排期进入作品，AI 停止后不产生延�
         assert.equal(await link.getAttribute('href'), '/anime/133')
         await page.getByRole('button', { name: '标记想看', exact: true }).click()
         assert.equal(await page.getByRole('button', { name: '已标记', exact: true }).getAttribute('aria-pressed'), 'true')
+        const downloadPromise = page.waitForEvent('download')
+        await page.getByRole('button', { name: /导出提醒日历/ }).click()
+        const download = await downloadPromise
+        assert.match(download.suggestedFilename(), /^三叶动漫提醒-\d{4}-\d{2}-\d{2}\.ics$/)
+        const calendarPath = await download.path()
+        const calendar = await fs.readFile(calendarPath, 'utf8')
+        assert.match(calendar, /BEGIN:VCALENDAR/)
+        assert.match(calendar, /TRIGGER:-PT15M/)
         await page.screenshot({ path: path.join(output, `schedule-${theme}-${width}.png`), fullPage: true })
 
         await page.goto(origin + '/ai')

@@ -2,11 +2,15 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.19 |
+| 文档版本 | v1.23 |
 | 文档状态 | 基线（流水线唯一基准） |
 | 唯一基准 | 是（CI 工作流、门禁、构建产物） |
 | 关联文档 | [质量门禁](./quality-gates.md)、[发布管理](./release-management.md)、[环境配置](./environment-config.md)、[版本基线](./version-baseline.md) |
-| 更新时间 | 2026-10-26 |
+| 更新时间 | 2026-11-09 |
+
+更新记录：2026-11-09，v1.23，PC CI 新增本地缓存与故障矩阵纯逻辑测试；Android CI 新增播放路由/生命周期/本地存储策略、6 个确定性专项和测试矩阵完整性检查，并在 debug/release 构建后强制执行 APK、DEX、assets 与原生库体积门禁。7 个设备/真实来源/固定版对比测试登记为 `manual-live`，不计入普通 CI 通过。
+
+更新记录：2026-11-06，v1.22，本地完整业务栈运行通过，但普通 CI 仍保持无外部中间件的确定性子集。新增管理登录权限集合、Redis `CacheManager`、FastJson 会话边界和坏会话隔离回归；`smoke-local.ps1` 改为结构断言，并在 ES 未运行时显式跳过命中专项。全接口 60 场景 3600 请求在本地通过，不把该结果替代远端 CI、RabbitMQ/ES 或部署环境。
 
 更新记录：2026-10-26，v1.16，按 `feature-T-B-01` 的真实 Actions 失败项复核：`ci` 的依赖审计因 Electron、Vite、undici 的有修复版本告警与失效豁免失败，安卓专项因备份/离线下载页面测试沿用旧界面入口失败；两者已作源码修正并完成对应本地回归。网页安全回归的公开作业日志不可读，本轮给失败用例增加注解及日志产物入口，须以新一轮远端运行确认；桌面专项在旧提交已通过。各工作流的触发、门禁与候选放行仍以实际运行和当前提交号核对，不能以本地通过代替远端 CI 成功。
 
@@ -100,7 +104,9 @@ Trivy 保留无修复版本的命中（ignore-unfixed: false），报告结构�
 ### 2.6 docs：文档一致性检查
 
 - 命令：`node sanye_deploy/check-docs.mjs`，本地等价入口为 `pnpm docs:check`。
-- 门禁：Markdown 链接、当前事实或命令基线漂移即阻断。
+- 同作业还执行性能统计与基线回归 `node --test sanye_deploy/performance-stats.test.mjs`，本地等价入口为 `pnpm test:performance`。
+- 同时执行启动脚本生命周期回归 `node --test sanye_deploy/run-local.test.mjs`，本地等价入口为 `pnpm test:run-local`。
+- 门禁：Markdown 链接、当前事实或命令基线漂移、性能统计、基线判定或本地启动生命周期回归即阻断；这些测试不宣称完整接口性能达标。
 
 ### 2.7 android-check：安卓原生门禁
 
@@ -167,6 +173,8 @@ CI 各步骤本地等价命令：
 pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm build
+pnpm test:performance
+pnpm test:run-local
 $env:MAVEN_OPTS = '-Duser.timezone=UTC'
 mvn -B -f sanye_server/pom.xml test
 mvn -B -f sanye_admin_server/pom.xml test
@@ -191,6 +199,9 @@ pnpm test:desktop
 
 | 日期 | 版本 | 变更 | 依据 |
 | --- | --- | --- | --- |
+| 2026-11-06 | v1.22 | 管理认证/缓存/会话边界修复并纳入测试；本地完整栈冒烟 76/76、全接口 60 场景 3600 请求通过 | 管理 64/64、性能工具 7/7、完整冒烟与全接口 JSON |
+| 2026-11-06 | v1.21 | CI 文档作业增加本地启动生命周期回归；网关增加 Netty 4.2 与 Gateway 5 路由命名空间测试 | 网关 24/24、性能工具 6/6、启动脚本 1/1、核心 660 请求 |
+| 2026-11-06 | v1.20 | CI 文档作业增加性能统计与 P95 基线回归；实际接口采样仍待完整运行栈 | `performance-stats.test.mjs` 4/4、Docker 与标准端口检查 |
 | 2026-09-10 | v1.6 | 新增候选镜像构建、配置指纹、实例与远端门禁核验；明确未部署边界 | T-R-06 本地回归与容器冒烟、远端保护 HTTP 401 记录 |
 | 2026-08-19 | v1.0 | 建立 CI/CD 基线：流水线、任务、门禁、产物、本地等价命令 | 企业级文档完善 |
 | 2026-08-26 | v1.1 | 管理后端改为执行测试；新增三项自包含 Playwright 浏览器回归，并同步文档与高危依赖门禁 | `.github/workflows/ci.yml`、`pnpm e2e:ci`、管理端权限契约测试 |

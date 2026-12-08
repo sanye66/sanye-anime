@@ -2,18 +2,22 @@
 
 [![持续集成](https://github.com/sanye66/sanye-anime/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/sanye66/sanye-anime/actions/workflows/ci.yml)
 
-面向 PC Web 的动漫发现与 AI 助手项目，包含 Vue 客户端、Spring 业务服务和 RuoYi 管理平台。当前处于内部集成阶段，正式发布待环境验收。
+面向 PC 与 Android 的动漫发现与 AI 助手项目，包含 Vue 客户端、Capacitor/Media3 安卓工程、Spring 业务服务和 RuoYi 管理平台。当前处于内部集成阶段，正式发布待设备与环境验收。
 
 [项目现状](docs/current-status-audit.md) · [开发任务](docs/development-tasks.md) · [环境配置](docs/environment-config.md) · [开发协作](docs/development-plan.md) · [问题反馈](https://github.com/sanye66/sanye-anime/issues)
 
-[参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [行为准则](CODE_OF_CONDUCT.md) · [变更记录](CHANGELOG.md)
+[参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md) · [行为准则](CODE_OF_CONDUCT.md) · [变更记录](CHANGELOG.md) · [一键打包](sanye_tools/README.md)
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.5 |
+| 文档版本 | v0.14 |
 | 文档状态 | 基线 |
 | 关联文档 | [版本基线](docs/version-baseline.md)、[开发任务清单](docs/development-tasks.md) |
-| 更新时间 | 2026-10-13 |
+| 更新时间 | 2026-11-09 |
+
+更新记录：2026-11-09，v0.14，客户端两份优化计划完成仓库内实现并更新技术文档。PC 与 Android 的播放资源、恢复路由、缓存边界、下载校验、诊断和 CI/APK 门禁已收口；Android 前端确定性回归 231/232（1 项既有跳过），PC E2E 32/32、桌面 91/91、Gradle 184 项通过。实体设备、真实弱网/CDN、物理高刷、HDR/HEVC、正式签名和同机开源对比仍未验收。
+
+更新记录：2026-11-03，v0.13，补齐搜索与封面实测差距。PC 订阅搜索和详情现在从真实来源卡片提取封面，随包目录封面改为本地资产；安卓支持真实简称召回、季数写法归一和异常图片 MIME 签名识别。PC 搜索/封面页面回归 29/29、安卓搜索/封面 UI 回归 26/26；真实“风车动漫”搜索“春物”返回 11 项，前 4 项有效源站封面均实际显示。仅错误图片主机继续占位，动态脚本、验证码和浮动页面仍未支持。统一一键打包入口与发行边界以 [sanye_tools/README.md](sanye_tools/README.md) 为准。
 
 sanye_anime 是一个面向 PC Web 的动漫发现产品，核心能力是 AI 动漫助手。
 

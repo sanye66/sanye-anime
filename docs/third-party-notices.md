@@ -2,10 +2,14 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.6 |
+| 文档版本 | v1.8 |
 | 文档状态 | 基线 |
 | 关联文档 | [项目说明](../README.md)、[本地桌面运行与打包](./local-desktop.md) |
-| 更新时间 | 2026-09-22 |
+| 更新时间 | 2026-11-05 |
+
+更新记录：2026-11-05，v1.8，登记 24 部热门番剧展示元数据来自 AniList 公开热门榜，逐项来源见[展示目录来源](./display-catalog-provenance.md)。应用引用 AniList CDN 封面地址并保留来源链接，不下载、转存或再分发封面，也不把这些条目用于媒体播放。该展示授权不等同于影视内容或商标许可。
+
+更新记录：2026-11-03，v1.7，登记 Android 原生 Anime4K Restore CNN S 四遍着色器。实现来自项目已依赖的 `anime4k.js@1.1.3`（MIT，Copyright (c) 2023 もにょ～ん），原始 MIT 文本随 APK 内 `assets/shaders/anime4k/LICENSE-anime4k.js.txt` 分发；未复制 Animeko 的 AGPL 实现。
 
 更新记录：2026-09-22，v1.6，按用户「这个免安装包里没有的东西删掉」移除 RIFE v4.6 神经补帧的分发登记：该运行时已随离线导出入口一起从桌面包删除（约 17MB），包内不再有 `resources/runtime/interp/`，因此 `rife-ncnn-vulkan`（MIT）、`rife-v4.6` 权重、ncnn（BSD-3-Clause）与 `vcomp140.dll` 均**不再随包分发**，对应的分发义务随之终止。历史登记行保留在下方表格中并标注为已移除，以便核对既往发布物；以后若重新引入任何神经网络权重，须按 [开发任务清单](./development-tasks.md) 的 VQ-10 流程重新核对来源与许可。
 
@@ -21,14 +25,16 @@
 
 根目录 `LICENSE` 的 MIT 许可适用于项目权利人拥有并按该许可提供的自有代码及文档。第三方原有版权声明和许可优先适用于对应内容，不能以根许可证替换、删除或重新授权。
 
-视频、剧集来源链接所指向的内容、封面、角色形象、商标及其他第三方素材不因此获得 MIT 授权。能访问或下载素材不等于具有再分发权。当前桌面构建会导出本机固定目录元数据和封面，公开发行前须确定这些内容的可分发范围。
+视频、剧集来源链接所指向的内容、封面、角色形象、商标及其他第三方素材不因此获得 MIT 授权。能访问或下载素材不等于具有再分发权。当前桌面与 Android 构建都包含本机固定目录元数据；24 部热门展示条目只引用 AniList CDN 地址并使用 `display-only` 边界，公开发行前仍须复核接口条款、署名和图片使用范围。
 
 ## 已核对的组件边界
 
 | 组件 | 已发现的许可依据 | 分发要求与当前边界 |
 | --- | --- | --- |
 | Apache HttpClient | `httpclient5@5.6.1`，Apache-2.0，依赖 JAR 的 `META-INF/LICENSE` 和 `META-INF/NOTICE` | 用于公开页面读取与多地址连接回退；随业务 JAR 保留原始依赖包及声明 |
+| AniList 热门展示元数据 | [AniList](https://anilist.co/) 公开 GraphQL 热门榜；逐项链接和 24 部清单见[展示目录来源](./display-catalog-provenance.md) | 仅用于内部目录展示，保留作品页链接，封面使用来源 CDN；不提供媒体播放/下载或再分发，不改变影视内容、封面和商标权利 |
 | JSFeat | `jsfeat@0.0.8`，MIT，版权归 Eugene Zatepyakin | 提供光流估计；原始许可随客户端 `licenses/jsfeat-MIT.txt` 分发，不引入非商业模型权重 |
+| anime4k.js 原生着色器 | `anime4k.js@1.1.3`，MIT，Copyright (c) 2023 もにょ～ん | Android 原生质量档使用生成的 Restore CNN S 四遍 GLSL；原始 MIT 文本随 APK 内 `assets/shaders/anime4k/LICENSE-anime4k.js.txt` 分发 |
 | RuoYi 衍生管理后端 | [原 MIT 许可](../sanye_admin_server/LICENSE) 与上游版权声明 | 保留 RuoYi 原声明，不能以项目贡献者声明覆盖原作者 |
 | Electron | 打包目录 `LICENSE.electron.txt` | 保留发行包中的 MIT 许可与版权文本 |
 | Chromium 及随带组件 | 打包目录 `LICENSES.chromium.html` | 保留聚合许可文件，各组件分别适用其许可证 |

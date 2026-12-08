@@ -42,7 +42,18 @@ public final class AnimeMemoryStore {
     }
 
     public record AnimeCard(long id, String title, String originalTitle, String type, int year, double score,
-                            String status, String coverUrl, List<String> tags, String updateText) {
+                            String status, String coverUrl, List<String> tags, String updateText,
+                            String language, Integer broadcastYear, Integer broadcastQuarter) {
+
+        /** 兼容既有调用方；未提供结构化语言/播出季度时保留未知。 */
+        public AnimeCard(long id, String title, String originalTitle, String type, int year, double score,
+                         String status, String coverUrl, List<String> tags, String updateText) {
+            this(id, title, originalTitle, type, year, score, status, coverUrl, tags, updateText, "", null, null);
+        }
+
+        public AnimeCard {
+            language = language == null ? "" : language;
+        }
 
         /** 根据标题读取联调简介，缺失时返回空串。 */
         public String summaryOf() {
@@ -53,7 +64,17 @@ public final class AnimeMemoryStore {
     public record AnimeDetail(long id, String title, String originalTitle, String type, int year, double score,
                               String status, String coverUrl, List<String> tags, String updateText,
                               String summary, boolean isFavorite, List<AnimeCharacter> characters,
-                              List<AnimeCard> similar, List<AnimeSchedule> schedule, String source) {
+                              List<AnimeCard> similar, List<AnimeSchedule> schedule, String source,
+                              String language, Integer broadcastYear, Integer broadcastQuarter) {
+
+        /** 兼容既有详情构造；结构化元数据从卡片读取或保持未知。 */
+        public AnimeDetail(long id, String title, String originalTitle, String type, int year, double score,
+                           String status, String coverUrl, List<String> tags, String updateText,
+                           String summary, boolean isFavorite, List<AnimeCharacter> characters,
+                           List<AnimeCard> similar, List<AnimeSchedule> schedule, String source) {
+            this(id, title, originalTitle, type, year, score, status, coverUrl, tags, updateText,
+                    summary, isFavorite, characters, similar, schedule, source, "", null, null);
+        }
     }
 
     public record HomeSection(String key, String title, List<AnimeCard> anime) {
@@ -70,7 +91,7 @@ public final class AnimeMemoryStore {
 
     private record Entry(long id, String title, String originalTitle, String type, int year, double score,
                          List<String> tags, String updateText, String summary, List<AnimeCharacter> characters,
-                         String coverUrl) {
+                         String coverUrl, String language, Integer broadcastYear, Integer broadcastQuarter) {
     }
 
     /** 静态内存数据容器禁止实例化。 */
@@ -79,30 +100,35 @@ public final class AnimeMemoryStore {
 
     /** 正式内存回退目录：仅保留已导入的《你的名字》和无职转生五个独立篇章。 */
     private static final List<Entry> OFFICIAL_ENTRIES = List.of(
-            officialEntry(127, "你的名字", "君の名は。", "剧场版", 2026, 9.1,
+            officialEntry(127, "你的名字", "君の名は。", "剧场版", 2016, 9.1,
                     List.of("剧场版", "爱情", "奇幻"), "已完结",
                     "在远离大都会的小山村，两个素不相识的少年少女在梦中交换人生，并开始寻找彼此。",
-                    List.of(), "/admin-profile/profile/upload/2026/08/24/anime-cover_20260824100635A046.jpg"),
-            officialEntry(133, "无职转生 · 第一季", "无职转生：到了异世界就拿出真本事", "电视动画", 2026, 9.2,
+                    List.of(), "/admin-profile/profile/upload/2026/08/24/anime-cover_20260824100635A046.jpg",
+                    "ja", 2016, 3),
+            officialEntry(133, "无职转生 · 第一季", "无职转生：到了异世界就拿出真本事", "电视动画", 2021, 9.2,
                     List.of("异世界", "冒险", "成长"), "已完结",
                     "重新开始的人生，终于有机会认真生活并拿出真正的本事。",
-                    List.of(), "/admin-profile/profile/upload/2026/08/24/anime-cover_20260824100607A039.jpg"),
-            officialEntry(136, "无职转生 · 第二季", "无职转生Ⅱ～到了异世界就拿出真本事～", "电视动画", 2026, 9.3,
+                    List.of(), "/admin-profile/profile/upload/2026/08/24/anime-cover_20260824100607A039.jpg",
+                    "ja", 2021, 1),
+            officialEntry(136, "无职转生 · 第二季", "无职转生Ⅱ～到了异世界就拿出真本事～", "电视动画", 2023, 9.3,
                     List.of("异世界", "冒险", "魔法"), "已完结",
                     "鲁迪乌斯继续在异世界前行，面对新的伙伴、选择与成长。",
-                    List.of(), "/admin-profile/profile/upload/2026/08/24/anime-cover_20260824100612A042.jpg"),
-            officialEntry(135, "无职转生 · 第二季 Part.2", "无职转生Ⅱ到了异世界就拿出真本事Part2", "电视动画", 2026, 9.1,
+                    List.of(), "/admin-profile/profile/upload/2026/08/24/anime-cover_20260824100612A042.jpg",
+                    "ja", 2023, 3),
+            officialEntry(135, "无职转生 · 第二季 Part.2", "无职转生Ⅱ到了异世界就拿出真本事Part2", "电视动画", 2024, 9.1,
                     List.of("异世界", "冒险", "剧情"), "已完结",
                     "第二季后半篇章，新的旅程继续展开，重要的命运交汇即将到来。",
-                    List.of(), "/admin-profile/profile/upload/2026/08/24/anime-cover_20260824100611A041.jpg"),
+                    List.of(), "/admin-profile/profile/upload/2026/08/24/anime-cover_20260824100611A041.jpg",
+                    "ja", 2024, 2),
             officialEntry(128, "无职转生 · 第三季", "无职转生Ⅲ 到了异世界就拿出真本事 第三季", "电视动画", 2026, 9.4,
                     List.of("异世界", "冒险", "奇幻"), "周日 21:00 更新",
                     "异世界的新篇章已经开启，鲁迪乌斯将面对更大的舞台和挑战。",
-                    List.of(), "/admin-profile/profile/upload/2026/08/24/anime-cover_20260824100559A034.jpg"),
-            officialEntry(137, "无职转生 · OAD 特别篇", "无职转生：到了异世界就拿出真本事 OAD", "电视动画", 2026, 8.8,
+                    List.of(), "/admin-profile/profile/upload/2026/08/24/anime-cover_20260824100559A034.jpg",
+                    "ja", 2026, null),
+            officialEntry(137, "无职转生 · OAD 特别篇", "无职转生：到了异世界就拿出真本事 OAD", "电视动画", 2022, 8.8,
                     List.of("异世界", "特别篇", "冒险"), "已完结",
                     "无职转生系列特别篇，补充主线旅程中的重要片段。",
-                    List.of(), "/covers/mushoku-oad.svg"));
+                    List.of(), "/covers/mushoku-oad.svg", "ja", 2022, 1));
 
     /** 单元测试专用虚构目录，不参与默认运行和客户端失败回退。 */
     private static final List<Entry> TEST_ENTRIES = List.of(
@@ -196,7 +222,7 @@ public final class AnimeMemoryStore {
         return new AnimeDetail(card.id(), card.title(), card.originalTitle(), card.type(), card.year(),
                 card.score(), "已发布", card.coverUrl(), card.tags(), card.updateText(),
                 card.summaryOf(), false, charactersOf(id), similar, buildSchedule(card),
-                "已导入公开来源");
+                "已导入公开来源", card.language(), card.broadcastYear(), card.broadcastQuarter());
     }
 
     /** 统计两个作品的共同标签数量。 */
@@ -259,20 +285,24 @@ public final class AnimeMemoryStore {
                 ? "/covers/anime-" + entry.id() + ".svg"
                 : entry.coverUrl();
         return new AnimeCard(entry.id(), entry.title(), entry.originalTitle(), entry.type(), entry.year(),
-                entry.score(), "已发布", coverUrl, entry.tags(), entry.updateText());
+                entry.score(), "已发布", coverUrl, entry.tags(), entry.updateText(),
+                entry.language(), entry.broadcastYear(), entry.broadcastQuarter());
     }
 
     /** 构造内部种子项，集中维护作品元数据。 */
     private static Entry entry(long id, String title, String originalTitle, String type, int year, double score,
                                List<String> tags, String updateText, String summary, List<AnimeCharacter> characters) {
-        return new Entry(id, title, originalTitle, type, year, score, tags, updateText, summary, characters, null);
+        return new Entry(id, title, originalTitle, type, year, score, tags, updateText, summary, characters,
+                null, "", null, null);
     }
 
     /** 构造正式作品种子，并绑定该篇章独有的封面地址。 */
     private static Entry officialEntry(long id, String title, String originalTitle, String type, int year,
                                        double score, List<String> tags, String updateText, String summary,
-                                       List<AnimeCharacter> characters, String coverUrl) {
-        return new Entry(id, title, originalTitle, type, year, score, tags, updateText, summary, characters, coverUrl);
+                                       List<AnimeCharacter> characters, String coverUrl, String language,
+                                       Integer broadcastYear, Integer broadcastQuarter) {
+        return new Entry(id, title, originalTitle, type, year, score, tags, updateText, summary, characters,
+                coverUrl, language, broadcastYear, broadcastQuarter);
     }
 
     /** 构造角色种子对象。 */

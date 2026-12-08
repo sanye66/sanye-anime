@@ -37,9 +37,7 @@ import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -86,53 +84,9 @@ public class SanyeSourcePlugin extends Plugin {
     /** 预览请求池：只跑详情页与播放页的抓取解析，不与搜索抢占线程。 */
     private final ExecutorService requests = Executors.newFixedThreadPool(6, SanyeSourcePlugin::daemonThread);
     /** 搜索协调与预览分池，维持两条协调线程，不用增加并发掩盖旧任务积压。 */
-    private final SearchScheduler scheduledSearches = new SearchScheduler();
+    private final SourceSearchScheduler scheduledSearches = new SourceSearchScheduler();
     private final ExecutorService searches = scheduledSearches.pool;
 
-    /** 两条协调线程不变；交互任务优先，替换关键词时连同排队任务一起取消。 */
-    static final class SearchScheduler {
-        private final AtomicLong sequence = new AtomicLong();
-        private final java.util.Set<Job> jobs = ConcurrentHashMap.newKeySet();
-        private final ThreadPoolExecutor pool = new ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS,
-                new PriorityBlockingQueue<>(), SanyeSourcePlugin::daemonThread) {
-            @Override public void execute(Runnable command) {
-                super.execute(command instanceof SearchScheduler.Job ? command
-                        : new Job(false, "", "", command, () -> {}));
-            }
-        };
-        final class Job extends FutureTask<Void> implements Comparable<Job> {
-            final boolean background; final String group, keyword; final long order;
-            final Runnable cancelled;
-            Job(boolean background, String group, String keyword, Runnable task, Runnable cancelled) {
-                super(task, null); this.background = background; this.group = group; this.keyword = keyword;
-                this.cancelled = cancelled; order = sequence.getAndIncrement();
-            }
-            public int compareTo(Job other) {
-                int priority = Boolean.compare(background, other.background);
-                return priority != 0 ? priority : Long.compare(order, other.order);
-            }
-            @Override protected void done() {
-                jobs.remove(this); pool.remove(this);
-                if (isCancelled()) cancelled.run();
-            }
-        }
-        synchronized void submit(boolean background, String group, String keyword, Runnable task, Runnable cancelled) {
-            for (Job job : List.copyOf(jobs)) {
-                if ((!background && job.background)
-                        || (!group.isEmpty() && group.equals(job.group) && !keyword.equals(job.keyword))) job.cancel(true);
-            }
-            Job job = new Job(background, group, keyword, task, cancelled);
-            jobs.add(job);
-            try { pool.execute(job); } catch (RuntimeException failure) { jobs.remove(job); throw failure; }
-        }
-        synchronized void cancel(String group) {
-            for (Job job : List.copyOf(jobs)) if (group.equals(job.group)) job.cancel(true);
-        }
-        synchronized void shutdown() {
-            for (Job job : List.copyOf(jobs)) job.cancel(true);
-            pool.shutdownNow();
-        }
-    }
     /**
      * 搜索入口竞速单独排队：首集媒体探测会长时间占用自己的线程（阻塞式 HTTP 读无法被中断），
      * 若与搜索共用队列，连点两次搜索时后一次会在队列里等到超时，表现为“搜不到”。
@@ -169,6 +123,39 @@ public class SanyeSourcePlugin extends Plugin {
     ExecutorService searchExecutor() { return searches; }
 
     int previewCacheSize() { return previewCache.size(); }
+
+    @PluginMethod
+    public void requestDiagnostics(PluginCall call) {
+        JSObject result = new JSObject();
+        JSObject search = new JSObject();
+        SourceSearchScheduler.Stats stats = scheduledSearches.stats();
+        search.put("queued", stats.queued()); search.put("active", stats.active());
+        search.put("submitted", stats.submitted()); search.put("rejected", stats.rejected());
+        search.put("cancelled", stats.cancelled()); search.put("completed", stats.completed());
+        search.put("averageQueueMs", stats.averageQueueMs()); search.put("maxQueueMs", stats.maxQueueMs());
+        search.put("averageRunMs", stats.averageRunMs()); search.put("maxRunMs", stats.maxRunMs());
+        result.put("search", search);
+        result.put("preview", poolSnapshot(requests));
+        result.put("race", poolSnapshot(searchRace));
+        result.put("hydration", poolSnapshot(hydration));
+        result.put("previewCacheEntries", previewCache.size());
+        call.resolve(result);
+    }
+
+    private static JSObject poolSnapshot(ExecutorService pool) {
+        JSObject result = new JSObject();
+        if (pool instanceof ThreadPoolExecutor executor) {
+            result.put("queued", executor.getQueue().size());
+            result.put("active", executor.getActiveCount());
+            result.put("poolSize", executor.getPoolSize());
+            result.put("largestPoolSize", executor.getLargestPoolSize());
+            result.put("completedTasks", executor.getCompletedTaskCount());
+            result.put("shutdown", executor.isShutdown());
+        } else {
+            result.put("unknown", true);
+        }
+        return result;
+    }
 
     /**
      * 提交请求任务，并把「线程池已回收」也变成一次明确的错误回调（VQ-62）。
@@ -586,7 +573,11 @@ public class SanyeSourcePlugin extends Plugin {
                 if (!"https".equalsIgnoreCase(playback.getScheme()) || playback.getHost() == null || playback.getUserInfo() != null) continue;
                 String resource = (playback.getPath() == null ? "" : playback.getPath()) + (playback.getQuery() == null ? "" : "?" + playback.getQuery());
                 String mime = resource.matches("(?i).*\\.m3u8(?:$|[^\\w]).*") || resource.matches("(?i).*[?&](?:format|type)=(?:hls|m3u8)(?:&|$).*")
-                    ? "application/vnd.apple.mpegurl" : resource.matches("(?i).*\\.mp4(?:$|[^\\w]).*") ? "video/mp4" : "";
+                    ? "application/vnd.apple.mpegurl"
+                    : resource.matches("(?i).*\\.mpd(?:$|[^\\w]).*") ? "application/dash+xml"
+                    : resource.matches("(?i).*\\.mp4(?:$|[^\\w]).*") ? "video/mp4"
+                    : resource.matches("(?i).*\\.webm(?:$|[^\\w]).*") ? "video/webm"
+                    : resource.matches("(?i).*\\.mkv(?:$|[^\\w]).*") ? "video/x-matroska" : "";
                 // 来源常用不带后缀的 CDN 路由地址；校验不再要求后缀像媒体，交给播放器决定成败。
                 current.add(new PreviewEpisode(sourceUrl, "当前播放页", sourceUrl, playback.toString(), mime, "main"));
                 break;
@@ -712,7 +703,11 @@ public class SanyeSourcePlugin extends Plugin {
                     String resource = (uri.getPath() == null ? "" : uri.getPath()) + (uri.getQuery() == null ? "" : "?" + uri.getQuery());
                     if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) continue;
                     String mime = resource.matches("(?i).*\\.m3u8(?:$|[^\\w]).*") || resource.matches("(?i).*[?&](?:format|type)=(?:hls|m3u8)(?:&|$).*")
-                        ? "application/vnd.apple.mpegurl" : resource.matches("(?i).*\\.mp4(?:$|[^\\w]).*") ? "video/mp4" : "";
+                        ? "application/vnd.apple.mpegurl"
+                        : resource.matches("(?i).*\\.mpd(?:$|[^\\w]).*") ? "application/dash+xml"
+                        : resource.matches("(?i).*\\.mp4(?:$|[^\\w]).*") ? "video/mp4"
+                        : resource.matches("(?i).*\\.webm(?:$|[^\\w]).*") ? "video/webm"
+                        : resource.matches("(?i).*\\.mkv(?:$|[^\\w]).*") ? "video/x-matroska" : "";
                     String label = firstNonBlank(stringField(object, "name"), stringField(object, "subTitle"), "线路 " + index);
                     String id = firstNonBlank(stringField(object, "id"), String.valueOf(index));
                     if (lines.stream().noneMatch(line -> line.playbackUrl().equals(decoded))) lines.add(new PreviewEpisode(sourceUrl, trim(label, 80), sourceUrl, decoded, mime, id));

@@ -2,9 +2,59 @@ package com.sanye.sanye_anime;
 
 import org.junit.Test;
 import com.google.gson.*;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import static org.junit.Assert.*;
 
 public class SubscriptionSourceEngineTest {
+    @Test public void restrictedJsonApiSearchesAndBuildsDirectEpisodes() throws Exception {
+        String content = """
+            {"exportedMediaSourceDataList":{"mediaSources":[{"factoryId":"web-json-api","version":1,
+              "arguments":{"name":"API 来源","apiConfig":{
+                "searchUrl":"https://api.example/search?q={keyword}",
+                "listPath":"$.data[*]","namePath":"$.name","sourcePath":"$.detail",
+                "sourceTemplate":"https://chapters.example/{source}",
+                "episodesPath":"$.episodes[*]","episodeNamePath":"$.name","playbackPath":"$.media",
+                "coverPath":"$.cover"}}}]}}
+            """;
+        var reads = new java.util.ArrayList<String>();
+        var engine = new SubscriptionSourceEngine(url -> {
+            reads.add(url);
+            if (url.startsWith("https://api.example/search")) {
+                return "{\"data\":[{\"name\":\"API 作品\",\"detail\":\"one\",\"cover\":\"https://img.example/a.jpg\"}]}";
+            }
+            if (url.equals("https://chapters.example/one")) {
+                return "{\"cover\":\"https://img.example/a.jpg\",\"episodes\":[{\"name\":\"第 1 集\",\"media\":\"https://media.example/1.m3u8\"}]}";
+            }
+            throw new java.io.IOException("不应读取其他地址");
+        }, host -> new java.net.InetAddress[]{java.net.InetAddress.getByName("8.8.8.8")});
+        JsonObject result = engine.search(content, "测试");
+        JsonObject hit = result.getAsJsonArray("hits").get(0).getAsJsonObject();
+        assertEquals("API 作品", hit.get("title").getAsString());
+        assertEquals("https://chapters.example/one", hit.get("sourceUrl").getAsString());
+        assertEquals(0, hit.get("sourceIndex").getAsInt());
+        JsonObject preview = engine.preview(content, hit.get("sourceUrl").getAsString(), 0);
+        JsonObject episode = preview.getAsJsonArray("episodes").get(0).getAsJsonObject();
+        assertEquals("https://media.example/1.m3u8", episode.get("playbackUrl").getAsString());
+        assertEquals("application/vnd.apple.mpegurl", episode.get("mimeType").getAsString());
+        JsonObject capability = engine.capabilities(content).getAsJsonArray("sources").get(0).getAsJsonObject();
+        assertTrue(capability.get("search").getAsBoolean());
+        assertEquals("direct", capability.get("playback").getAsString());
+        int before = reads.size();
+        assertThrows(IllegalArgumentException.class,
+                () -> engine.preview(content, "https://attacker.example/one", 0));
+        assertEquals("跨源详情不得触发请求", before, reads.size());
+    }
+
+    @Test public void restrictedJsonPathRejectsExpressionsPrototypeFieldsAndDeepAccess() {
+        JsonElement root = JsonParser.parseString("{\"data\":[{\"name\":\"one\"}]}");
+        assertEquals("one", SubscriptionSourceEngine.restrictedPath(root, "$.data[0].name").get(0).getAsString());
+        for (String expression : new String[]{"$..name", "$.data[?(@.name)]", "$.__proto__.name",
+                "$.data[999999999999999999999]", "$" + ".data".repeat(33)}) {
+            assertThrows(IllegalArgumentException.class, () -> SubscriptionSourceEngine.restrictedPath(root, expression));
+        }
+    }
+
     @Test public void selectedRuleFetchesOnlyItsOriginalArrayIndex() throws Exception {
         JsonObject root = JsonParser.parseString(config("a", "no-channel")).getAsJsonObject();
         JsonArray sources = root.getAsJsonObject("exportedMediaSourceDataList").getAsJsonArray("mediaSources");
@@ -61,6 +111,15 @@ public class SubscriptionSourceEngineTest {
                     host -> new java.net.InetAddress[]{java.net.InetAddress.getByName("8.8.8.8")});
             assertEquals(address, engine.resolve(config("a", "no-channel"), "https://example.com/play").get("playbackUrl").getAsString());
         }
+    }
+
+    @Test public void dashManifestFromStaticPlayerKeepsDashMimeAndIdentity() throws Exception {
+        String html = "<script>var player_aaaa={url:'https:\\/\\/media.example.com\\/manifest.mpd?token=a'};</script>";
+        SubscriptionSourceEngine engine = new SubscriptionSourceEngine(url -> html,
+                host -> new java.net.InetAddress[]{java.net.InetAddress.getByName("8.8.8.8")});
+        JsonObject playback = engine.resolve(config("a", "no-channel"), "https://example.com/play");
+        assertEquals("https://media.example.com/manifest.mpd?token=a", playback.get("playbackUrl").getAsString());
+        assertEquals("application/dash+xml", playback.get("mimeType").getAsString());
     }
 
     @Test public void cancellingRealBlockedSocketsReleasesAllFourNetworkSlots() throws Exception {
@@ -152,6 +211,26 @@ public class SubscriptionSourceEngineTest {
         assertEquals("https://img.example.com/card.jpg", hit.get("coverUrl").getAsString());
         assertTrue(hit.get("responseMs").getAsLong() >= 0);
         assertEquals("https://img.example.com/poster.jpg", engine.preview(config("a", "no-channel"), "https://example.com/work/1").get("coverUrl").getAsString());
+    }
+
+    @Test public void knownChineseAliasIsSearchedBeforeTheOriginalKeyword() throws Exception {
+        var requested = new java.util.ArrayList<String>();
+        var engine = new SubscriptionSourceEngine(url -> {
+            requested.add(url);
+            return "<h2><a href='/p/1'>我的青春恋爱物语果然有问题<img src='/cover.jpg'></a></h2>";
+        });
+        JsonObject result = engine.search(config("a", "no-channel"), "春物");
+        assertEquals(2, requested.size());
+        assertTrue(requested.get(0).contains(URLEncoder.encode("我的青春恋爱物语果然有问题", StandardCharsets.UTF_8)));
+        assertTrue(requested.get(1).contains(URLEncoder.encode("春物", StandardCharsets.UTF_8)));
+        assertEquals(1, result.getAsJsonArray("hits").size());
+        assertEquals("https://example.com/cover.jpg",
+                result.getAsJsonArray("hits").get(0).getAsJsonObject().get("coverUrl").getAsString());
+    }
+
+    @Test public void registeredPinyinAliasExpandsToTheCanonicalTitle() {
+        assertEquals(java.util.List.of("无职转生", "wzzs"), SourceSearchAliases.expand("wzzs"));
+        assertEquals(java.util.List.of("你的名字", "nidemingzi"), SourceSearchAliases.expand("nidemingzi"));
     }
     @Test public void sharedAncestorDoesNotLendAnotherWorksCoverAndLazySourceIsSupported() throws Exception {
         SubscriptionSourceEngine engine = new SubscriptionSourceEngine(url -> "<section><h2><a href='/work/1'>无图作品</a></h2><h2><a href='/work/2'>另一作品</a></h2><img src='https://img.example.com/other.jpg'></section><article><h2><a href='/work/3'>懒加载作品</a></h2><img data-lazy-src='https://img.example.com/lazy.jpg'></article>");

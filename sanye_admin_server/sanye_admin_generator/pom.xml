@@ -15,6 +15,10 @@
         generator代码生成
     </description>
 
+    <properties>
+        <jacoco.min.ratio>0.09</jacoco.min.ratio>
+    </properties>
+
     <dependencies>
 
         <!-- velocity代码生成使用模板 -->
@@ -32,7 +36,13 @@
         <!-- 阿里数据库连接池 -->
         <dependency>
             <groupId>com.alibaba</groupId>
-            <artifactId>druid-spring-boot-3-starter</artifactId>
+            <artifactId>druid-spring-boot-4-starter</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
 
     </dependencies>

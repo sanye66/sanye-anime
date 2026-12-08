@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
 export type DownloadState = 'queued' | 'downloading' | 'completed' | 'failed' | 'cancelled'
+export type DownloadMimeType = 'video/mp4' | 'application/x-mpegURL' | 'application/vnd.apple.mpegurl' | 'application/dash+xml'
 export interface DownloadItem {
   id: string
   title: string
@@ -11,7 +12,8 @@ export interface DownloadItem {
   createdAt: number
   position: number
   duration: number
-  mimeType: 'video/mp4'
+  mimeType: DownloadMimeType
+  kind: 'file' | 'hls' | 'dash'
 }
 export interface OfflinePlaybackItem {
   id: string
@@ -20,22 +22,36 @@ export interface OfflinePlaybackItem {
   title: string
   position: number
   duration: number
-  mimeType: 'video/mp4'
+  mimeType: DownloadMimeType
 }
 export interface DownloadSnapshot {
   items: DownloadItem[]
   usedBytes: number
   maxStorageBytes: number
   maxFileBytes: number
+  disk?: {
+    fileTasksBytes: number
+    streamCacheBytes: number
+    streamQueueBytes: number
+    reservedBytes: number
+    maxBytes: number
+  }
+  reconciliation?: {
+    queueStreams: number
+    indexEntries: number
+    missingIndexEntries: number
+    orphanIndexEntries: number
+    cacheKeys: number
+  }
 }
 interface DownloadPlugin {
   list(): Promise<DownloadSnapshot>
   resume(): Promise<DownloadSnapshot>
-  enqueue(options: { url: string; title: string }): Promise<DownloadSnapshot>
+  enqueue(options: { url: string; title: string; mimeType: DownloadMimeType }): Promise<DownloadSnapshot>
   cancel(options: { id: string }): Promise<DownloadSnapshot>
   retry(options: { id: string }): Promise<DownloadSnapshot>
   remove(options: { id: string; confirmed: boolean }): Promise<DownloadSnapshot>
-  play(options: { id: string }): Promise<{ id: string; path: string; title: string; position: number; duration: number; mimeType: 'video/mp4' }>
+  play(options: { id: string }): Promise<{ id: string; path: string; title: string; position: number; duration: number; mimeType: DownloadMimeType }>
   recordProgress(options: { id: string; position: number; duration: number }): Promise<void>
 }
 const nativeDownloads = registerPlugin<DownloadPlugin>('SanyeDownload')
@@ -52,14 +68,24 @@ export function downloadsAvailable() { return Capacitor.isNativePlatform() && Ca
 function requireNative() {
   if (!downloadsAvailable()) throw new Error('离线下载仅在已安装的安卓应用中可用')
 }
-export function validateDownloadUrl(value: string) {
+export function validateDownloadUrl(value: string, mimeType: DownloadMimeType = 'video/mp4') {
   let url: URL
-  try { url = new URL(value) } catch { throw new Error('请输入完整的 HTTPS MP4 直链') }
+  try { url = new URL(value) } catch { throw new Error('请输入完整的 HTTPS 媒体清单或 MP4 直链') }
   if (value.length > 4096 || url.protocol !== 'https:' || url.username || url.password || url.hash
-    || url.port && url.port !== '443' || !url.pathname.toLowerCase().endsWith('.mp4')) {
-    throw new Error('仅支持公网 HTTPS MP4 直链，暂不支持 HLS、DASH 或解析页')
+    || url.port && url.port !== '443') {
+    throw new Error('仅支持公网 HTTPS 媒体地址')
+  }
+  if (mimeType === 'video/mp4' && !url.pathname.toLowerCase().endsWith('.mp4')) throw new Error('MP4 下载地址需要以 .mp4 结尾')
+  if (!['video/mp4', 'application/x-mpegURL', 'application/vnd.apple.mpegurl', 'application/dash+xml'].includes(mimeType)) {
+    throw new Error('离线下载仅支持 MP4、HLS 和 DASH')
   }
   return value
+}
+export function downloadMimeTypeForUrl(value: string): DownloadMimeType {
+  const path = (() => { try { return new URL(value).pathname.toLowerCase() } catch { return '' } })()
+  if (path.endsWith('.m3u8')) return 'application/x-mpegURL'
+  if (path.endsWith('.mpd')) return 'application/dash+xml'
+  return 'video/mp4'
 }
 export const androidDownloads = {
   async list() { requireNative(); return withDownloadTimeout(nativeDownloads.list(), '读取下载状态') },
@@ -73,11 +99,11 @@ export const androidDownloads = {
     }
     return resumeRequest
   },
-  async enqueue(url: string, title: string) {
+  async enqueue(url: string, title: string, mimeType: DownloadMimeType = 'video/mp4') {
     requireNative()
-    validateDownloadUrl(url)
+    validateDownloadUrl(url, mimeType)
     if (!title.trim() || title.length > 200) throw new Error('请填写不超过 200 字的下载名称')
-    return withDownloadTimeout(nativeDownloads.enqueue({ url, title: title.trim() }), '加入下载队列')
+    return withDownloadTimeout(nativeDownloads.enqueue({ url, title: title.trim(), mimeType }), '加入下载队列')
   },
   async cancel(id: string) { requireNative(); return withDownloadTimeout(nativeDownloads.cancel({ id }), '取消下载') },
   async retry(id: string) { requireNative(); return withDownloadTimeout(nativeDownloads.retry({ id }), '重新下载') },
@@ -96,7 +122,7 @@ export const androidDownloads = {
   async play(id: string): Promise<OfflinePlaybackItem> {
     requireNative()
     const result = await withDownloadTimeout(nativeDownloads.play({ id }), '读取本地播放地址')
-    if (!result.path.startsWith('file:///')) throw new Error('本地下载文件地址无效')
+    if (!result.path.startsWith('file:///') && !result.path.startsWith('sanye-cache://')) throw new Error('本地下载地址无效')
     return { id: result.id || id, url: Capacitor.convertFileSrc(result.path), nativeUrl: result.path, title: result.title,
       position: result.position || 0, duration: result.duration || 0, mimeType: result.mimeType || 'video/mp4' }
   },

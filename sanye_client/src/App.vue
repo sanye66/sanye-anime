@@ -51,8 +51,16 @@ function toggleTheme() {
   theme.value = theme.value === 'dark' ? 'light' : 'dark'
 }
 
-/** 判断导航项是否匹配当前路由，支持业务子路由高亮。 */
-const isActive = (path: string) => route.path === path || (path !== '/' && route.path.startsWith(path))
+/** 搜索和作品详情属于番剧发现流程，统一归属到番剧仓库。 */
+const navigationPath = computed(() => (
+  route.path === '/search' || route.path.startsWith('/anime/')
+    ? '/anime-repository'
+    : route.path
+))
+/** 判断导航项是否匹配当前业务入口，支持子路由高亮。 */
+const isActive = (path: string) => (
+  navigationPath.value === path || (path !== '/' && navigationPath.value.startsWith(`${path}/`))
+)
 const pageTitle = computed(() => (route.meta.title as string | undefined) ?? 'sanye_anime')
 function goBack() {
   const previous = router.options.history.state.back
@@ -67,6 +75,7 @@ watch(() => route.query.keyword, value => { searchKeyword.value = typeof value =
 
 watch(() => route.fullPath, async () => {
   await nextTick()
+  document.title = `${pageTitle.value} · sanye_anime`
   mainPanel.value?.focus({ preventScroll: true })
 })
 
@@ -83,10 +92,12 @@ function warmRoute(path: string) {
 }
 
 /** 捕获所有内部链接的意图，让作品卡片等内容入口也能提前加载页面代码。 */
-function warmInternalLink(event: Event) {
+function warmInternalLink(event: PointerEvent | FocusEvent) {
   if (!(event.target instanceof Element)) return
   const link = event.target.closest<HTMLAnchorElement>('a[href]')
   if (!link) return
+  if (event.type === 'pointerover' && event.relatedTarget instanceof Node && link.contains(event.relatedTarget)) return
+  if (link.hasAttribute('download') || link.target === '_blank') return
   const url = new URL(link.href, window.location.href)
   if (url.origin !== window.location.origin) return
   prefetchRoute(`${url.pathname}${url.search}`)
@@ -97,8 +108,30 @@ function focusSearch() {
   document.querySelector<HTMLInputElement>('.topbar-search input')?.focus()
 }
 
+const focusableSelector = [
+  'a[href]', 'button:not([disabled])', 'input:not([disabled])', 'select:not([disabled])',
+  'textarea:not([disabled])', '[tabindex]:not([tabindex="-1"])',
+].join(',')
+
+/** 原生 dialog 没有内建焦点循环；统一把 Tab/Shift+Tab 留在当前弹窗内。 */
+function trapDialogFocus(event: KeyboardEvent) {
+  if (event.key !== 'Tab') return
+  const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')
+  if (!dialog) return
+  const focusable = [...dialog.querySelectorAll<HTMLElement>(focusableSelector)]
+    .filter(element => element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden')
+  if (!focusable.length) { event.preventDefault(); dialog.focus(); return }
+  const first = focusable[0], last = focusable[focusable.length - 1]
+  if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+    event.preventDefault(); last.focus()
+  } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+    event.preventDefault(); first.focus()
+  }
+}
+
 /** 处理 Cmd/Ctrl+K 搜索快捷键。 */
 function onKeydown(event: KeyboardEvent) {
+  trapDialogFocus(event)
   if (document.querySelector('dialog[open]')) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault()
@@ -132,9 +165,13 @@ onUnmounted(() => {
       <span class="sky-star client-star-one"></span>
       <span class="sky-star client-star-two"></span>
       <span class="sky-star client-star-three"></span>
+    </div>
+    <div class="client-meteor-layer" aria-hidden="true">
       <span class="client-meteor meteor-one"></span>
       <span class="client-meteor meteor-two"></span>
       <span class="client-meteor meteor-three"></span>
+      <span class="client-meteor meteor-four"></span>
+      <span class="client-meteor meteor-five"></span>
     </div>
 
     <aside class="sidebar">
@@ -155,6 +192,7 @@ onUnmounted(() => {
           :key="item.path"
           :to="item.path"
           :aria-label="item.label"
+          :aria-current="isActive(item.path) ? 'page' : undefined"
           :title="collapsed ? item.label : undefined"
           class="nav-item"
           :class="{ 'is-active': isActive(item.path) }"
@@ -183,8 +221,12 @@ onUnmounted(() => {
         </div>
         <div class="topbar-actions">
           <form class="topbar-search" role="search" @submit.prevent="submitSearch">
-            <span class="topbar-search-icon" aria-hidden="true">⌕</span>
+            <svg class="topbar-search-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="10.8" cy="10.8" r="6.4" />
+              <path d="m15.7 15.7 4.1 4.1" />
+            </svg>
             <input v-model="searchKeyword" aria-label="全局搜索" placeholder="搜索作品" maxlength="50" />
+            <kbd aria-hidden="true">Ctrl K</kbd>
             <button type="submit" class="search-submit" aria-label="提交全局搜索" title="搜索" :disabled="!searchKeyword.trim()">搜索</button>
           </form>
           <button
@@ -200,12 +242,12 @@ onUnmounted(() => {
           </button>
           <template v-if="auth.loggedIn">
             <span class="user-name">{{ auth.user?.nickname ?? '用户' }}</span>
-            <button class="avatar-button" type="button" title="个人中心" @click="void router.push('/mine')">
+            <button class="avatar-button" type="button" title="个人中心" aria-label="进入个人中心" @click="void router.push('/mine')">
               {{ auth.user?.nickname?.slice(0, 1) ?? '林' }}
             </button>
-            <button class="logout-button" type="button" title="退出登录" @click="void logout()">退出</button>
+            <button class="logout-button" type="button" title="退出登录" aria-label="退出登录" @click="void logout()">退出</button>
           </template>
-          <button v-else-if="!desktopMode" class="profile-button" type="button" @click="auth.loginRedirect()">登录</button>
+          <button v-else-if="!desktopMode" class="profile-button" type="button" aria-label="登录账号" @click="auth.loginRedirect()">登录</button>
         </div>
       </header>
       <RouterView v-slot="{ Component }">

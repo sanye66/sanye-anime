@@ -34,6 +34,8 @@ const networkWaiters: { url: string; visible: boolean; resume: () => void }[] = 
 let networkActive = 0
 let generation = 0
 let writes: Promise<unknown> = Promise.resolve()
+let objectUrlsCreated = 0
+let objectUrlsReleased = 0
 
 // 保守地排除所有 IP 字面量及本地名称；DNS 重绑定防护仍需原生网络层。
 export function cacheableCoverUrl(value: string): string | undefined {
@@ -68,8 +70,9 @@ function serialize<T>(action: () => Promise<T>): Promise<T> {
 }
 
 async function readBounded(response: Response): Promise<Blob | undefined> {
-  const type = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() ?? ''
-  if (!response.ok || !imageTypes.has(type) || Number(response.headers.get('content-length')) > COVER_CACHE_LIMITS.imageBytes) return undefined
+  const declared = normalizeImageMime(response.headers.get('content-type'))
+  if (!response.ok || (declared && !imageTypes.has(declared))
+    || Number(response.headers.get('content-length')) > COVER_CACHE_LIMITS.imageBytes) return undefined
   if (!response.body) return undefined
   const reader = response.body.getReader()
   const chunks: Uint8Array[] = []
@@ -84,15 +87,29 @@ async function readBounded(response: Response): Promise<Blob | undefined> {
     }
   } finally { reader.releaseLock() }
   if (!size) return undefined
-  const blob = new Blob(chunks, { type })
-  const head = new Uint8Array(await blob.slice(0, 32).arrayBuffer())
-  const ascii = (start: number, end: number) => String.fromCharCode(...head.slice(start, end))
-  const valid = type === 'image/png' ? [137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => head[i] === byte)
-    : type === 'image/jpeg' ? head[0] === 255 && head[1] === 216 && head[2] === 255
-    : type === 'image/gif' ? ['GIF87a', 'GIF89a'].includes(ascii(0, 6))
-    : type === 'image/webp' ? ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP'
-    : ascii(4, 8) === 'ftyp' && /avif|avis/.test(ascii(8, 32))
-  return valid ? blob : undefined
+  const bytes = new Uint8Array(size)
+  let offset = 0
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+  const detected = detectImageMime(bytes)
+  if (!detected || (declared && declared !== detected)) return undefined
+  return new Blob([bytes], { type: detected })
+}
+
+function normalizeImageMime(value: string | null): string {
+  const type = value?.split(';')[0]?.trim().toLowerCase() ?? ''
+  if (type === 'image/jpg' || type === 'image/pjpeg') return 'image/jpeg'
+  if (type === 'application/octet-stream' || type === 'binary/octet-stream') return ''
+  return type
+}
+
+function detectImageMime(bytes: Uint8Array): string {
+  const ascii = (start: number, end: number) => String.fromCharCode(...bytes.slice(start, end))
+  if ([137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte)) return 'image/png'
+  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'image/jpeg'
+  if (['GIF87a', 'GIF89a'].includes(ascii(0, 6))) return 'image/gif'
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp'
+  if (ascii(4, 8) === 'ftyp' && /avif|avis/.test(ascii(8, 32))) return 'image/avif'
+  return ''
 }
 
 async function loadBlob(url: string, epoch: number, visible: boolean): Promise<Blob | undefined> {
@@ -174,8 +191,14 @@ function coverSource(value: string, blob?: Blob): CoverSource {
   if (!blob) return fallback
   try {
     const src = URL.createObjectURL(blob)
+    objectUrlsCreated += 1
     let released = false
-    return { src, cached: true, release: () => { if (!released) { released = true; URL.revokeObjectURL(src) } } }
+    return { src, cached: true, release: () => {
+      if (released) return
+      released = true
+      objectUrlsReleased += 1
+      URL.revokeObjectURL(src)
+    } }
   } catch { return fallback }
 }
 
@@ -203,17 +226,31 @@ export async function getCoverSource(value: string): Promise<CoverSource> {
   return coverSource(value, blob)
 }
 
-export async function getCoverCacheStats(): Promise<{ entries: number; bytes: number; available: boolean }> {
-  if (!storageAvailable()) return { entries: 0, bytes: 0, available: false }
+export async function getCoverCacheStats(): Promise<{
+  entries: number
+  bytes: number
+  available: boolean
+  pending: number
+  objectUrlsCreated: number
+  objectUrlsReleased: number
+  objectUrlsOutstanding: number
+}> {
+  const counters = {
+    pending: pending.size,
+    objectUrlsCreated,
+    objectUrlsReleased,
+    objectUrlsOutstanding: Math.max(0, objectUrlsCreated - objectUrlsReleased),
+  }
+  if (!storageAvailable()) return { entries: 0, bytes: 0, available: false, ...counters }
   try {
     return await serialize(async () => {
       const cache = await caches.open(COVER_CACHE_NAME)
       const keys = await cache.keys()
       let bytes = 0
       for (const key of keys) bytes += Number((await cache.match(key))?.headers.get('content-length')) || 0
-      return { entries: keys.length, bytes, available: true }
+      return { entries: keys.length, bytes, available: true, ...counters }
     })
-  } catch { return { entries: 0, bytes: 0, available: false } }
+  } catch { return { entries: 0, bytes: 0, available: false, ...counters } }
 }
 
 export async function clearCoverCache(): Promise<boolean> {

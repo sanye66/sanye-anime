@@ -57,6 +57,56 @@ public class SanyeCatalogPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void databaseDiagnostics(PluginCall call) {
+        try {
+            SQLiteDatabase db = database.getReadableDatabase();
+            JSObject result = new JSObject();
+            result.put("journalMode", pragmaText(db, "PRAGMA journal_mode"));
+            result.put("pageCount", pragmaLong(db, "PRAGMA page_count"));
+            result.put("pageSize", pragmaLong(db, "PRAGMA page_size"));
+            result.put("freePages", pragmaLong(db, "PRAGMA freelist_count"));
+            result.put("busyTimeoutMs", pragmaLong(db, "PRAGMA busy_timeout"));
+            JSArray plans = new JSArray();
+            plans.put(queryPlan(db, "SELECT id FROM saved_media ORDER BY updated_at DESC, id DESC"));
+            plans.put(queryPlan(db, "SELECT id FROM watch_history ORDER BY updated_at DESC, media_url ASC, episode_id ASC, line_id ASC"));
+            plans.put(queryPlan(db, "SELECT id FROM saved_media WHERE title = 'probe'"));
+            result.put("queryPlans", plans);
+            JSObject files = new JSObject();
+            files.put("databaseBytes", new java.io.File(db.getPath()).length());
+            files.put("walBytes", new java.io.File(db.getPath() + "-wal").length());
+            files.put("shmBytes", new java.io.File(db.getPath() + "-shm").length());
+            result.put("files", files);
+            call.resolve(result);
+        } catch (Exception failure) {
+            call.reject("本地数据库诊断失败", "E_CATALOG_DIAGNOSTICS", failure);
+        }
+    }
+
+    private static String pragmaText(SQLiteDatabase db, String sql) {
+        try (Cursor row = db.rawQuery(sql, null)) {
+            return row.moveToFirst() ? row.getString(0) : "";
+        }
+    }
+
+    private static long pragmaLong(SQLiteDatabase db, String sql) {
+        try (Cursor row = db.rawQuery(sql, null)) {
+            return row.moveToFirst() ? row.getLong(0) : -1;
+        }
+    }
+
+    private static String queryPlan(SQLiteDatabase db, String sql) {
+        StringBuilder result = new StringBuilder();
+        try (Cursor row = db.rawQuery("EXPLAIN QUERY PLAN " + sql, null)) {
+            int detail = row.getColumnIndexOrThrow("detail");
+            while (row.moveToNext()) {
+                if (result.length() > 0) result.append(" | ");
+                result.append(row.getString(detail));
+            }
+        }
+        return result.toString();
+    }
+
+    @PluginMethod
     public void list(PluginCall call) {
         // 只关游标，不关数据库：getReadableDatabase() 返回的是帮助器缓存的那一个实例，
         // 用 try-with-resources 关掉它会让每次读取都重开连接并丢掉页缓存。
@@ -659,6 +709,7 @@ public class SanyeCatalogPlugin extends Plugin {
     static boolean validSetting(String key, Object value) {
         if ("theme".equals(key)) return value instanceof String && ("system".equals(value) || "light".equals(value) || "dark".equals(value));
         if ("autoPlay".equals(key)) return value instanceof Boolean;
+        if ("backgroundPlayback".equals(key)) return value instanceof Boolean;
         if ("playbackRate".equals(key)) return value instanceof Number && Double.isFinite(((Number) value).doubleValue())
             && ((Number) value).doubleValue() >= 0.5 && ((Number) value).doubleValue() <= 2.0;
         // 画质与帧率档位只接受菜单里存在的值：安卓端画质开放性能/均衡/锐化三档
@@ -685,6 +736,7 @@ public class SanyeCatalogPlugin extends Plugin {
         JSObject settings = new JSObject();
         settings.put("theme", "system");
         settings.put("autoPlay", false);
+        settings.put("backgroundPlayback", false);
         settings.put("playbackRate", 1.0);
         settings.put("qualityProfile", "off");
         settings.put("frameTarget", "off");
@@ -695,6 +747,7 @@ public class SanyeCatalogPlugin extends Plugin {
                 String value = rows.getString(rows.getColumnIndexOrThrow("value"));
                 if ("theme".equals(key) && validSetting(key, value)) settings.put(key, value);
                 else if ("autoPlay".equals(key) && ("true".equals(value) || "false".equals(value))) settings.put(key, Boolean.parseBoolean(value));
+                else if ("backgroundPlayback".equals(key) && ("true".equals(value) || "false".equals(value))) settings.put(key, Boolean.parseBoolean(value));
                 else if ("qualityProfile".equals(key) && validSetting(key, value)) settings.put(key, value);
                 else if ("frameTarget".equals(key) && validSetting(key, value)) settings.put(key, value);
                 else if ("playbackRate".equals(key)) {
@@ -844,6 +897,14 @@ public class SanyeCatalogPlugin extends Plugin {
 
         CatalogDatabase(android.content.Context context) {
             super(context, "sanye_catalog.db", null, DATABASE_VERSION);
+        }
+
+        @Override
+        public void onConfigure(SQLiteDatabase db) {
+            super.onConfigure(db);
+            db.setForeignKeyConstraintsEnabled(true);
+            db.execSQL("PRAGMA busy_timeout=5000");
+            if (!db.enableWriteAheadLogging()) Log.w(TAG, "本地片库未启用 WAL，继续使用默认日志模式");
         }
 
         @Override

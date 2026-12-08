@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.sanye.admin.common.annotation.DataScope;
 import com.sanye.admin.common.constant.UserConstants;
 import com.sanye.admin.common.core.domain.entity.SysRole;
+import com.sanye.admin.common.core.redis.LoginSessionRevoker;
 import com.sanye.admin.common.exception.ServiceException;
 import com.sanye.admin.common.utils.SecurityUtils;
 import com.sanye.admin.common.utils.StringUtils;
@@ -34,6 +35,9 @@ public class SysRoleServiceImpl implements ISysRoleService
 {
     @Autowired
     private SysRoleMapper roleMapper;
+
+    @Autowired
+    private LoginSessionRevoker loginSessionRevoker;
 
     @Autowired
     private SysRoleMenuMapper roleMenuMapper;
@@ -249,7 +253,7 @@ public class SysRoleServiceImpl implements ISysRoleService
     public int updateRole(SysRole role)
     {
         // 修改角色信息
-        roleMapper.updateRole(role);
+        loginSessionRevoker.revokeDisabledRole(role, roleMapper.updateRole(role));
         // 删除角色与菜单关联
         roleMenuMapper.deleteRoleMenuByRoleId(role.getRoleId());
         return insertRoleMenu(role);
@@ -264,7 +268,7 @@ public class SysRoleServiceImpl implements ISysRoleService
     @Override
     public int updateRoleStatus(SysRole role)
     {
-        return roleMapper.updateRole(role);
+        return loginSessionRevoker.revokeDisabledRole(role, roleMapper.updateRole(role));
     }
 
     /**
@@ -278,7 +282,7 @@ public class SysRoleServiceImpl implements ISysRoleService
     public int authDataScope(SysRole role)
     {
         // 修改角色信息
-        roleMapper.updateRole(role);
+        loginSessionRevoker.revokeDisabledRole(role, roleMapper.updateRole(role));
         // 删除角色与部门关联
         roleDeptMapper.deleteRoleDeptByRoleId(role.getRoleId());
         // 新增角色和部门信息（数据权限）

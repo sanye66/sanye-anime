@@ -139,8 +139,10 @@ test('refresh alignment keeps submissions on the display boundary at 60Hz and re
         assert.ok(window.submittedFrames > 0, `${item.key}: submissions must be recorded`)
         assert.ok(window.observedFrames > 0, `${item.key}: observable presentation must be recorded`)
         assert.equal(window.physical, 'unverified')
-        assert.ok(window.observedFrames <= window.submittedFrames + 2,
-          `${item.key}: observable presentation cannot exceed submissions`)
+        // 页面的 rAF 窗口与 Worker 的统计窗口不是同一时间边界，允许约 5 帧/83ms 的采样偏差；
+        // 超过这个范围才说明呈现计数失真。
+        assert.ok(window.observedFrames <= window.submittedFrames + 5,
+          `${item.key}: observable presentation cannot exceed submissions by more than one sampling boundary`)
       }
       const refresh = Math.max(...windows.map(window => window.refreshHz))
       if (declaredHz) assert.ok(Math.abs(refresh - declaredHz) <= declaredHz * 0.05,

@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { createServer } = require('node:http')
-const { readFile } = require('node:fs/promises')
+const { mkdir, readFile } = require('node:fs/promises')
 const path = require('node:path')
 const { chromium } = require('playwright')
 
@@ -13,6 +13,7 @@ const SOURCE_PAGE = 'https://www.yhdmtv.cc/v/7880/155'
 const DEAD_LINE = 'https://v8.qrssv.com/202402/17/Y8tNx6L5UV1/video/index.m3u8'
 /** 同一部作品的另一种详情形态：编号与随包主来源 `/p/65395/153/0` 相同。 */
 const PRIMARY_FORM_PAGE = 'https://www.yhdmtv.cc/v/65395/153'
+const detailEvidence = path.resolve(__dirname, '../sanye_deploy/.local/android-detail-episodes')
 
 async function serveApp() {
   const server = createServer(async (request, response) => {
@@ -137,6 +138,12 @@ test('当前订阅搜到同名作品但详情不可用时回退已有线路', as
     await request
     assert.equal(await page.locator('.android-player--inline video').count(), 1)
     assert.equal(await page.locator('.android-detail-copy h2').textContent(), '你的名字')
+    await mkdir(detailEvidence, { recursive: true })
+    await page.locator('.android-detail-episodes').scrollIntoViewIfNeeded()
+    await page.screenshot({ path: path.join(detailEvidence, 'subscription-fallback-dark-390.png') })
+    assert.deepEqual(await page.locator('.android-detail .android-episode-group h4').allTextContents(), ['线路'],
+      '当前订阅详情失败回退随包线路后仍应显示选集')
+    assert.equal(await page.locator('.android-detail .android-episode-grid button').count(), 2)
   } finally { await browser.close(); await app.close() }
 })
 

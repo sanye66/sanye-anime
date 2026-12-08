@@ -18,6 +18,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.http.ResponseEntity;
 
 import java.util.Map;
 import java.util.List;
@@ -88,7 +90,7 @@ public class FavoriteController {
         return ApiResponse.ok(favoriteService.continueWatching(ownerKey(), limit), requestId());
     }
 
-    /** 保存观看进度；PUT 为幂等写入，兼容客户端使用 POST 的历史调用。 */
+    /** 按版本号保存观看进度，兼容客户端使用 POST 的历史调用。 */
     @PutMapping("/continue-watching")
     public ApiResponse<ContinueWatchingItem> saveContinueWatching(
             @RequestBody ContinueWatchingRequest body) {
@@ -100,6 +102,16 @@ public class FavoriteController {
     public ApiResponse<ContinueWatchingItem> postContinueWatching(
             @RequestBody ContinueWatchingRequest body) {
         return ApiResponse.ok(favoriteService.saveContinueWatching(ownerKey(), body), requestId());
+    }
+
+    @GetMapping("/continue-watching/{animeId}/{episodeId}")
+    public ApiResponse<ContinueWatchingItem> continueWatchingEpisode(@PathVariable long animeId, @PathVariable long episodeId) {
+        return ApiResponse.ok(favoriteService.continueWatchingEpisode(ownerKey(), animeId, episodeId), requestId());
+    }
+
+    @ExceptionHandler(ProgressConflictException.class)
+    public ResponseEntity<ApiResponse<Void>> progressConflict(ProgressConflictException exception) {
+        return ResponseEntity.status(409).body(ApiResponse.error(409, exception.getMessage(), requestId()));
     }
 
     /** 将当前认证上下文转换为数据库归属键。 */

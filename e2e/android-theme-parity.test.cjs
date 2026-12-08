@@ -297,6 +297,10 @@ test('首页导语统计整包收录量', { timeout: 120000 }, async () => {
     assert.ok(works >= 6, `随包作品数偏少：${works}`)
     assert.ok(lines >= works * 3, `线路数明显只统计了第一部作品：${works} 部 / ${lines} 条`)
     assert.ok(lines >= 40, `线路数偏少，可能又退化成单部作品的线路数：${lines}`)
+    await page.getByRole('heading', { name: '热门番剧目录', exact: true }).waitFor()
+    assert.equal(await page.locator('.android-display-catalog li').count(), 12)
+    assert.match(await page.locator('.android-display-catalog a').first().getAttribute('href'), /^https:\/\/anilist\.co\/anime\/\d+$/)
+    assert.equal(await page.getByText('资料展示 · 不含播放资源', { exact: true }).count(), 1)
   } finally {
     await browser.close()
     await new Promise((resolve) => server.close(resolve))

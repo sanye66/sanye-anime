@@ -1,5 +1,7 @@
 package com.sanye.admin.system.domain;
 
+import org.apache.commons.lang3.Strings;
+
 import com.sanye.admin.common.utils.StringUtils;
 
 /**
@@ -34,8 +36,8 @@ public class SysCache
 
     public SysCache(String cacheName, String cacheKey, String cacheValue)
     {
-        this.cacheName = StringUtils.replace(cacheName, ":", "");
-        this.cacheKey = StringUtils.replace(cacheKey, cacheName, "");
+        this.cacheName = Strings.CS.replace(cacheName, ":", "");
+        this.cacheKey = Strings.CS.replace(cacheKey, cacheName, "");
         this.cacheValue = cacheValue;
     }
 

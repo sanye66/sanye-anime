@@ -54,10 +54,14 @@ test('a downgraded cadence never climbs back during playback', () => {
   policy.observeDisplay(165)
   observeAfterWarmup(policy, { outputFps: 80, gpuMs: 11, sourceFps: 30 }, 4)
   const reduced = policy.target
-  assert.ok(reduced < 120)
+  assert.equal(reduced, 144, '一次压力窗口只下降一个档位，避免跨档突变')
+  observeAfterWarmup(policy, { outputFps: 80, gpuMs: 11, sourceFps: 30 }, 4)
+  assert.equal(policy.target, 144, '降档后必须经过冷却窗口才允许继续下调')
+  observeAfterWarmup(policy, { outputFps: 80, gpuMs: 11, sourceFps: 30 }, 2)
+  assert.equal(policy.target, 120, '持续压力会逐档下降')
   // 稳定优先（VQ-32）：降档后即使长时间有余量也不回升，避免呈现节奏随负载来回变化。
-  for (let index = 0; index < 600; index++) policy.observe({ outputFps: reduced, gpuMs: 0.5, sourceFps: 30, frameIntervalP95Ms: 1000 / reduced })
-  assert.equal(policy.target, reduced)
+  for (let index = 0; index < 600; index++) policy.observe({ outputFps: policy.target, gpuMs: 0.5, sourceFps: 30, frameIntervalP95Ms: 1000 / policy.target })
+  assert.equal(policy.target, 120)
   assert.ok(policy.target <= 165)
   // 新播放段（reset）才回到请求档位与刷新能力允许的目标。
   policy.reset()

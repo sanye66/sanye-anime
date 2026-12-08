@@ -1,10 +1,10 @@
 package com.sanye.admin.web.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sanye.admin.common.exception.ServiceException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.CookieManager;
 import java.net.CookiePolicy;
@@ -119,7 +119,7 @@ public class XxlJobAdminService {
         require(groups.path("data").isArray());
         JsonNode group = null;
         for (JsonNode candidate : groups.path("data")) {
-            if (appName.equals(candidate.path("appname").asText())) {
+            if (appName.equals(candidate.path("appname").asString())) {
                 require(group == null);
                 group = candidate;
             }
@@ -133,11 +133,11 @@ public class XxlJobAdminService {
         JsonNode job = null;
         for (JsonNode candidate : jobs.path("data")) if (candidate.path("id").asInt() == jobId) job = candidate;
         require(job != null && job.path("jobGroup").asInt() == groupId
-                && "BEAN".equals(job.path("glueType").asText())
-                && "rebuildAnimeIndex".equals(job.path("executorHandler").asText())
-                && "DISCARD_LATER".equals(job.path("executorBlockStrategy").asText())
+                && "BEAN".equals(job.path("glueType").asString())
+                && "rebuildAnimeIndex".equals(job.path("executorHandler").asString())
+                && "DISCARD_LATER".equals(job.path("executorBlockStrategy").asString())
                 && job.path("executorFailRetryCount").asInt(-1) == 0
-                && job.path("executorParam").asText().isBlank());
+                && job.path("executorParam").asString().isBlank());
         return new Session(client, groupId, group.path("registryList").isArray() && !group.path("registryList").isEmpty());
         } catch (RuntimeException e) {
             client.close();
@@ -171,7 +171,7 @@ public class XxlJobAdminService {
 
     private static String timestamp(JsonNode node) {
         if (node == null || node.isNull()) return null;
-        String value = node.asText();
+        String value = node.asString();
         return value.matches("[0-9T:.+ Z-]{1,40}") ? value : null;
     }
     private static String encode(String value) { return URLEncoder.encode(value, StandardCharsets.UTF_8); }

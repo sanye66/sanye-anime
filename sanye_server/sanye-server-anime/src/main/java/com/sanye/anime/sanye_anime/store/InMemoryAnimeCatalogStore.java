@@ -68,10 +68,20 @@ public class InMemoryAnimeCatalogStore implements AnimeCatalogStore {
     public AnimeCard addCard(String title, String originalTitle, String type, int year,
                              String summary, List<String> tags, String updateText, String status,
                              String source, String coverUrl) {
+        return addCard(title, originalTitle, type, year, summary, tags, updateText, status,
+                source, coverUrl, "", null, null);
+    }
+
+    /** 写入带结构化语言和首播季度的内存作品。 */
+    @Override
+    public AnimeCard addCard(String title, String originalTitle, String type, int year,
+                             String summary, List<String> tags, String updateText, String status,
+                             String source, String coverUrl, String language,
+                             Integer broadcastYear, Integer broadcastQuarter) {
         long id = idSequence.incrementAndGet();
         AnimeCard card = new AnimeCard(id, title, originalTitle, type, year, 0.0, "已发布",
                 coverUrl == null || coverUrl.isBlank() ? DEFAULT_COVER_URL : coverUrl,
-                tags, updateText);
+                tags, updateText, language, broadcastYear, broadcastQuarter);
         AnimeMemoryStore.addCard(card, summary);
         statusByAnimeId.put(id, status == null ? "草稿" : status);
         sourceByAnimeId.put(id, source == null ? "" : source);
@@ -94,9 +104,23 @@ public class InMemoryAnimeCatalogStore implements AnimeCatalogStore {
         if (current == null) {
             return null;
         }
+        return replaceCard(id, title, originalTitle, type, year, summary, tags, updateText,
+                source, coverUrl, current.language(), current.broadcastYear(), current.broadcastQuarter());
+    }
+
+    /** 更新内存作品的结构化元数据，未知值保持为空而不是伪造季度。 */
+    @Override
+    public AnimeCard replaceCard(long id, String title, String originalTitle, String type, int year,
+                                 String summary, List<String> tags, String updateText,
+                                 String source, String coverUrl, String language,
+                                 Integer broadcastYear, Integer broadcastQuarter) {
+        AnimeCard current = cardOf(id);
+        if (current == null) {
+            return null;
+        }
         AnimeCard updated = new AnimeCard(id, title, originalTitle, type, year, current.score(),
                 current.status(), coverUrl == null || coverUrl.isBlank() ? current.coverUrl() : coverUrl,
-                tags, updateText);
+                tags, updateText, language, broadcastYear, broadcastQuarter);
         AnimeMemoryStore.updateCard(updated, summary);
         if (source != null) {
             sourceByAnimeId.put(id, source);

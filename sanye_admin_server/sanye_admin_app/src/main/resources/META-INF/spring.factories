@@ -1,1 +1,1 @@
-org.springframework.boot.env.EnvironmentPostProcessor=com.sanye.admin.config.AdminSecretEnvironmentPostProcessor
+org.springframework.boot.EnvironmentPostProcessor=com.sanye.admin.config.AdminSecretEnvironmentPostProcessor

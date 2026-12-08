@@ -36,10 +36,11 @@ public class AnimeController {
         this.animeUrlImportService = animeUrlImportService;
     }
 
-    /** 获取首页聚合数据，优先使用按标签隔离的缓存结果。 */
+    /** 获取首页聚合数据，标签在进入缓存前完成规范化与校验。 */
     @GetMapping("/api/v1/home")
     public ApiResponse<AnimeMemoryStore.HomeResponse> home(@RequestParam(defaultValue = "FEATURED") String tab) {
-        return ApiResponse.ok(homeAggregationService.home(tab, () -> catalogService.home(tab)), requestId());
+        HomeTab requested = HomeTab.parse(tab);
+        return ApiResponse.ok(homeAggregationService.home(requested, () -> catalogService.home(requested)), requestId());
     }
 
     /** 按筛选条件查询已发布作品并返回分页结果。 */
@@ -48,11 +49,19 @@ public class AnimeController {
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String type,
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) String tag,
+            @RequestParam(required = false) String kind,
+            @RequestParam(required = false) Integer season,
+            @RequestParam(required = false) String language,
+            @RequestParam(required = false) Integer broadcastYear,
+            @RequestParam(required = false) Integer broadcastQuarter,
             @RequestParam(required = false) Integer year,
             @RequestParam(required = false) Integer yearBefore,
+            @RequestParam(defaultValue = "catalog") String sort,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size) {
-        return ApiResponse.ok(catalogService.list(keyword, type, status, year, yearBefore, page, size), requestId());
+        return ApiResponse.ok(catalogService.list(keyword, type, status, tag, kind, season, language,
+                broadcastYear, broadcastQuarter, year, yearBefore, sort, page, size), requestId());
     }
 
     /** 客户端降级导入：管理端审核链路不可用时，允许白名单 URL 直接导入并发布。 */

@@ -19,7 +19,7 @@ class AnimeContentRetrieverTest {
     @Test
     void retrieveReturnsEmptyWhenEsUnavailable() throws Exception {
         ElasticsearchClient es = mock(ElasticsearchClient.class);
-        doThrow(new IOException("es down")).when(es).search(any(SearchRequest.class), any(Class.class));
+        doThrow(new IOException("es down")).when(es).search(any(SearchRequest.class), any());
         AnimeContentRetriever retriever = new AnimeContentRetriever(es, "sanye_anime", 3);
 
         List<Content> contents = retriever.retrieve(new Query("星海回声"));

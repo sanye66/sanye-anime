@@ -86,6 +86,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     await page.route(/^https:\/\/(?:[a-z0-9-]+\.)?(?:ddbbffcdn\.com|rrcdnbf6\.com|bfllvip\.com|lzcdn24\.com|lzcdn31\.com|lz-cdn16\.com)\//i,
       (route) => { mediaRequests.push(route.request().url()) })
     await page.addInitScript(() => {
+      window.androidBridge = {}
       const items = []
       const history = []
       // 已删除手动直链导入：用持久化种子模拟既有直链作品，刷新后进入本机片库。
@@ -105,7 +106,11 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
         ))
       }
       window.__androidCalls = []
-    window.__progressPayloads = []
+      window.__progressPayloads = []
+      window.__calendarSaves = []
+      window.__reminderCalls = []
+      window.__reminderPermission = true
+      window.__failReminderCancel = false
       window.__androidSettings = []
       window.__previewUrls = []
       // 播放器里的关闭入口已全部删除，退出统一走安卓返回键：这里捕获那条回调供测试模拟真机返回。
@@ -118,6 +123,8 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
         PluginHeaders: [
           { name: 'SanyeCatalog', methods: methodNames.map((name) => ({ name, rtype: 'promise' })) },
           { name: 'SanyeSource', methods: ['search', 'preview'].map((name) => ({ name, rtype: 'promise' })) },
+          { name: 'SanyeBackupFiles', methods: ['saveCalendar'].map((name) => ({ name, rtype: 'promise' })) },
+          { name: 'SanyeReminder', methods: ['capabilities', 'requestPermission', 'schedule', 'cancel'].map((name) => ({ name, rtype: 'promise' })) },
           { name: 'App', methods: [{ name: 'addListener', rtype: 'callback' }, { name: 'removeListener', rtype: 'callback' }] },
         ],
         // 监听类方法（App.addListener）走 nativeCallback：真实安卓桥会把监听回调交给原生，
@@ -138,6 +145,20 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
               return { callbackId: 'back-1', remove: async () => {} }
             }
             return {}
+          }
+          if (plugin === 'SanyeBackupFiles' && method === 'saveCalendar') {
+            window.__calendarSaves.push(options)
+            return { cancelled: false }
+          }
+          if (plugin === 'SanyeReminder') {
+            window.__reminderCalls.push({ method, options })
+            if (method === 'capabilities') return { supported: true, permission: window.__reminderPermission ? 'granted' : 'denied' }
+            if (method === 'requestPermission') return { granted: window.__reminderPermission }
+            if (method === 'schedule') return { accepted: true }
+            if (method === 'cancel') {
+              if (window.__failReminderCancel) throw new Error('原生取消失败')
+              return {}
+            }
           }
           if (method === 'preview') window.__previewUrls.push(options.sourceUrl)
           if (method === 'search') return { hits: [
@@ -224,10 +245,40 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     await page.getByRole('button', { name: '排期' }).click()
     await page.getByRole('heading', { name: '一周排期' }).waitFor()
     assert.equal(await page.getByText('更新时间：21:00').count(), 1)
+    assert.equal(await page.evaluate(() => window.Capacitor.isPluginAvailable('SanyeReminder')), true)
+    await page.getByRole('button', { name: '标记提醒', exact: true }).click()
+    await page.getByRole('button', { name: '已标记', exact: true }).waitFor()
+    await page.waitForTimeout(200)
+    const reminderCalls = await page.evaluate(() => window.__reminderCalls)
+    assert.ok(reminderCalls.some(call => call.method === 'schedule'),
+      `提醒桥未收到 schedule：${JSON.stringify(reminderCalls)}；状态=${await page.locator('.android-repository-note').allTextContents()}`)
+    const scheduledReminder = await page.evaluate(() => window.__reminderCalls.find(call => call.method === 'schedule').options)
+    assert.equal(scheduledReminder.title.includes('即将更新'), true)
+    assert.equal(scheduledReminder.triggerAt > Date.now(), true)
+    await page.evaluate(() => { window.__failReminderCancel = true })
+    await page.getByRole('button', { name: '已标记', exact: true }).click()
+    await page.getByText('系统提醒取消失败：原生取消失败', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '已标记', exact: true }).getAttribute('aria-pressed'), 'true')
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sanye:android-schedule-watch-marks:v1')).length), 1)
+    await page.evaluate(() => { window.__failReminderCancel = false })
+    await page.getByRole('button', { name: '已标记', exact: true }).click()
+    await page.getByRole('button', { name: '标记提醒', exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sanye:android-schedule-watch-marks:v1')).length), 0)
+    await page.evaluate(() => { window.__reminderPermission = false })
+    await page.getByRole('button', { name: '标记提醒', exact: true }).click()
+    await page.getByText('未获得通知权限，标记已保存但不会发送系统提醒。', { exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '已标记', exact: true }).getAttribute('aria-pressed'), 'true')
+    await page.evaluate(() => { window.__reminderPermission = true })
+    await page.getByRole('button', { name: /保存提醒日历/ }).click()
+    await page.waitForFunction(() => window.__calendarSaves.length === 1)
+    const calendar = await page.evaluate(() => window.__calendarSaves[0])
+    assert.match(calendar.name, /^sanye-reminders-\d{4}-\d{2}-\d{2}\.ics$/)
+    assert.match(calendar.content, /BEGIN:VCALENDAR/)
+    assert.match(calendar.content, /TRIGGER:-PT15M/)
     await page.locator('.android-top-search').click()
     await page.getByLabel('作品关键词').fill('你的名字')
-    // 搜索页只展示外部来源结果：本机片库与随包目录改在「片库」页按关键词筛选。
-    assert.equal(await page.getByText('你的名字', { exact: true }).count(), 0)
+    // 本地优先：随包作品立即出现，外部来源稍后补充。
+    await page.locator('.android-bundled-search-results').getByText('你的名字', { exact: true }).waitFor()
     // 输入即搜：停止输入 420ms 后自动请求来源，不需要先点按钮。
     await page.waitForFunction(() => window.__androidCalls.includes('search'), null, { timeout: 5000 })
     assert.equal(await page.getByText('来源作品', { exact: true }).count() >= 1, true, '输入即搜没有自动呈现结果')
@@ -242,7 +293,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     await page.getByRole('button', { name: '立即观看' }).first().click()
     await page.locator('.android-player--inline video').waitFor()
     await page.waitForFunction(() => document.querySelector('.android-player--inline video')?.getAttribute('src')?.includes('episode.mp4'))
-    await page.getByRole('heading', { name: '选集', exact: true }).first().waitFor()
+    await page.getByRole('heading', { name: /^选集/ }).first().waitFor()
     assert.equal(await page.getByRole('button', { name: '版本', exact: true }).count(), 0)
     await page.getByRole('button', { name: '返回搜索结果' }).click()
     await page.getByRole('button', { name: '片库', exact: true }).click()
@@ -367,6 +418,11 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     // 竖屏必须能换集与静音：此前整组 --more 都被隐藏，换集只能先进横屏（VQ-61）。
     assert.equal(await compactControls.getByRole('button', { name: '选集' }).isVisible(), true)
     assert.equal(await compactControls.getByRole('button', { name: '音量' }).isVisible(), true)
+    for (const label of ['弹幕', '投屏', '外部']) {
+      assert.equal(await compactControls.getByRole('button', { name: label, exact: true }).count(), 0,
+        `播放页仍显示已删除的“${label}”入口`)
+    }
+    assert.equal(await page.locator('.android-player-stage').getByLabel('导入本地字幕').count(), 0)
     // 小屏控件不换行、不重复计入系统底部安全区；菜单展开不撑高控制条。
     for (const width of [360, 390, 430]) {
       await page.setViewportSize({ width, height: 844 })
@@ -830,12 +886,15 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     await page.screenshot({ path: path.join(os.tmpdir(), 'sanye-android-search.png'), fullPage: true })
     await page.locator('.android-source-results').getByRole('button', { name: '立即观看' }).first().click()
     await page.getByRole('heading', { name: '观看作品' }).waitFor()
-    await page.locator('.android-player--inline video').waitFor()
-    // 竖屏控制条保留播放、时间、进度、下一集、选集、音量与放大入口，画质/帧率进放大后使用（VQ-61）。
+    const inlineVideo = page.locator('.android-player--inline video')
+    await inlineVideo.waitFor()
+    await inlineVideo.evaluate(video => video.dispatchEvent(new Event('loadeddata')))
+    await page.locator('.android-player-caption, .android-player-loading').waitFor({ state: 'detached', timeout: 5000 })
+    // 竖屏控制条固定保留播放、时间、进度、选集、音量与放大入口，其余工具进放大后使用。
     // 首屏不再有“选集 · 线路”与“正在连接线路…”文字。
     assert.equal(await page.locator('.android-player-caption, .android-player-loading').count(), 0)
     const compactBar = page.locator('.android-player-controls')
-    assert.equal(await compactBar.getByRole('button', { name: /^下一集/ }).isVisible(), true)
+    assert.equal(await compactBar.getByRole('button', { name: /^下一集/ }).isVisible(), false)
     assert.equal(await compactBar.getByRole('button', { name: '选集' }).isVisible(), true)
     assert.equal(await compactBar.getByRole('button', { name: '横屏放大' }).isVisible(), true)
     assert.equal(await page.locator('.android-player--inline').evaluate((element) => getComputedStyle(element).borderTopWidth), '1px')
@@ -873,7 +932,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
       '错片来源的媒体不能接管随包线路')
     await page.locator('.android-detail-more summary').click()
     await page.getByRole('button', { name: '刷新选集' }).click()
-    await page.getByRole('heading', { name: '播放线路', exact: true }).waitFor()
+    await page.getByRole('heading', { name: /^播放线路/ }).waitFor()
     assert.equal(await page.locator('.android-detail-copy h2').textContent(), '你的名字')
     assert.equal(await page.getByRole('region', { name: '作品详情' }).getByRole('button', { name: '播放第2集' }).count(), 0,
       '单片线路不应被误当作剧集选项')
@@ -886,7 +945,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     await page.locator('.android-detail-more summary').click()
     await page.getByRole('button', { name: '刷新选集' }).click()
     await page.waitForFunction((count) => window.__androidCalls.filter((method) => method === 'preview').length > count, beforeRefresh)
-    await page.getByRole('heading', { name: '选集', exact: true }).first().waitFor()
+    await page.getByRole('heading', { name: /^选集/ }).first().waitFor()
     assert.equal(await page.locator('.android-detail-hero .android-detail-actions').count(), 1)
     assert.equal(await page.locator('.android-detail .android-episode-group').first().isVisible(), true,
       '刷新后选集仍应位于作品详情内且可操作')

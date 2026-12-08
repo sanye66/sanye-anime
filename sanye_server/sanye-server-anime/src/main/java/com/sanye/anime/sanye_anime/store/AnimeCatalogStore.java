@@ -38,6 +38,14 @@ public interface AnimeCatalogStore {
         return addCard(title, originalTitle, type, year, summary, tags, updateText, status);
     }
 
+    /** 新增带结构化语言与首播季度的作品；旧实现可继续忽略扩展字段。 */
+    default AnimeCard addCard(String title, String originalTitle, String type, int year,
+                              String summary, List<String> tags, String updateText, String status,
+                              String source, String coverUrl, String language,
+                              Integer broadcastYear, Integer broadcastQuarter) {
+        return addCard(title, originalTitle, type, year, summary, tags, updateText, status, source, coverUrl);
+    }
+
     /** 替换指定作品的可编辑字段，不存在时返回空引用。 */
     AnimeCard replaceCard(long id, String title, String originalTitle, String type, int year,
                           String summary, List<String> tags, String updateText);
@@ -47,6 +55,14 @@ public interface AnimeCatalogStore {
                                   String summary, List<String> tags, String updateText,
                                   String source, String coverUrl) {
         return replaceCard(id, title, originalTitle, type, year, summary, tags, updateText);
+    }
+
+    /** 更新结构化语言与首播季度；旧实现可继续忽略扩展字段。 */
+    default AnimeCard replaceCard(long id, String title, String originalTitle, String type, int year,
+                                  String summary, List<String> tags, String updateText,
+                                  String source, String coverUrl, String language,
+                                  Integer broadcastYear, Integer broadcastQuarter) {
+        return replaceCard(id, title, originalTitle, type, year, summary, tags, updateText, source, coverUrl);
     }
 
     /** 更新管理状态，公开可见性由状态值统一决定。 */

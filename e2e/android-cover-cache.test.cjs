@@ -198,6 +198,7 @@ test('浏览器真实 Cache Storage 支持持久化、离线命中、去重、�
       const data = { cached: values.every(value => value.cached), separateUrls: new Set(values.map(value => value.src)).size, width: image.naturalWidth, stats: await api.getCoverCacheStats() }
       const url = values[0].src
       values.forEach(value => { value.release(); value.release() })
+      data.releasedStats = await api.getCoverCacheStats()
       try { await fetch(url); data.revoked = false } catch { data.revoked = true }
       return data
     })
@@ -208,6 +209,9 @@ test('浏览器真实 Cache Storage 支持持久化、离线命中、去重、�
     assert.equal(result.revoked, true)
     assert.equal(result.stats.entries, 1)
     assert.equal(result.stats.bytes, png.length)
+    assert.ok(result.releasedStats.objectUrlsCreated >= 8)
+    assert.ok(result.releasedStats.objectUrlsReleased >= 8)
+    assert.equal(result.releasedStats.objectUrlsOutstanding, 0)
     await boot() // 模块与页面重新加载后，仍从浏览器持久存储命中。
     await context.setOffline(true)
     assert.equal(await page.evaluate(async () => { const value = await window.coverCache.getCoverSource('https://covers.sanye-cdn.com/one.png'); const image = new Image(); image.src = value.src; await image.decode(); value.release(); return value.cached }), true)
@@ -415,4 +419,43 @@ test('图片显示不等待持久化扫描，同地址复用下载且原生失�
     }, png.toString('base64'))
     assert.deepEqual(result, { cached: [true, true], requests: 2, browserRequests: 0, rejectedSrc: 'https://covers.sanye-cdn.com/rejected.png' })
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
+})
+
+test('错误声明为 octet-stream 或 image/jpg 的合法图片仍按文件签名缓存', async () => {
+  const server = createServer((_request, response) => response.end('<!doctype html>'))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const browser = await chromium.launch({ headless: true })
+  const page = await browser.newPage()
+  try {
+    await page.goto(`http://127.0.0.1:${server.address().port}`)
+    await page.evaluate(code => { window.exports = {}; (0, eval)(code); window.coverCache = window.exports }, script)
+    const result = await page.evaluate(async bytes => {
+      const api = window.coverCache
+      const values = {}
+      const canvas = new OffscreenCanvas(1, 1)
+      canvas.getContext('2d').fillRect(0, 0, 1, 1)
+      const jpeg = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg' })).arrayBuffer())
+      for (const [name, type] of [['octet', 'application/octet-stream'], ['jpeg-alias', 'image/jpg']]) {
+        const payload = name === 'octet' ? new Uint8Array(bytes) : jpeg
+        window.fetch = async () => new Response(payload, { headers: { 'content-type': type } })
+        const value = await api.getCoverSource(`https://covers.sanye-cdn.com/${name}`)
+        const image = new Image()
+        image.src = value.src
+        let decodeError = ''
+        try { await image.decode() } catch (error) { decodeError = String(error) }
+        values[name] = { cached: value.cached, width: image.naturalWidth, type: value.src.startsWith('blob:'), decodeError }
+        value.release()
+      }
+      await api.getCoverCacheStats()
+      return { values, stats: await api.getCoverCacheStats() }
+    }, [...png])
+    assert.deepEqual(result.values, {
+      octet: { cached: true, width: 1, type: true, decodeError: '' },
+      'jpeg-alias': { cached: true, width: 1, type: true, decodeError: '' },
+    })
+    assert.equal(result.stats.entries, 2)
+  } finally {
+    await browser.close()
+    await new Promise(resolve => server.close(resolve))
+  }
 })

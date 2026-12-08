@@ -28,6 +28,10 @@ jobs:
         run: node --test sanye_deploy/release/release.test.mjs
       - name: 网页回归运行器生命周期检查
         run: node --test e2e/run-ci.test.mjs
+      - name: 性能采样统计与基线回归
+        run: node --test sanye_deploy/performance-stats.test.mjs
+      - name: 本地启动脚本生命周期回归
+        run: node --test sanye_deploy/run-local.test.mjs
 
   frontend:
     name: 前端类型检查与构建
@@ -48,6 +52,8 @@ jobs:
         run: pnpm typecheck
       - name: 播放策略纯逻辑回归
         run: pnpm test:player-policy
+      - name: PC 本地缓存与故障矩阵回归
+        run: node --test e2e/pc-client-local-policy.test.mjs e2e/playback-failure-matrix.test.mjs
       - name: 管理端会话竞态回归
         run: pnpm test:admin-auth
       - name: 备份恢复安全边界回归
@@ -108,6 +114,11 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: 安装 Chromium
         run: pnpm --filter @sanye/sanye_e2e exec playwright install --with-deps chromium
+      - name: 管理端角色授权失败与重试回归
+        run: |
+          pnpm --filter @sanye/sanye_admin build
+          node --test e2e/admin-role-authorization-ui.test.mjs
+          pnpm test:admin-content
       - name: 执行自包含 Playwright 安全回归
         run: |
           log=e2e-browser.log

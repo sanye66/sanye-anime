@@ -27,6 +27,7 @@ final class Media3SafeDataSource implements DataSource {
     private final Context context;
     private final File subtitle;
     private final OkHttpDataSource.Factory network;
+    private final DataSource.Factory cache;
     private final List<TransferListener> listeners = new ArrayList<>();
     private DataSource delegate;
 
@@ -35,13 +36,18 @@ final class Media3SafeDataSource implements DataSource {
     }
 
     static DataSource.Factory factory(Context context, File subtitle, Map<String, String> headers) {
+        return factory(context, subtitle, headers, null);
+    }
+
+    static DataSource.Factory factory(Context context, File subtitle, Map<String, String> headers,
+                                      DataSource.Factory cache) {
         Map<String, String> safe;
         try { safe = Media3PlaybackPolicy.requestHeaders(headers); }
         catch (IOException invalid) { throw new IllegalArgumentException("媒体请求头无效", invalid); }
         OkHttpDataSource.Factory network = new OkHttpDataSource.Factory(networkClient())
                 .setUserAgent(safe.getOrDefault("User-Agent", "sanye_anime/Media3")).setDefaultRequestProperties(safe);
         Context application = context.getApplicationContext();
-        return () -> new Media3SafeDataSource(application, subtitle, network);
+        return () -> new Media3SafeDataSource(application, subtitle, network, cache);
     }
 
     static OkHttpClient networkClient() {
@@ -79,10 +85,12 @@ final class Media3SafeDataSource implements DataSource {
                 }).build();
     }
 
-    private Media3SafeDataSource(Context context, File subtitle, OkHttpDataSource.Factory network) {
+    private Media3SafeDataSource(Context context, File subtitle, OkHttpDataSource.Factory network,
+                                 DataSource.Factory cache) {
         this.context = context;
         this.subtitle = subtitle;
         this.network = network;
+        this.cache = cache;
     }
 
     @Override
@@ -103,7 +111,7 @@ final class Media3SafeDataSource implements DataSource {
             delegate = new FileDataSource();
         } else {
             Media3PlaybackPolicy.networkUri(specification.uri.toString());
-            delegate = network.createDataSource();
+            delegate = cache == null ? network.createDataSource() : cache.createDataSource();
         }
         for (TransferListener listener : listeners) delegate.addTransferListener(listener);
         return delegate.open(specification);

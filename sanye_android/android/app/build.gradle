@@ -40,8 +40,8 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // 新增风车动漫和动漫共和国订阅，递增版本以区分桌面旧安装包。
-        versionCode 55
-        versionName "6.4"
+        versionCode 56
+        versionName "6.5"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
     // AGP 8 起 aaptOptions 已废弃，等价配置移到这里。
@@ -94,7 +94,9 @@ dependencies {
     implementation 'org.jsoup:jsoup:1.23.2'
     implementation 'com.google.code.gson:gson:2.11.0'
     implementation 'androidx.media3:media3-exoplayer:1.8.0'
+    implementation 'androidx.media3:media3-exoplayer-dash:1.8.0'
     implementation 'androidx.media3:media3-exoplayer-hls:1.8.0'
+    implementation 'androidx.media3:media3-effect:1.8.0'
     implementation 'androidx.media3:media3-ui:1.8.0'
     implementation 'androidx.media3:media3-session:1.8.0'
     implementation 'androidx.media3:media3-datasource-okhttp:1.8.0'

@@ -1,4 +1,5 @@
 import { startRealtimeInterpolation, type InterpolationStats } from './realtimeInterpolation'
+import type { FrameRateTarget } from './frameCadence'
 
 export type Anime4KProfile = 'fast' | 'balanced' | 'sharp' | 'restore' | 'upscale'
 
@@ -13,6 +14,10 @@ export const ANIME4K_PROFILE_LABELS: Record<Anime4KProfile, string> = {
 export interface Anime4KSession {
   canvas: HTMLCanvasElement
   stop: () => void
+  /** Worker 会话可原地换档；主线程回退路径不提供，需要由页面重建。 */
+  configure?: (next: { profile: Anime4KProfile | 'off'; targetFps: FrameRateTarget }) => void
+  /** Worker 会话可把全屏、尺寸或清晰度切换标记为新的呈现条件；主线程回退路径不提供。 */
+  deferJudgement?: (ms: number, rearm?: boolean) => void
 }
 
 export interface Anime4KEnhancementOptions {
@@ -42,10 +47,13 @@ export async function startAnime4KEnhancement(video: HTMLVideoElement,
       enhance: true,
       profile: options.profile,
       interpolation: false,
+      // 纯增强路径也要能在持续超预算时一次让位到性能档；否则弱 GPU 上画布会被看门狗
+      // 收起，用户虽然仍选了增强档，实际却一直看到未增强的原画。
+      limits: { allowMidTierFallback: true },
       onStats: options.onStats,
       onError: options.onError,
     })
-    return { canvas: session.canvas, stop: session.stop }
+    return { canvas: session.canvas, stop: session.stop, configure: session.configure, deferJudgement: session.deferJudgement }
   } catch {
     return startAnime4KVideo(video, options.profile, options.onError)
   }

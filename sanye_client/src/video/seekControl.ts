@@ -54,6 +54,38 @@ export function installSeekControl(player: Artplayer) {
   let lastSeekCostMs = 0
   let pendingFinal: number | null = null
   let resumeAfterSeek = false
+  let resumeRetry: (() => void) | null = null
+  let resumeScheduled = false
+  const clearResumeRetry = () => {
+    if (resumeRetry) player.video.removeEventListener('canplay', resumeRetry)
+    resumeRetry = null
+  }
+  const resumePlayback = () => {
+    if (pointer !== null || !resumeAfterSeek) return
+    if (resumeScheduled) return
+    resumeScheduled = true
+    // 窗口失焦时会同时触发播放器自身的暂停逻辑；等同一事件的所有监听器结束后再恢复，
+    // 否则本控件先 play、播放器后 pause，恢复意图会被悄悄覆盖。
+    queueMicrotask(() => {
+      resumeScheduled = false
+      if (pointer !== null || !resumeAfterSeek) return
+      clearResumeRetry()
+      const attempt = player.video.play()
+      if (!attempt) {
+        resumeAfterSeek = false
+        return
+      }
+      void attempt.then(() => {
+        if (pointer === null && !player.video.paused) resumeAfterSeek = false
+      }).catch(() => {
+        // 定位后的媒体可能仍在重新缓冲；保留恢复意图，等可播放事件再试一次。
+        if (pointer !== null || !resumeAfterSeek || player.video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) return
+        clearResumeRetry()
+        resumeRetry = () => resumePlayback()
+        player.video.addEventListener('canplay', resumeRetry, { once: true })
+      })
+    })
+  }
   const markSeeking = () => { seekStartedAt = performance.now() }
   const measureSeek = () => {
     if (seekStartedAt) lastSeekCostMs = performance.now() - seekStartedAt
@@ -67,8 +99,7 @@ export function installSeekControl(player: Artplayer) {
       }
     }
     if (pointer === null && resumeAfterSeek) {
-      resumeAfterSeek = false
-      void player.video.play().catch(() => {})
+      resumePlayback()
     }
   }
   const isBuffered = (time: number) => {
@@ -138,8 +169,7 @@ export function installSeekControl(player: Artplayer) {
     }
     if (player.duration > 0) player.emit('setBar', 'played', (commit ? target : player.video.currentTime) / player.duration)
     if (!player.video.seeking && pendingFinal === null && resumeAfterSeek) {
-      resumeAfterSeek = false
-      void player.video.play().catch(() => {})
+      resumePlayback()
     }
   }
   const up = (event: PointerEvent) => {
@@ -166,6 +196,8 @@ export function installSeekControl(player: Artplayer) {
     pointer = null
     pendingFinal = null
     resumeAfterSeek = false
+    resumeScheduled = false
+    clearResumeRetry()
     bar.style.touchAction = previousTouchAction
     bar.removeEventListener('pointerdown', down, true)
     document.removeEventListener('pointermove', move, true)

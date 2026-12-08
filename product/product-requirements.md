@@ -2,14 +2,18 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.7 |
+| 文档版本 | v0.9 |
 | 文档状态 | Baseline，核心客户端首版范围已冻结，桌宠作为 P1 附属形态规划 |
 | 功能明细 | [feature-specification.md](./feature-specification.md) |
 | 总体架构 | [overall-architecture.md](./overall-architecture.md) |
 | 决策记录 | [decision-log.md](../docs/decision-log.md) |
 | 目标平台 | PC Web，Windows 优先；桌宠首发 Windows，macOS 作为后续兼容目标 |
 | 参考素材 | `C:\Users\10121\Desktop\d29264d2565ed3a9194a8426ae77c48d.jpg` |
-| 更新时间 | 2026-09-16 |
+| 更新时间 | 2026-11-05 |
+
+更新记录：2026-11-05，v0.8，按 D-038 补充当前交付范围。BT、Jellyfin/Emby、完整 ASS/SSA 样式、国际化、Android TV、实体 Android、长期外源、目标 Windows 接收方、同设备开源对比和任意远程 JavaScript 来源不属于当前承诺；静态声明式来源、受限只读 API、简体中文和 ASS/SSA 纯文本继续有效。恢复条件见[决策记录](../docs/decision-log.md#11-d-038-剩余范围逐项裁决)。
+
+更新记录：2026-11-05，v0.9，按 D-039 增加热门番剧目录展示。用户可在首页和番剧仓库浏览 24 部真实热门作品资料；这些条目只提供来源链接、封面和元数据，不提供视频播放或下载。六部可播放白名单的内容授权仍独立。
 
 更新记录：2026-09-16，v0.7，按用户确认依次提升运动补帧、修复与超分、自动及手动高刷目标；交互、设备回退和验收以[功能详细说明](./feature-specification.md)的“播放质量与实时补帧”为准。
 
@@ -52,6 +56,7 @@ AI
 - 会员、支付、积分、广告和商城。
 - 语音输入、图片识番和复杂的多模态功能。
 - 首版桌宠的复杂养成、语音通话、多角色切换和重型三维场景。
+- 当前版本不包含 BT、Jellyfin/Emby 连接、任意远程 JavaScript 来源、完整 ASS/SSA 样式与绘图、国际化、Android TV、实体 Android 设备矩阵、长期外源稳定性、目标 Windows 接收方或 Animeko/Kazumi 同设备开源对比。
 
 ### 1.5 桌宠规划
 

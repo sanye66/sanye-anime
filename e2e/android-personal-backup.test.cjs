@@ -84,6 +84,31 @@ test('错误版本、额外字段、重复身份、未知记录与越界规则�
   assert.throws(() => api.parsePersonalBackup('中'.repeat(api.maxBackupBytes / 2)))
 })
 
+test('备份拒绝凭证式 URL、敏感查询键和带凭证字段的来源规则', () => {
+  const { api } = load()
+  const benign = backup()
+  benign.personalData.savedMedia[0].url = 'https://example.org/video?from=search'
+  assert.doesNotThrow(() => api.parsePersonalBackup(JSON.stringify(benign)))
+  for (const mutate of [
+    data => { data.personalData.savedMedia[0].url = 'https://example.org/video?token=private' },
+    data => { data.personalData.watchHistory[0].mediaUrl = 'https://example.org/video?access_token=private' },
+    data => { data.subscriptions[0].url = 'https://example.org/sub.json?api_key=private' },
+    data => {
+      data.sourceBindings[0].context.content = JSON.stringify({
+        exportedMediaSourceDataList: { mediaSources: [{
+          factoryId: 'web-json-api',
+          version: 1,
+          arguments: { name: '来源', apiKey: 'private', searchConfig: { searchUrl: 'https://example.org/search' } },
+        }] },
+      })
+    },
+  ]) {
+    const data = backup()
+    mutate(data)
+    assert.throws(() => api.parsePersonalBackup(JSON.stringify(data)))
+  }
+})
+
 test('恢复 id 映射且较新的保存、历史记录不被旧规则覆盖', async () => {
   const { api, bindings, subscriptions } = load()
   const active = subscriptions.subscriptionState.value.active

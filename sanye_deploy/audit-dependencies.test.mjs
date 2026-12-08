@@ -119,9 +119,9 @@ test('缺 reviewBy 的登记项按过期处理', () => {
   assert.equal(formatReport(result, { today }).passed, false)
 })
 
-test('读取真实豁免登记文件并校验必填字段', async () => {
+test('读取真实豁免登记文件并校验必填字段，允许修复后登记清空', async () => {
   const exemptions = loadExemptions()
-  assert.ok(exemptions.length >= 1)
+  assert.ok(Array.isArray(exemptions))
   for (const entry of exemptions) {
     assert.ok(entry.advisory && entry.package && entry.reason && entry.reviewBy, `豁免 ${entry.advisory} 字段不完整`)
   }

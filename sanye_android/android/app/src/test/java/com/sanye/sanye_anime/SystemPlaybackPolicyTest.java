@@ -28,4 +28,16 @@ public class SystemPlaybackPolicyTest {
         assertEquals(0, SystemPlaybackPolicy.milliseconds(Double.POSITIVE_INFINITY));
         assertEquals(Long.MAX_VALUE, SystemPlaybackPolicy.milliseconds(Double.MAX_VALUE));
     }
+    @Test public void explicitBackgroundPlaybackKeepsAudioFocusUntilNoisyInterrupt() {
+        SystemPlaybackPolicy policy = new SystemPlaybackPolicy();
+        policy.setAllowBackground(true);
+        policy.setForeground(false);
+        assertTrue(policy.canPlay(true));
+        policy.interrupt();
+        assertFalse(policy.canPlay(false));
+        assertTrue(policy.canPlay(true));
+        policy.setAllowBackground(false);
+        policy.interrupt();
+        assertFalse(policy.canPlay(false));
+    }
 }

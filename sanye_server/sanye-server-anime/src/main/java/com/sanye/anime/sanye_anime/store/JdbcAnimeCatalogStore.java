@@ -37,7 +37,8 @@ public class JdbcAnimeCatalogStore implements AnimeCatalogStore {
     };
 
     private static final String COLUMNS =
-            "id, title, original_title, type, year, summary, status, update_text, score, tags_json, characters_json, source, cover_url";
+            "id, title, original_title, type, year, summary, status, update_text, score, tags_json, characters_json, "
+                    + "source, cover_url, language, broadcast_year, broadcast_quarter";
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
@@ -127,6 +128,33 @@ public class JdbcAnimeCatalogStore implements AnimeCatalogStore {
         return card;
     }
 
+    /** 插入带结构化语言与首播季度的作品，未知元数据写入空值。 */
+    @Override
+    public AnimeCard addCard(String title, String originalTitle, String type, int year,
+                             String summary, List<String> tags, String updateText, String status,
+                             String source, String coverUrl, String language,
+                             Integer broadcastYear, Integer broadcastQuarter) {
+        if (source == null && coverUrl == null) {
+            source = "";
+            coverUrl = DEFAULT_COVER_URL;
+        }
+        Long id = jdbc.queryForObject(
+                "insert into " + table()
+                        + " (title, original_title, type, year, summary, status, update_text, score, tags_json, "
+                        + "characters_json, source, cover_url, language, broadcast_year, broadcast_quarter, "
+                        + "published_at) values (?, ?, ?, ?, ?, ?, ?, 0, ?::jsonb, '[]'::jsonb, ?, ?, ?, ?, ?, now()) "
+                        + "returning id",
+                Long.class, title, originalTitle, type, year, summary,
+                status == null ? "草稿" : status, updateText, toJson(tags), source == null ? "" : source,
+                coverUrl == null || coverUrl.isBlank() ? DEFAULT_COVER_URL : coverUrl,
+                language == null ? "" : language, broadcastYear, broadcastQuarter);
+        AnimeCard card = new AnimeCard(id, title, originalTitle, type, year, 0.0,
+                status == null ? "草稿" : status, coverUrl == null || coverUrl.isBlank()
+                        ? DEFAULT_COVER_URL : coverUrl, tags, updateText,
+                language, broadcastYear, broadcastQuarter);
+        return card;
+    }
+
     /** 更新作品内容字段，状态字段由独立状态接口维护。 */
     @Override
     public AnimeCard replaceCard(long id, String title, String originalTitle, String type, int year,
@@ -146,17 +174,30 @@ public class JdbcAnimeCatalogStore implements AnimeCatalogStore {
     public AnimeCard replaceCard(long id, String title, String originalTitle, String type, int year,
                                  String summary, List<String> tags, String updateText,
                                  String source, String coverUrl) {
-        if ((source == null || source.isBlank()) && (coverUrl == null || coverUrl.isBlank())) {
-            return replaceCard(id, title, originalTitle, type, year, summary, tags, updateText);
+        AnimeCard current = cardOf(id);
+        if (current == null) {
+            return null;
         }
+        return replaceCard(id, title, originalTitle, type, year, summary, tags, updateText,
+                source, coverUrl, current.language(), current.broadcastYear(), current.broadcastQuarter());
+    }
+
+    /** 更新内容与结构化语言/季度；空季度表示未知，不写成 0。 */
+    @Override
+    public AnimeCard replaceCard(long id, String title, String originalTitle, String type, int year,
+                                 String summary, List<String> tags, String updateText,
+                                 String source, String coverUrl, String language,
+                                 Integer broadcastYear, Integer broadcastQuarter) {
         if (cardOf(id) == null) {
             return null;
         }
         jdbc.update("update " + table()
                         + " set title = ?, original_title = ?, type = ?, year = ?, summary = ?, "
-                        + "update_text = ?, tags_json = ?::jsonb, source = ?, cover_url = ?, updated_at = now()"
+                        + "update_text = ?, tags_json = ?::jsonb, source = ?, cover_url = ?, "
+                        + "language = ?, broadcast_year = ?, broadcast_quarter = ?, updated_at = now()"
                         + " where id = ?",
-                title, originalTitle, type, year, summary, updateText, toJson(tags), source, coverUrl, id);
+                title, originalTitle, type, year, summary, updateText, toJson(tags), source, coverUrl,
+                language == null ? "" : language, broadcastYear, broadcastQuarter, id);
         return cardOf(id);
     }
 
@@ -237,7 +278,10 @@ public class JdbcAnimeCatalogStore implements AnimeCatalogStore {
                 rs.getInt("year"), rs.getDouble("score"), rs.getString("status"),
                 coverUrl,
                 parseStrings(rs.getString("tags_json")),
-                rs.getString("update_text"));
+                rs.getString("update_text"),
+                rs.getString("language"),
+                nullableInt(rs, "broadcast_year"),
+                nullableInt(rs, "broadcast_quarter"));
     }
 
     /** 将详情查询行映射为详情模型并计算相似作品。 */
@@ -253,7 +297,13 @@ public class JdbcAnimeCatalogStore implements AnimeCatalogStore {
         return new AnimeDetail(card.id(), card.title(), card.originalTitle(), card.type(), card.year(),
                 card.score(), "已发布", card.coverUrl(), card.tags(), card.updateText(),
                 rs.getString("summary"), false, characters, similar, buildSchedule(card),
-                rs.getString("source"));
+                rs.getString("source"), card.language(), card.broadcastYear(), card.broadcastQuarter());
+    }
+
+    /** 将可空 smallint/int 列映射为包装类型，未知元数据不伪装成 0。 */
+    private Integer nullableInt(ResultSet rs, String column) throws SQLException {
+        Object value = rs.getObject(column);
+        return value == null ? null : ((Number) value).intValue();
     }
 
     /** 统计两个作品共同标签数量，用于相似度排序。 */

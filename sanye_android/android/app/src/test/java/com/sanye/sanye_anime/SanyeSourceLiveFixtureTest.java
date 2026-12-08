@@ -31,6 +31,6 @@ public class SanyeSourceLiveFixtureTest {
         assertTrue(preview.episodes().stream().anyMatch(item -> item.sourceUrl().startsWith("https://yinghuadongman.org.cn/v/52685-")));
         var episode = SanyeSourcePlugin.parsePreview(playback, "https://yinghuadongman.org.cn/v/52685-2-1/");
         assertTrue(episode.episodes().stream().anyMatch(item -> item.playbackUrl().startsWith("https://")
-            && (item.mimeType().equals("application/vnd.apple.mpegurl") || item.mimeType().equals("video/mp4"))));
+            && Media3PlaybackPolicy.supportedMimeType(item.mimeType())));
     }
 }

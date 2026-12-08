@@ -40,18 +40,24 @@ async function bitmap(offsetX, offsetY) {
   const canvas = new OffscreenCanvas(WIDTH, HEIGHT)
   const context = canvas.getContext('2d')
   const image = context.createImageData(WIDTH, HEIGHT)
+  image.data.set(pixels(offsetX, offsetY))
+  context.putImageData(image, 0, 0)
+  return createImageBitmap(canvas)
+}
+
+function pixels(offsetX, offsetY) {
+  const data = new Uint8ClampedArray(WIDTH * HEIGHT * 4)
   for (let y = 0; y < HEIGHT; y++) {
     for (let x = 0; x < WIDTH; x++) {
       const value = Math.round(pattern(x - offsetX, y - offsetY))
       const index = (y * WIDTH + x) * 4
-      image.data[index] = value
-      image.data[index + 1] = value
-      image.data[index + 2] = value
-      image.data[index + 3] = 255
+      data[index] = value
+      data[index + 1] = value
+      data[index + 2] = value
+      data[index + 3] = 255
     }
   }
-  context.putImageData(image, 0, 0)
-  return createImageBitmap(canvas)
+  return data
 }
 
 function median(values) {
@@ -61,7 +67,7 @@ function median(values) {
 }
 
 export async function run() {
-  const report = { supported: false, firstFrameZero: null, measurement: null, timing: null, errors: [] }
+  const report = { supported: false, firstFrameZero: null, measurement: null, timing: null, cpuTiming: null, errors: [] }
   // 探针以 blob 模块运行，相对路径无法解析，因此用页面来源拼绝对地址。
   const module = await import(`${location.origin}/src/video/webgpuMotionEstimator.ts`)
   const estimator = await module.WebGpuMotionEstimator.create()
@@ -132,6 +138,25 @@ export async function run() {
       medianMs: Math.round(timings[Math.floor(timings.length / 2)] * 100) / 100,
       p95Ms: Math.round(timings[Math.ceil(timings.length * 0.95) - 1] * 100) / 100,
       maxMs: Math.round(timings[timings.length - 1] * 100) / 100,
+      width: WIDTH,
+      height: HEIGHT,
+    }
+    const cpuModule = await import(`${location.origin}/src/video/motionFlow.ts`)
+    const cpu = new cpuModule.MotionEstimator()
+    cpu.estimate(pixels(0, 0), WIDTH, HEIGHT)
+    const cpuTimings = []
+    for (let index = 0; index < 24; index++) {
+      const offset = (index % 2 === 0 ? SHIFT_X : -SHIFT_X) + SHIFT_X
+      const started = performance.now()
+      cpu.estimate(pixels(offset, SHIFT_Y), WIDTH, HEIGHT)
+      cpuTimings.push(performance.now() - started)
+    }
+    cpuTimings.sort((left, right) => left - right)
+    report.cpuTiming = {
+      samples: cpuTimings.length,
+      medianMs: Math.round(cpuTimings[Math.floor(cpuTimings.length / 2)] * 100) / 100,
+      p95Ms: Math.round(cpuTimings[Math.ceil(cpuTimings.length * 0.95) - 1] * 100) / 100,
+      maxMs: Math.round(cpuTimings[cpuTimings.length - 1] * 100) / 100,
       width: WIDTH,
       height: HEIGHT,
     }

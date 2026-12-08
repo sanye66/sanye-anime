@@ -44,6 +44,11 @@ function readRepo(relativePath) {
   return { filePath, content: fs.readFileSync(filePath, 'utf8') }
 }
 
+// 只检查 OA 状态表行，避免把状态定义或历史更新记录误判为仍待裁决。
+function contentHasTableStatus(content, status) {
+  return content.split(/\r?\n/).some((line) => line.startsWith('| OA-') && line.includes(status))
+}
+
 const markdownFiles = collectMarkdown(root)
 for (const filePath of markdownFiles) {
   validateMarkdownLinks(filePath, fs.readFileSync(filePath, 'utf8'))
@@ -57,6 +62,13 @@ const factChecks = [
   ['桌宠产品透明边界', 'product/desktop-companion-requirements.md', ['透明', '客户端启动']],
   ['桌宠计划实现阶段', 'docs/desktop-companion-development-plan.md', ['实现阶段', '透明无背景']],
   ['D-026 桌宠启动绑定', 'docs/decision-log.md', ['D-026', '透明无边框', '客户端启动后自动拉起桌宠']],
+  ['D-038 剩余范围裁决', 'docs/decision-log.md', ['D-038', 'BT', 'Jellyfin/Emby', '完整 ASS/SSA', '国际化', 'Android TV', '实体 Android', '长期外源', '目标 Windows 接收方', '同设备开源对比', '任意远程 JavaScript', '恢复条件']],
+  ['D-038 计划同步', 'docs/development-plan.md', ['D-038', 'WP-08 范围裁决', '当前无待办', '恢复']],
+  ['D-038 任务同步', 'docs/development-tasks.md', ['D-038', 'WP-08 范围裁决', '`已验证`', '当前无负责人']],
+  ['D-039 热门展示数据', 'docs/decision-log.md', ['D-039', '24 部', 'AniList', 'display-only']],
+  ['目录结构化字段契约', 'docs/api-contract.md', ['broadcastYear', 'broadcastQuarter', 'PARAM_INVALID']],
+  ['目录 V14 迁移', 'docs/database-design.md', ['V14', 'broadcast_year', 'broadcast_quarter']],
+  ['热门展示目录来源', 'docs/display-catalog-provenance.md', ['24 部', 'AniList', 'display-only', '不提供媒体播放']],
   ['AI 供应商事实', 'docs/environment-config.md', ['硅基流动', 'Qwen/Qwen2.5-7B-Instruct', 'HTTP 402']],
   ['AI 差距状态', 'docs/gap-register.md', ['硅基流动', 'Qwen/Qwen2.5-7B-Instruct', 'HTTP 402']],
   ['AI 性能报告状态', 'docs/performance-test-report.md', ['硅基流动', 'Qwen/Qwen2.5-7B-Instruct', 'HTTP 402']],
@@ -65,6 +77,35 @@ for (const [name, relativePath, terms] of factChecks) {
   const content = readRepo(relativePath).content
   check(name, terms.every((term) => content.includes(term)), `缺少事实：${terms.filter((term) => !content.includes(term)).join('、')}`)
 }
+
+const scopeDecisionFiles = [
+  'docs/decision-log.md',
+  'docs/development-plan.md',
+  'docs/development-tasks.md',
+  'docs/gap-register.md',
+  'docs/open-source-alignment-audit.md',
+  'product/feature-specification.md',
+  'product/android-requirements.md',
+  'product/mvp-freeze.md',
+  'docs/quality-gates.md',
+  'docs/current-status-audit.md',
+  'docs/document-review.md',
+]
+for (const relativePath of scopeDecisionFiles) {
+  const content = readRepo(relativePath).content
+  check(`范围裁决同步 ${relativePath}`, content.includes('D-038'), '缺少 D-038 引用')
+}
+check(
+  '目录 V14 迁移文件存在',
+  fs.existsSync(path.join(root, 'sanye_server/sanye-server-anime/src/main/resources/db/migration/V14__catalog_language_broadcast_quarter.sql')),
+  'V14 迁移文件缺失',
+)
+const alignmentAudit = readRepo('docs/open-source-alignment-audit.md').content
+check(
+  '开源总表不存在未裁决状态',
+  !contentHasTableStatus(alignmentAudit, '`范围未裁决`') && !alignmentAudit.includes('P2，范围待裁决'),
+  'OA 表仍有未裁决状态；D-038 必须为每项给出移出或纳入结论',
+)
 
 // 校验当前测试事实源与文档地图、发布评估、追溯矩阵保持一致；历史记录允许保留旧数字，但当前基线不能漂移。
 const baselineChecks = [
@@ -87,6 +128,8 @@ const packageJson = JSON.parse(readRepo('package.json').content)
 const e2ePackageJson = JSON.parse(readRepo('e2e/package.json').content)
 check('根 E2E 验证命令存在', packageJson.scripts?.['e2e:verify'] === 'pnpm --filter @sanye/sanye_e2e test:verify', 'package.json 缺少 e2e:verify 或命令已漂移')
 check('根 E2E 全量命令存在', packageJson.scripts?.['e2e:all'] === 'pnpm --filter @sanye/sanye_e2e test:all', 'package.json 缺少 e2e:all 或命令已漂移')
+check('管理端目录元数据命令存在', packageJson.scripts?.['test:admin-content'] === 'node --test e2e/admin-catalog-metadata-ui.test.mjs', 'package.json 缺少 test:admin-content 或命令已漂移')
+check('热门展示目录生成命令存在', packageJson.scripts?.['catalog:generate-display'] === 'node sanye_deploy/generate-display-catalog.mjs', 'package.json 缺少 catalog:generate-display 或命令已漂移')
 check('E2E 验证脚本存在', e2ePackageJson.scripts?.['test:verify'] === 'node e2e-verify.mjs', 'e2e/package.json 缺少 test:verify')
 check('E2E 全量脚本存在', e2ePackageJson.scripts?.['test:all'] === 'node run-all.mjs', 'e2e/package.json 缺少 test:all')
 

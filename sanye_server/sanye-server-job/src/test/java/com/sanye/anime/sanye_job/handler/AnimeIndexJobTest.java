@@ -29,7 +29,9 @@ class AnimeIndexJobTest {
 
     @Test
     void reportsCompletedRebuildIncludingEmptyIndex() {
-        when(client.reindex()).thenReturn(ApiResponse.ok(Map.of("indexed", 3), "test"), ApiResponse.ok(Map.of("indexed", 0), "test"));
+        when(client.reindex())
+                .thenReturn(ApiResponse.ok(Map.of("indexed", 3), "test"))
+                .thenReturn(ApiResponse.ok(Map.of("indexed", 0), "test"));
         job.rebuildAnimeIndex();
         assertEquals(200, context.getHandleCode());
         assertTrue(context.getHandleMsg().contains("indexed=3"));
@@ -41,8 +43,12 @@ class AnimeIndexJobTest {
 
     @Test
     void rejectsMissingAndInvalidBusinessResults() {
-        when(client.reindex()).thenReturn(null, ApiResponse.error(403, "secret", "test"),
-                ApiResponse.ok(null, "test"), ApiResponse.ok(Map.of("indexed", -1), "test"), ApiResponse.ok(Map.of(), "test"));
+        when(client.reindex())
+                .thenReturn(null)
+                .thenReturn(ApiResponse.error(403, "secret", "test"))
+                .thenReturn(ApiResponse.ok(null, "test"))
+                .thenReturn(ApiResponse.ok(Map.of("indexed", -1), "test"))
+                .thenReturn(ApiResponse.ok(Map.of(), "test"));
         for (int i = 0; i < 5; i++) {
             job.rebuildAnimeIndex();
             assertEquals(500, context.getHandleCode());

@@ -73,7 +73,7 @@ test('带集数的选集从第一集开始排序，不同线路可直接区分',
     await page.getByRole('button', { name: '搜索来源' }).click()
     await page.getByText('无职转生', { exact: true }).waitFor()
     await page.getByRole('button', { name: '立即观看' }).first().click()
-    await page.getByRole('heading', { name: '选集', exact: true }).waitFor()
+    await page.getByRole('heading', { name: /^选集/ }).waitFor()
 
     const groups = page.locator('.android-detail .android-episode-group')
     assert.equal(await groups.count(), 1, '只展开当前线路，不把三条线路集数铺成长页面')

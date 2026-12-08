@@ -62,9 +62,9 @@ function installTimeline() {
     seen[key] = true
     marks.push({ name, at: Math.round((performance.timeOrigin + performance.now()) * 10) / 10, ...extra })
   }
-  let video = null
   const step = () => {
-    video = video ?? document.querySelector('video')
+    // ArtPlayer 在切换媒体时会重建 video；每帧读取当前节点，避免继续观察已脱离文档的旧节点。
+    const video = document.querySelector('video')
     const host = document.querySelector('.art-video-player')
     if (host) record('player', 'player-mounted')
     if (video) {
@@ -136,17 +136,26 @@ test('search to playback keeps first frame and quality ramp measurable', { timeo
     }
     // 直接观看路径：外部预览自动起播，观察清晰度爬升时刻
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    const externalMediaOrigin = 'https://quality.sanye.test'
     await page.addInitScript(() => localStorage.setItem('sanye:playback:preferences:v1',
       JSON.stringify({ frameRate: 60, quality: 'sharp' })))
-    await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
-    await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, message: 'ok', data: {
-      title: '起播画质测量', originalTitle: '', type: '电影', tags: [],
-      episodes: [{ id: 901, episodeNo: 1, title: '片段', playbackUrl: `${origin}/quality-hls/master.m3u8`,
-        mimeType: 'application/vnd.apple.mpegurl' }] } } }))
-    await serveFixture(page)
+    await page.route('**/api/v1/**', route => {
+      if (!new URL(route.request().url()).pathname.endsWith('/anime/external-preview')) {
+        return route.fulfill({ status: 503, body: '' })
+      }
+      return route.fulfill({ json: { code: 0, message: 'ok', data: {
+        title: '起播画质测量', originalTitle: '', type: '电影', tags: [],
+        episodes: [{ id: 901, episodeNo: 1, title: '片段', playbackUrl: `${externalMediaOrigin}/master.m3u8`,
+          mimeType: 'application/vnd.apple.mpegurl' }] } } })
+    })
+    await page.route(`${externalMediaOrigin}/*`, route => {
+      const name = path.basename(new URL(route.request().url()).pathname)
+      return route.fulfill({ path: path.join(hlsDirectory, name),
+        contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl' })
+    })
     await page.addInitScript(installTimeline)
     const externalClickedAt = Date.now()
-    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${origin}/quality-hls/master.m3u8`)}`)
+    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${externalMediaOrigin}/master.m3u8`)}`)
     await page.waitForFunction(() => (document.querySelector('video')?.videoWidth ?? 0) >= 1280, null, { timeout: 30000 })
     report['external-autoplay'] = { clickedAt: externalClickedAt, marks: await page.evaluate(() => window.__startupMarks) }
     await page.screenshot({ path: path.join(output, 'external-autoplay.png') })

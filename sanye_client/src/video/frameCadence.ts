@@ -37,6 +37,8 @@ export class FrameCadence {
   private pendingLowerHz = 0
   private pendingLowerSamples = 0
   private slow = 0
+  /** 降档后的观察冷却次数：避免压力窗口连续跨档，给新档位一个完整稳定窗口。 */
+  private cooldown = 0
   /** 本播放段是否已经因压力降过档；降档后不再回升，直到下一个播放段（VQ-32）。 */
   private downgraded = false
   private warmup = 2
@@ -89,9 +91,6 @@ export class FrameCadence {
     const outputPressure = sample.outputFps < this.target * 0.9
     // 展示对齐后中间间隔会按刷新周期交替，长帧比例比 P95 间隔更能反映真实退化。
     const frameIntervalP95Ms = sample.frameIntervalP95Ms || 0
-    const jittered = sample.longFrameRatio === undefined
-      ? frameIntervalP95Ms > renderBudget * 1.2
-      : sample.longFrameRatio > 0.05
     const intervalPressure = sample.longFrameRatio === undefined
       ? frameIntervalP95Ms > renderBudget * 1.35
       : sample.longFrameRatio > 0.1
@@ -109,16 +108,22 @@ export class FrameCadence {
       : enhancementPressure ? 'enhancement'
         : flowPressure ? 'flow'
           : deliveryPressure ? 'delivery' : 'none'
+    if (this.cooldown > 0) {
+      this.cooldown -= 1
+      this.slow = 0
+      return
+    }
     const overloaded = renderPressure || (outputPressure && !deliveryPressure && !flowPressure && !enhancementPressure)
     this.slow = overloaded ? this.slow + 1 : 0
     if (this.slow >= 2) {
       // 降档只由「渲染或呈现持续不足」触发；可持续帧率按实测输出与单帧耗时估计。
-      const sustainable = Math.min(sample.outputFps / 0.96, sample.gpuMs > 0 ? 820 / sample.gpuMs : Infinity,
-        jittered && frameIntervalP95Ms ? 1200 / frameIntervalP95Ms : Infinity)
-      const lower = [...FRAME_RATE_OPTIONS].reverse().find(fps => fps < this.target && fps <= sustainable) ?? 60
+      // 一次只降一个可用档，避免 165→60 这类跨越多个档位的台阶造成可见节奏突变。
+      // 若下一档仍有压力，后续统计窗口会继续逐档下调。
+      const lower = [...FRAME_RATE_OPTIONS].reverse().find(fps => fps < this.target) ?? 60
       if (lower !== this.target) {
         this.target = lower
         this.downgraded = true
+        this.cooldown = 3
         this.reason = this.bottleneck === 'render' ? '渲染帧预算不足，已稳定目标帧率' : '处理预算不足，已稳定目标帧率'
       }
       this.slow = 0
@@ -143,6 +148,7 @@ export class FrameCadence {
       this.downgraded = false
     }
     this.warmup = 2; this.slow = 0
+    this.cooldown = 0
     this.bottleneck = 'none'; this.reason = ''
   }
 }

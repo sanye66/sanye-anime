@@ -21,6 +21,7 @@ interface SystemPlaybackState extends SystemPlaybackMetadata {
   ended: boolean
   rate: number
   initialize: boolean
+  allowBackgroundPlayback: boolean
 }
 
 interface SystemPlaybackBridge {
@@ -49,6 +50,7 @@ function finiteTime(value: number): number {
 export function attachSystemPlayback(
   video: HTMLVideoElement,
   metadata: SystemPlaybackMetadata | (() => SystemPlaybackMetadata),
+  options: { allowBackgroundPlayback?: boolean } = {},
 ): () => void {
   disposeCurrent?.()
   if (!Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable('SanyePlayer')) return () => {}
@@ -147,6 +149,7 @@ export function attachSystemPlayback(
           position: finiteTime(video.currentTime), duration: finiteTime(video.duration),
           playing: !video.paused && !video.ended && !video.error,
           explicitPlay, buffering, ended: video.ended, rate: video.playbackRate, initialize: !initialized,
+          allowBackgroundPlayback: options.allowBackgroundPlayback === true,
         }
         explicitPlay = false
         initialized = true

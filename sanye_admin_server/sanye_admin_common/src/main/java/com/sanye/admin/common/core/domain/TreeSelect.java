@@ -2,12 +2,12 @@ package com.sanye.admin.common.core.domain;
 
 import java.io.Serializable;
 import java.util.List;
+import java.util.Objects;
 import java.util.stream.Collectors;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.sanye.admin.common.constant.UserConstants;
 import com.sanye.admin.common.core.domain.entity.SysDept;
 import com.sanye.admin.common.core.domain.entity.SysMenu;
-import com.sanye.admin.common.utils.StringUtils;
 
 /**
  * Treeselect树结构实体类
@@ -40,7 +40,7 @@ public class TreeSelect implements Serializable
     {
         this.id = dept.getDeptId();
         this.label = dept.getDeptName();
-        this.disabled = StringUtils.equals(UserConstants.DEPT_DISABLE, dept.getStatus());
+        this.disabled = Objects.equals(UserConstants.DEPT_DISABLE, dept.getStatus());
         this.children = dept.getChildren().stream().map(TreeSelect::new).collect(Collectors.toList());
     }
 

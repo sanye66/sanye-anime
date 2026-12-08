@@ -34,7 +34,8 @@ test('the WebGPU motion estimator recovers known motion within the per-frame bud
   assert.equal(payload.status, 'passed', `探针执行失败：${payload.error ?? ''}`)
   const report = payload.report
   console.log('WEBGPU_MOTION ' + JSON.stringify({ supported: report.supported, identicalFrames: report.identicalFrames,
-    measurement: report.measurement, timing: report.timing, worker: report.worker, flatRegions: report.flatRegions }))
+    measurement: report.measurement, timing: report.timing, cpuTiming: report.cpuTiming,
+    worker: report.worker, flatRegions: report.flatRegions }))
   assert.deepEqual(report.errors, [], '探针不应记录错误')
   assert.equal(report.supported, true, 'WebGPU 设备必须可用（创建失败原因见 errors）')
 

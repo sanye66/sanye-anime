@@ -1,5 +1,7 @@
 package com.sanye.admin.common.utils.file;
 
+import org.apache.commons.lang3.Strings;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -153,7 +155,7 @@ public class FileUtils
     public static boolean checkAllowDownload(String resource)
     {
         // 禁止目录上跳级别
-        if (StringUtils.contains(resource, ".."))
+        if (Strings.CS.contains(resource, ".."))
         {
             return false;
         }

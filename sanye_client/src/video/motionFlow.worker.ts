@@ -1,6 +1,7 @@
 import { MotionEstimator } from './motionFlow'
 import { WebGpuMotionEstimator } from './webgpuMotionEstimator'
 import type { MotionField } from './motionFlow'
+import { ReusableImageReader } from './pixelReader'
 
 /**
  * 运动估计线程（VQ-42）。
@@ -13,6 +14,9 @@ import type { MotionField } from './motionFlow'
  */
 const cpu = new MotionEstimator()
 let gpu: WebGpuMotionEstimator | null = null
+let gpuProbeFailure = ''
+let runtimeGpuFailure = ''
+const GPU_PROBE_TIMEOUT_MS = 4_000
 
 /**
  * 运动估计后端选择（VQ-45）。
@@ -45,7 +49,37 @@ let flowBackend: FlowBackend = selectBackend()
 let gpuProbe: Promise<void> | null = null
 function primeGpuBackend() {
   if (flowBackend !== 'webgpu' || gpuProbe) return
-  gpuProbe = (async () => { try { gpu = await WebGpuMotionEstimator.create() } catch { gpu = null } })()
+  gpuProbe = (async () => {
+    let settled = false
+    const timer = setTimeout(() => {
+      settled = true
+      gpuProbeFailure = 'WebGPU 设备探测超时，已回退 CPU 光流'
+    }, GPU_PROBE_TIMEOUT_MS)
+    try {
+      const candidate = await WebGpuMotionEstimator.create()
+      if (settled) {
+        candidate?.destroy()
+        return
+      }
+      settled = true
+      clearTimeout(timer)
+      if (!candidate) {
+        gpu = null
+        gpuProbeFailure = 'WebGPU 无可用硬件适配器，已回退 CPU 光流'
+        return
+      }
+      gpu = candidate
+      gpuProbeFailure = ''
+    } catch (error) {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      gpu = null
+      gpuProbeFailure = error instanceof Error
+        ? `WebGPU 初始化失败，已回退 CPU 光流：${error.message}`
+        : 'WebGPU 不可用，已回退 CPU 光流'
+    }
+  })()
 }
 /**
  * 页面运行期请求后端（安卓默认尝试 GPU 加速）。只切换初始后端并开始探测：
@@ -55,6 +89,8 @@ function primeGpuBackend() {
 function requestBackend(next: FlowBackend) {
   if (next !== 'webgpu' || flowBackend === 'webgpu') return
   flowBackend = 'webgpu'
+  gpuProbeFailure = ''
+  runtimeGpuFailure = ''
   primeGpuBackend()
 }
 primeGpuBackend()
@@ -106,6 +142,7 @@ async function process(frame: FrameRequest) {
     const computeMs = performance.now() - start
     self.postMessage({ mediaTime: frame.mediaTime, generation: frame.generation, field, computeMs,
       backend,
+      fallbackReason: backend === 'jsfeat' ? runtimeGpuFailure || gpuProbeFailure : '',
       flowQueueMs: frame.sentAt ? Math.max(0, receivedAt - (frame.sentAt - performance.timeOrigin)) : null,
       analysisMs: frame.sentAt ? performance.now() - analysisStarted : null, sentAt: frame.sentAt },
       { transfer: field.backward ? [field.data.buffer, field.backward.buffer] : [field.data.buffer] })
@@ -114,6 +151,9 @@ async function process(frame: FrameRequest) {
     if (gpu) {
       gpu.destroy()
       gpu = null
+      // CPU 估计器可能保留 GPU 启用前的旧运动场，回退后必须先清掉跨代历史。
+      cpu.reset()
+      runtimeGpuFailure = 'WebGPU 运行期失败，已回退 CPU 光流'
       try { await retryOnCpu(frame) } catch (retryError) { report(retryError, frame) }
       return
     }
@@ -127,7 +167,7 @@ async function retryOnCpu(frame: FrameRequest) {
   const start = performance.now()
   const field = cpu.estimate(readPixels(frame.bitmap), frame.bitmap.width, frame.bitmap.height)
   self.postMessage({ mediaTime: frame.mediaTime, generation: frame.generation, field, computeMs: performance.now() - start,
-    backend: 'jsfeat', fallbackReason: 'WebGPU 运行期失败，已回退 CPU 光流',
+    backend: 'jsfeat', fallbackReason: runtimeGpuFailure,
     flowQueueMs: null, analysisMs: null, sentAt: frame.sentAt },
     { transfer: field.backward ? [field.data.buffer, field.backward.buffer] : [field.data.buffer] })
 }
@@ -136,18 +176,10 @@ function report(error: unknown, frame: FrameRequest) {
   self.postMessage({ error: error instanceof Error ? error.message : '光流计算失败', generation: frame.generation })
 }
 
-/**
- * CPU 路径需要 `Uint8ClampedArray`；GPU 路径直接消费位图，因此只在回退时读取。
- * 画布按尺寸复用：回退路径仍要跑满帧率，每帧新建画布会额外增加分配开销。
- */
-let readback: OffscreenCanvas | null = null
+/** CPU 路径需要 RGBA 像素；GPU 路径直接消费位图，因此只在回退时读取。 */
+const pixelReader = new ReusableImageReader()
 function readPixels(bitmap: ImageBitmap): Uint8ClampedArray {
-  if (!readback || readback.width !== bitmap.width || readback.height !== bitmap.height) {
-    readback = new OffscreenCanvas(bitmap.width, bitmap.height)
-  }
-  const context = readback.getContext('2d', { willReadFrequently: true })!
-  context.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height)
-  return context.getImageData(0, 0, bitmap.width, bitmap.height).data
+  return pixelReader.read(bitmap)
 }
 
 self.onmessage = (event: MessageEvent<FrameRequest | BackendCommand>) => {

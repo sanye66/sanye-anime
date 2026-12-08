@@ -7,6 +7,8 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(android.os.Bundle savedInstanceState) {
         registerPlugin(SanyeCatalogPlugin.class);
         registerPlugin(SanyeSourcePlugin.class);
+        registerPlugin(SanyeDlnaPlugin.class);
+        registerPlugin(SanyeReminderPlugin.class);
         registerPlugin(SanyePlayerPlugin.class);
         registerPlugin(SanyeMedia3Plugin.class);
         registerPlugin(SanyeMediaFetchPlugin.class);

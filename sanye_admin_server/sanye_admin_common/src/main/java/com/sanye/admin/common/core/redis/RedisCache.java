@@ -1,16 +1,23 @@
 package com.sanye.admin.common.core.redis;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.BoundSetOperations;
+import org.springframework.data.redis.core.Cursor;
 import org.springframework.data.redis.core.HashOperations;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.ScanOptions;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.serializer.SerializationException;
 import org.springframework.stereotype.Component;
 
 /**
@@ -22,6 +29,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class RedisCache
 {
+    private static final int SCAN_BATCH_SIZE = 500;
+    private static final int MULTI_READ_BATCH_SIZE = 200;
+
     @Autowired
     public RedisTemplate redisTemplate;
 
@@ -47,6 +57,12 @@ public class RedisCache
     public <T> void setCacheObject(final String key, final T value, final Integer timeout, final TimeUnit timeUnit)
     {
         redisTemplate.opsForValue().set(key, value, timeout, timeUnit);
+    }
+
+    /** 仅续期仍存在的缓存，避免已撤销的登录会话被迟到请求重新创建。 */
+    public <T> boolean setCacheObjectIfPresent(final String key, final T value, final Integer timeout, final TimeUnit timeUnit)
+    {
+        return Boolean.TRUE.equals(redisTemplate.opsForValue().setIfPresent(key, value, timeout, timeUnit));
     }
 
     /**
@@ -109,6 +125,48 @@ public class RedisCache
     }
 
     /**
+     * 分批读取多个缓存对象；单条损坏的数据键单独返回，避免污染其他有效对象。
+     */
+    public <T> CacheBatchResult<T> getCacheObjects(final Collection<String> keys)
+    {
+        Map<String, T> cacheObjects = new LinkedHashMap<>();
+        Set<String> invalidKeys = new TreeSet<>();
+        if (keys == null || keys.isEmpty())
+        {
+            return new CacheBatchResult<>(cacheObjects, invalidKeys);
+        }
+
+        List<String> orderedKeys = new ArrayList<>(keys);
+        for (int start = 0; start < orderedKeys.size(); start += MULTI_READ_BATCH_SIZE)
+        {
+            int end = Math.min(start + MULTI_READ_BATCH_SIZE, orderedKeys.size());
+            List<String> batch = orderedKeys.subList(start, end);
+            try
+            {
+                List<Object> values = redisTemplate.opsForValue().multiGet(batch);
+                if (values == null || values.size() != batch.size())
+                {
+                    readCacheObjectsOneByOne(batch, cacheObjects, invalidKeys);
+                    continue;
+                }
+                for (int index = 0; index < batch.size(); index++)
+                {
+                    Object value = values.get(index);
+                    if (value != null)
+                    {
+                        cacheObjects.put(batch.get(index), castCacheObject(value));
+                    }
+                }
+            }
+            catch (SerializationException ex)
+            {
+                readCacheObjectsOneByOne(batch, cacheObjects, invalidKeys);
+            }
+        }
+        return new CacheBatchResult<>(cacheObjects, invalidKeys);
+    }
+
+    /**
      * 删除单个对象
      *
      * @param key
@@ -124,9 +182,9 @@ public class RedisCache
      * @param collection 多个对象
      * @return
      */
-    public boolean deleteObject(final Collection collection)
+    public boolean deleteObject(final Collection<String> collection)
     {
-        return redisTemplate.delete(collection) > 0;
+        return redisTemplate.unlink(collection) > 0;
     }
 
     /**
@@ -263,6 +321,50 @@ public class RedisCache
      */
     public Collection<String> keys(final String pattern)
     {
-        return redisTemplate.keys(pattern);
+        Set<String> keys = new TreeSet<>();
+        try (Cursor<Object> cursor = redisTemplate.scan(
+                ScanOptions.scanOptions().match(pattern).count(SCAN_BATCH_SIZE).build()))
+        {
+            while (cursor.hasNext())
+            {
+                keys.add(String.valueOf(cursor.next()));
+            }
+        }
+        return keys;
+    }
+
+    private <T> void readCacheObjectsOneByOne(
+            Collection<String> keys, Map<String, T> cacheObjects, Set<String> invalidKeys)
+    {
+        for (String key : keys)
+        {
+            try
+            {
+                T value = getCacheObject(key);
+                if (value != null)
+                {
+                    cacheObjects.put(key, value);
+                }
+            }
+            catch (SerializationException ex)
+            {
+                invalidKeys.add(key);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> T castCacheObject(Object value)
+    {
+        return (T) value;
+    }
+
+    public record CacheBatchResult<T>(Map<String, T> values, Set<String> invalidKeys)
+    {
+        public CacheBatchResult
+        {
+            values = Collections.unmodifiableMap(new LinkedHashMap<>(values));
+            invalidKeys = Collections.unmodifiableSet(new TreeSet<>(invalidKeys));
+        }
     }
 }

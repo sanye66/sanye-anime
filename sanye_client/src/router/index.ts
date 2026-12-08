@@ -2,8 +2,7 @@ import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router
 import { useAuthStore } from '@/stores/auth'
 import { authApi } from '@/api/auth'
 import { desktopMode } from '@/desktop'
-
-type RouteLoader = () => Promise<unknown>
+import { createRoutePrefetchController, type RouteLoader } from './routePrefetch'
 
 // 保留路由加载器引用，供应用在用户悬停链接时提前准备页面代码。
 const routeLoaders: Record<string, RouteLoader> = {
@@ -23,8 +22,6 @@ const routeLoaders: Record<string, RouteLoader> = {
   officialAbout: () => import('@/views/officialAboutView.vue'),
   officialLegal: () => import('@/views/officialLegalView.vue'),
 }
-const prefetchedRoutes = new Set<string>()
-
 const router = createRouter({
   history: import.meta.env.MODE === 'android' ? createWebHashHistory() : createWebHistory(),
   routes: [
@@ -46,15 +43,14 @@ const router = createRouter({
   ],
 })
 
+const routePrefetch = createRoutePrefetchController(routeLoaders, to => {
+  const resolved = router.resolve(to)
+  return typeof resolved.name === 'string' ? resolved.name : ''
+})
+
 /** 在点击前加载目标页面代码，避免懒加载从点击后才开始。 */
 export function prefetchRoute(to: string): void {
-  const resolved = router.resolve(to)
-  const name = typeof resolved.name === 'string' ? resolved.name : ''
-  const loader = routeLoaders[name]
-  if (loader && !prefetchedRoutes.has(name)) {
-    prefetchedRoutes.add(name)
-    void loader()
-  }
+  routePrefetch.prefetch(to)
 }
 
 // 路由守卫负责 CAS ticket 换会话、受保护页面拦截和页面标题同步。

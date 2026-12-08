@@ -122,6 +122,8 @@ async function main() {
   if (!target) throw new Error('Usage: node sanye_desktop/verify-packaged-runtime.cjs "<package dir or exe>" [--electron <exe>]')
   const electronIndex = process.argv.indexOf('--electron')
   const loaderOverride = electronIndex >= 0 ? process.argv[electronIndex + 1] : null
+  // 允许在已有桌面实例占用首选端口时验收交付包；此时更应验证端口顺延，而不是终止用户正在使用的实例。
+  const allowPortFallback = process.env.SANYE_VERIFY_ALLOW_PORT_FALLBACK === '1'
   const { exe, root } = resolvePackage(target)
   const application = path.join(root, 'resources', 'app.asar', 'runtime.cjs')
   const runtimeRoot = path.join(root, 'resources', 'runtime')
@@ -155,12 +157,17 @@ async function main() {
     SANYE_PROBE_DATA: data,
   }
   try {
-    // Pass 0: preferred port free, so the stable origin must win.
+    // Pass 0: by default the preferred port must win. In coexistence mode it may
+    // be occupied by another real instance, so accept and verify the fallback.
     {
       const session = await startProbe(loader, environment)
       try {
         const probe = session.probe
-        if (probe.port !== PREFERRED_PORT || probe.portFallback) throw new Error(`空闲时未使用首选端口：${JSON.stringify(probe)}`)
+        if (allowPortFallback) {
+          if (!probe.portFallback || probe.port <= PREFERRED_PORT) throw new Error(`首选端口被占用时未顺延：${JSON.stringify(probe)}`)
+        } else if (probe.port !== PREFERRED_PORT || probe.portFallback) {
+          throw new Error(`空闲时未使用首选端口：${JSON.stringify(probe)}`)
+        }
         const anonymous = await request(`${probe.origin}/api/v1/anime`)
         if (anonymous.status !== 403) throw new Error(`未携带会话 Cookie 的接口请求应被拒绝，实际 ${anonymous.status}`)
         const catalog = await request(`${probe.origin}/api/v1/anime`, `sanyeDesktop=${probe.cookie}`)
@@ -174,7 +181,10 @@ async function main() {
     }
     const layout = JSON.parse(await fs.readFile(path.join(data, 'runtime-layout.json'), 'utf8'))
     report.passes[0].renderer = layout.renderer
-    if (layout.renderer?.port !== PREFERRED_PORT || layout.renderer?.portFallback) throw new Error(`runtime-layout.json 未记录首选端口：${JSON.stringify(layout.renderer)}`)
+    if (layout.renderer?.port !== report.passes[0].port
+      || layout.renderer?.portFallback !== report.passes[0].portFallback) {
+      throw new Error(`runtime-layout.json 未记录实际监听端口：${JSON.stringify(layout.renderer)}`)
+    }
     report.passes[0].postgres = { executableRelocated: layout.relocatedRuntime, databaseRelocated: layout.relocatedData }
     if (layout.relocatedRuntime !== expectRelocatedRuntime) throw new Error(`PostgreSQL 运行库镜像状态与路径判定不一致：${layout.relocatedRuntime}`)
     if (layout.relocatedData !== expectRelocatedData) throw new Error(`PostgreSQL 数据目录镜像状态与路径判定不一致：${layout.relocatedData}`)
@@ -213,7 +223,7 @@ async function main() {
       report.passes.push({ pass: 2, port: probe.port, portFallback: probe.portFallback, catalogItems: items, reusedDatabase: true })
     } finally { await session.stop() }
     report.status = 'passed'
-    console.log(`交付包运行时验收通过：首选端口 ${PREFERRED_PORT} 正常、被占用时顺延、三个业务服务就绪、目录数据 ${items} 条、重启复用数据库`)
+    console.log(`交付包运行时验收通过：端口${allowPortFallback ? '被占用时顺延' : '正常与顺延'}、三个业务服务就绪、目录数据 ${items} 条、重启复用数据库`)
     if (!report.loaderIsPackageExe) console.log(`注意：本次使用同版本 Electron 作为加载器（${loader}）；包内 EXE 在本机被应用程序控制策略拦截，该边界已记录在报告中。`)
   } catch (error) {
     report.status = 'failed'

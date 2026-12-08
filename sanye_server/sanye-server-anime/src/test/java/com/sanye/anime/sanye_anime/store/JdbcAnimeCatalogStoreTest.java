@@ -32,9 +32,13 @@ class JdbcAnimeCatalogStoreTest {
                 "/covers/anime-" + id + ".svg", List.of("科幻", "冒险"), "周三 22:00 更新");
     }
 
+    private static <T> RowMapper<T> anyRowMapper(Class<T> ignored) {
+        return any();
+    }
+
     @Test
     void publishedCardsQueriesPublishedOnly() {
-        when(jdbc.query(anyString(), any(RowMapper.class))).thenReturn(List.of(card(1, "已发布")));
+        when(jdbc.query(anyString(), anyRowMapper(AnimeCard.class))).thenReturn(List.of(card(1, "已发布")));
         List<AnimeCard> cards = store.publishedCards();
         assertEquals(1, cards.size());
         assertEquals("星海回声", cards.get(0).title());
@@ -42,7 +46,7 @@ class JdbcAnimeCatalogStoreTest {
 
     @Test
     void cardOfReturnsNullWhenMissing() {
-        when(jdbc.query(anyString(), any(RowMapper.class), anyLong())).thenReturn(List.of());
+        when(jdbc.query(anyString(), anyRowMapper(AnimeCard.class), anyLong())).thenReturn(List.of());
         assertNull(store.cardOf(99));
     }
 
@@ -70,8 +74,23 @@ class JdbcAnimeCatalogStoreTest {
     }
 
     @Test
+    void addCardStoresStructuredLanguageAndBroadcastQuarter() {
+        when(jdbc.queryForObject(anyString(), eq(Long.class), any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), any(), any(), any(), any())).thenReturn(18L);
+
+        AnimeCard created = store.addCard("结构化作品", "", "电视动画", 2021, "简介", List.of("奇幻"),
+                "已完结", "草稿", null, null, "ja", 2021, 1);
+
+        assertEquals("ja", created.language());
+        assertEquals(2021, created.broadcastYear());
+        assertEquals(1, created.broadcastQuarter());
+        assertEquals("/covers/anime-placeholder.svg", created.coverUrl());
+    }
+
+    @Test
     void replaceCardUpdatesWhenExists() {
-        when(jdbc.query(anyString(), any(RowMapper.class), anyLong())).thenReturn(List.of(card(1, "已发布")));
+        when(jdbc.query(anyString(), anyRowMapper(AnimeCard.class), anyLong()))
+                .thenReturn(List.of(card(1, "已发布")));
         when(jdbc.update(anyString(), any(), any(), any(), any(), any(), any(), any(), anyLong())).thenReturn(1);
         AnimeCard replaced = store.replaceCard(1, "新标题", "", "电视动画", 2026, "新简介",
                 List.of("测试"), "周五 20:00 更新");
@@ -83,13 +102,14 @@ class JdbcAnimeCatalogStoreTest {
 
     @Test
     void replaceCardReturnsNullWhenMissing() {
-        when(jdbc.query(anyString(), any(RowMapper.class), anyLong())).thenReturn(List.of());
+        when(jdbc.query(anyString(), anyRowMapper(AnimeCard.class), anyLong())).thenReturn(List.of());
         assertNull(store.replaceCard(99, "标题", "", "电视动画", 2026, "", List.of(), ""));
     }
 
     @Test
     void replaceCardStoresSourceAndCover() {
-        when(jdbc.query(anyString(), any(RowMapper.class), anyLong())).thenReturn(List.of(card(1, "已发布")));
+        when(jdbc.query(anyString(), anyRowMapper(AnimeCard.class), anyLong()))
+                .thenReturn(List.of(card(1, "已发布")));
 
         AnimeCard replaced = store.replaceCard(1, "新标题", "", "电视动画", 2026, "新简介",
                 List.of("测试"), "已完结", "https://example.com/anime/1", "/admin-profile/profile/1.jpg");
@@ -107,20 +127,21 @@ class JdbcAnimeCatalogStoreTest {
 
     @Test
     void statusOfAndSummaryOfReadBack() {
-        when(jdbc.query(anyString(), any(RowMapper.class), anyLong())).thenReturn(List.of("已发布"));
+        when(jdbc.query(anyString(), anyRowMapper(String.class), anyLong())).thenReturn(List.of("已发布"));
         assertEquals("已发布", store.statusOf(1));
         assertEquals("已发布", store.statusOf(1));
     }
 
     @Test
     void sourceOfReadsSourceUrl() {
-        when(jdbc.query(anyString(), any(RowMapper.class), anyLong())).thenReturn(List.of("https://example.com/anime/1"));
+        when(jdbc.query(anyString(), anyRowMapper(String.class), anyLong()))
+                .thenReturn(List.of("https://example.com/anime/1"));
         assertEquals("https://example.com/anime/1", store.sourceOf(1));
     }
 
     @Test
     void summaryByIdCollectsRows() {
-        when(jdbc.query(anyString(), any(RowMapper.class))).thenAnswer(invocation -> {
+        when(jdbc.query(anyString(), anyRowMapper(Object.class))).thenAnswer(invocation -> {
             RowMapper<?> mapper = invocation.getArgument(1);
             return List.of();
         });
@@ -131,7 +152,7 @@ class JdbcAnimeCatalogStoreTest {
 
     @Test
     void detailOfReturnsNullWhenMissing() {
-        when(jdbc.query(anyString(), any(RowMapper.class), anyLong())).thenReturn(List.of());
+        when(jdbc.query(anyString(), anyRowMapper(Object.class), anyLong())).thenReturn(List.of());
         assertNull(store.detailOf(99));
     }
 }

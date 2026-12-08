@@ -25,6 +25,9 @@ const form = ref({
   originalTitle: '',
   type: '',
   year: undefined as number | undefined,
+  language: '',
+  broadcastYear: undefined as number | undefined,
+  broadcastQuarter: undefined as number | undefined,
   summary: '',
   tagsText: '',
   updateText: '',
@@ -78,7 +81,8 @@ async function updateStatus(row: AdminAnime, status: AnimeStatus) {
 function openCreate() {
   editingId.value = null
   form.value = {
-    title: '', originalTitle: '', type: '', year: undefined, summary: '', tagsText: '', updateText: '',
+    title: '', originalTitle: '', type: '', year: undefined, language: '', broadcastYear: undefined,
+    broadcastQuarter: undefined, summary: '', tagsText: '', updateText: '',
     sourceUrl: '', coverUrl: '',
   }
   dialogVisible.value = true
@@ -101,6 +105,9 @@ async function openEdit(row: AdminAnime) {
       originalTitle: detail.originalTitle,
       type: detail.type,
       year: detail.year,
+      language: detail.language ?? '',
+      broadcastYear: detail.broadcastYear,
+      broadcastQuarter: detail.broadcastQuarter,
       summary: detail.summary,
       tagsText: detail.tags.join('，'),
       updateText: detail.updateText,
@@ -124,6 +131,9 @@ async function saveForm() {
     originalTitle: form.value.originalTitle.trim(),
     type: form.value.type.trim(),
     year: form.value.year,
+    language: form.value.language.trim(),
+    broadcastYear: form.value.broadcastYear == null ? '' : String(form.value.broadcastYear),
+    broadcastQuarter: form.value.broadcastQuarter == null ? '' : String(form.value.broadcastQuarter),
     summary: form.value.summary.trim(),
     tags: form.value.tagsText.trim(),
     updateText: form.value.updateText.trim(),
@@ -260,6 +270,22 @@ async function importAnimeByUrl() {
           </el-form-item>
           <el-form-item label="年份">
             <el-input-number v-model="form.year" :min="1900" :max="2100" controls-position="right" />
+          </el-form-item>
+        </div>
+        <div class="anime-draft-row anime-draft-row--metadata">
+          <el-form-item label="原始语言（BCP-47）">
+            <el-input v-model="form.language" maxlength="16" placeholder="例如：ja / zh-CN" />
+          </el-form-item>
+          <el-form-item label="首播年份">
+            <el-input-number v-model="form.broadcastYear" :min="1900" :max="2100" controls-position="right" />
+          </el-form-item>
+          <el-form-item label="首播季度">
+            <el-select v-model="form.broadcastQuarter" clearable placeholder="未知">
+              <el-option label="Q1" :value="1" />
+              <el-option label="Q2" :value="2" />
+              <el-option label="Q3" :value="3" />
+              <el-option label="Q4" :value="4" />
+            </el-select>
           </el-form-item>
         </div>
         <el-form-item label="简介">

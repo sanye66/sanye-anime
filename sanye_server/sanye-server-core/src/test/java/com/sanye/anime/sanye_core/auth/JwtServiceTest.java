@@ -18,6 +18,13 @@ class JwtServiceTest {
     }
 
     @Test
+    void roundTripsJsonSpecialCharacters() {
+        String username = "user\"\\\n猫";
+        String token = jwtService.issue(7, username);
+        assertEquals(username, jwtService.verify(token).orElseThrow().username());
+    }
+
+    @Test
     void rejectsTamperedToken() {
         String token = jwtService.issue(1, "u");
         String tampered = token.substring(0, token.length() - 2) + "xx";

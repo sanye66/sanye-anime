@@ -7,8 +7,29 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 public class SearchSchedulingTest {
+    @Test public void diagnosticsExposeQueueWaitRunTimeAndZeroBacklog() throws Exception {
+        var scheduler = new SourceSearchScheduler();
+        var finished = new CountDownLatch(1);
+        try {
+            scheduler.submit(false, "interactive", "作品", finished::countDown, () -> {});
+            assertTrue(finished.await(1, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1);
+            SourceSearchScheduler.Stats stats;
+            do {
+                stats = scheduler.stats();
+                if (stats.completed() == 1) break;
+                Thread.sleep(10);
+            } while (System.nanoTime() < deadline);
+            assertEquals(1, stats.submitted());
+            assertEquals(1, stats.completed());
+            assertEquals(0, stats.queued());
+            assertTrue(stats.maxQueueMs() >= 0);
+            assertTrue(stats.maxRunMs() >= 0);
+        } finally { scheduler.shutdown(); }
+    }
+
     @Test public void newKeywordCancelsRunningAndQueuedOldSearches() throws Exception {
-        var scheduler = new SanyeSourcePlugin.SearchScheduler();
+        var scheduler = new SourceSearchScheduler();
         var started = new CountDownLatch(2);
         var release = new CountDownLatch(1);
         var cancelled = new AtomicInteger();
@@ -27,7 +48,7 @@ public class SearchSchedulingTest {
     }
 
     @Test public void interactiveCancelsBackgroundButSameKeywordSubscriptionsCoexist() throws Exception {
-        var scheduler = new SanyeSourcePlugin.SearchScheduler();
+        var scheduler = new SourceSearchScheduler();
         var backgroundStarted = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var cancelled = new AtomicInteger();

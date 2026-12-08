@@ -2,11 +2,15 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v2.17 |
+| 文档版本 | v2.21 |
 | 文档状态 | 基线（环境变量与中间件连接唯一基准） |
 | 唯一基准 | 是（环境变量、连接配置） |
 | 关联文档 | [数据库设计](./database-design.md)、[安全设计](./security-design.md)、[部署说明](../sanye_deploy/README.md)、[CI/CD](./ci-cd.md) |
-| 更新时间 | 2026-10-13 |
+| 更新时间 | 2026-11-06 |
+
+更新记录：2026-11-06，v2.21，完整本地业务栈运行通过。`run-local.ps1` 在无 RabbitMQ 的 `local` 模式关闭 Rabbit 健康项和监听自动启动，避免可选中间件让应用健康误报；本机同时运行 PostgreSQL 18.4、Redis、网关、8 个业务服务、管理端和 Mock CAS。管理端要求显式 Redis 缓存管理器。RabbitMQ、Elasticsearch 和 XXL-JOB 仍不在本地无容器模式内，不能视为完整中间件环境。
+
+更新记录：2026-11-05，v2.18，动漫目录新增 V14 结构化语言与首播季度迁移；当前 PostgreSQL 数据基线由 22 条迁移记录更新为 23 条。迁移需要正常启动业务服务或显式执行 Flyway 后生效，单纯构建前端不会改变现有数据库。
 
 ## 本轮安全配置（2026-10-13）
 
@@ -207,6 +211,8 @@ pwsh -ExecutionPolicy Bypass -File .\sanye_deploy\configure-middleware.ps1 `
 | AUTH_SCHEMA | sanye_auth | auth 服务 schema |
 | FILE_STORAGE_DIR | sanye_deploy/.local/files | 文件存储目录 |
 | FAVORITE_SCHEMA / FEEDBACK_SCHEMA / FILE_SCHEMA | 对应服务名 | 各服务 schema（配置项，本地可忽略） |
+| SANYE_FAVORITE_TEST_DB_URL | 空 | 收藏与继续观看 PostgreSQL 专项 JDBC 地址；数据库名必须包含 `test`，禁止指向应用库 |
+| SANYE_LIVE_SUBSCRIPTION | 空 | 真实订阅专项显式设为 `1`；普通测试不访问外部站点 |
 
 ## 3. 管理端环境变量（sanye_admin_server）
 
@@ -228,10 +234,10 @@ pwsh -ExecutionPolicy Bypass -File .\sanye_deploy\configure-middleware.ps1 `
 
 | 中间件 | 导入内容 | 当前验证结果 | 说明 |
 | --- | --- | --- | --- |
-| PostgreSQL `sanye_anime` | anime/auth/ai-chat/favorite/file/feedback/job/search 8 个 schema 的 `V*.sql` | 6 部正式作品、4 篇法律正文、22 条迁移记录、21 条文件元数据 | 业务库与管理库分离；V3 历史种子经 V7 清理、V8 元数据规范化后，当前运行库仅保留《你的名字》和无职转生各独立篇章 |
+| PostgreSQL `sanye_anime` | anime/auth/ai-chat/favorite/file/feedback/job/search 8 个 schema 的 `V*.sql` | 6 部正式作品、4 篇法律正文、23 条迁移记录、21 条文件元数据 | 业务库与管理库分离；V3 历史种子经 V7 清理、V8 元数据规范化、V14 语言与季度回填后，当前运行库仅保留《你的名字》和无职转生各独立篇章 |
 | PostgreSQL `sanye_admin` | RuoYi 管理表和 Quartz 表 | 2 个管理用户、92 个菜单、Quartz 表已创建 | 管理库首次导入时执行，已有表无标记时不会执行包含 `DROP TABLE` 的初始化脚本 |
 | Elasticsearch | `sanye_anime` 索引和作品搜索文档 | 6 条正式作品文档 | 文档由 PostgreSQL 当前正式作品数据生成，可重复 bulk 覆盖；重建前清理旧文档 |
-| Redis | `sanye:home:home:FEATURED/LATEST/POPULAR` 和导入版本键 | 3 个首页缓存键 | Redis 是运行时缓存，TTL 过期后由服务回源刷新 |
+| Redis | `sanye:home:home:FEATURED/JV/MOVIE` 和导入版本键 | 3 个首页缓存键 | Redis 是运行时缓存，TTL 过期后由服务回源刷新；标签在进入缓存前规范化为大写枚举 |
 | MinIO | `sanye-anime/covers/*` 封面对象 | 21 个对象、21 条 `sanye_file` 元数据 | 同步到本地文件服务目录，避免当前文件服务仍使用本地存储时出现元数据孤儿 |
 | Nacos | `sanye-common.yaml`、8 个业务服务 YAML、网关 YAML | COMMON_GROUP 1 条、BUSINESS_GROUP 9 条，共 10 条 | Nacos API 仅通过 `nacos:8848` 容器网络访问；实例由服务运行时注册 |
 | RabbitMQ | `sanye.events` topic 交换机、`sanye.events.audit` 持久队列和 `#` 绑定 | 拓扑存在、消息数 0 | 当前代码没有真实消费者和发布者，不导入伪造消息 |
@@ -314,6 +320,8 @@ pwsh -ExecutionPolicy Bypass -File .\sanye_deploy\import-middleware-data.ps1
 
 | 日期 | 版本 | 变更 | 依据 |
 | --- | --- | --- | --- |
+| 2026-11-06 | v2.21 | 本地无 RabbitMQ 模式关闭可选健康项和监听；10 端口业务栈及管理端运行验证 | `pnpm test:run-local` 1/1、端口探测、完整冒烟 |
+| 2026-11-06 | v2.20 | 修复本地 PostgreSQL 探活与 `pg_ctl` 启动等待；验证最小核心本地栈 | `pnpm test:run-local` 1/1、运行中 PostgreSQL/Redis、核心网关路由 |
 | 2026-08-19 | v1.0 | 建立环境配置基线：环境分层、后端/管理端/前端变量、密钥规则 | 企业级文档完善 |
 | 2026-08-21 | v1.1 | 补齐硅基流动真实模型配置、HTTP 402 外部阻塞和文档一致性约束 | 真实联调结果、GAP-006 |
 | 2026-08-21 | v1.2 | 登记 XXL-JOB full profile 的 MySQL 密码变量，并同步 Compose 自包含部署规则 | T-B-03、sanye_deploy/compose.yaml |

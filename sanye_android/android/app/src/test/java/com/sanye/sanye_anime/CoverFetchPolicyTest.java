@@ -26,6 +26,10 @@ public class CoverFetchPolicyTest {
 
     @Test public void acceptsBoundedImageAndRejectsSpoofedOrOversizedContent() throws Exception {
         assertArrayEquals(png, CoverFetchPolicy.readImage(new ByteArrayInputStream(png), "image/png", png.length).bytes());
+        assertEquals("image/png", CoverFetchPolicy.readImage(
+                new ByteArrayInputStream(png), "application/octet-stream", png.length).mime());
+        assertEquals("image/png", CoverFetchPolicy.readImage(
+                new ByteArrayInputStream(png), "", png.length).mime());
         assertThrows(IOException.class, () -> CoverFetchPolicy.readImage(new ByteArrayInputStream(png), "image/jpeg", png.length));
         assertThrows(IOException.class, () -> CoverFetchPolicy.readImage(new ByteArrayInputStream(png), "image/svg+xml", png.length));
         assertThrows(IOException.class, () -> CoverFetchPolicy.readImage(new ByteArrayInputStream(png), "image/png", png.length + 1));

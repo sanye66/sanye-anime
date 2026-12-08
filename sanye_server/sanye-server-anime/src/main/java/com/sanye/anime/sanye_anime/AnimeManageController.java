@@ -74,7 +74,8 @@ public class AnimeManageController {
                 body.get("title"), body.get("originalTitle"), body.get("type"),
                 body.get("year") == null || body.get("year").isBlank() ? null : Integer.valueOf(body.get("year")),
                 body.get("summary"), body.get("tags"), body.get("updateText"),
-                body.get("sourceUrl"), body.get("coverUrl")), requestId());
+                body.get("sourceUrl"), body.get("coverUrl"), body.get("language"),
+                body.get("broadcastYear"), body.get("broadcastQuarter")), requestId());
     }
 
     /** 从授权 URL 一键导入作品简介、封面和视频资源。 */
@@ -94,7 +95,8 @@ public class AnimeManageController {
                 id, body.get("title"), body.get("originalTitle"), body.get("type"),
                 body.get("year") == null || body.get("year").isBlank() ? null : Integer.valueOf(body.get("year")),
                 body.get("summary"), body.get("tags"), body.get("updateText"),
-                body.get("sourceUrl"), body.get("coverUrl")), requestId());
+                body.get("sourceUrl"), body.get("coverUrl"), body.get("language"),
+                body.get("broadcastYear"), body.get("broadcastQuarter")), requestId());
     }
 
     /** 修改作品管理状态，发布状态由服务层决定公开可见性。 */

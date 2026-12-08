@@ -3,6 +3,7 @@ package com.sanye.anime.sanye_favorite;
 import com.sanye.anime.sanye_favorite.client.AnimeBrief;
 import com.sanye.anime.sanye_favorite.client.AnimeClient;
 import com.sanye.anime.sanye_favorite.model.ContinueWatchingRequest;
+import com.sanye.anime.sanye_favorite.model.ContinueWatchingItem;
 import com.sanye.anime.sanye_core.auth.AuthContext;
 import com.sanye.anime.sanye_core.exception.BusinessException;
 import com.sanye.anime.sanye_core.web.ApiResponse;
@@ -155,11 +156,14 @@ class FavoriteServiceTest {
     }
 
     @Test
-    void saveContinueWatchingUpserts() {
+    void saveContinueWatchingCreatesWithReturnedRevision() {
         var request = new ContinueWatchingRequest(1L, 2L, "第二集", 12L, 100L, false);
+        var saved = new ContinueWatchingItem(1L, 2L, "第二集", 12L, 100L, false, "2026-10-29T00:00:00Z", 1L);
+        when(jdbc.query(anyString(), org.mockito.ArgumentMatchers.<RowMapper<ContinueWatchingItem>>any(),
+                any(), any(), any(), any(), any(), any(), any())).thenReturn(List.of(saved));
         var result = service.saveContinueWatching("device:d1", request);
-        verify(jdbc).update(anyString(), eq("device:d1"), eq(1L), eq(2L), eq("第二集"), eq(12L), eq(100L), eq(false));
         assertEquals(1L, result.animeId());
+        assertEquals(1L, result.revision());
         assertNotNull(result.updatedAt());
     }
 

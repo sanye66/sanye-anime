@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 
-type Stage = 'search' | 'preview' | 'resolve' | 'firstFrame' | 'stall' | 'playback' | 'seek'
+type Stage = 'search' | 'preview' | 'resolve' | 'route' | 'firstFrame' | 'stall' | 'playback' | 'seek'
 type Outcome = 'success' | 'partial' | 'empty' | 'failed' | 'cancelled'
 export interface ExperienceEvent { stage: Stage; outcome: Outcome; milliseconds: number; at: number; source: string; count?: number; engine?: 'web' | 'media3'; code?: string }
 export const experienceEvents = ref<ExperienceEvent[]>([])
@@ -24,7 +24,7 @@ export function recordExperience(stage: Stage, outcome: Outcome, milliseconds: n
     stage, outcome, milliseconds: Math.round(Math.max(0, Math.min(3_600_000, Number.isFinite(milliseconds) ? milliseconds : 0))),
     at: Date.now(), source: sourceHost(source), ...(Number.isFinite(count) ? { count: Math.max(0, Math.round(count!)) } : {}),
     ...(detail?.engine ? { engine: detail.engine } : {}),
-    ...(detail?.code && /^[A-Z0-9_]{1,80}$/.test(detail.code) ? { code: detail.code } : {}),
+    ...(detail?.code && /^[A-Z0-9_-]{1,80}$/i.test(detail.code) ? { code: detail.code } : {}),
   }].slice(-100)
 }
 export function measureExperience(stage: Stage, source = '') {

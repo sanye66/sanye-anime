@@ -45,7 +45,7 @@ public class RabbitOutboxPublisher {
                 rabbit.send("sanye.events", row.type(),
                         new Message(mapper.writeValueAsBytes(envelope), properties), correlation);
                 var confirmation = correlation.getFuture().get(5, TimeUnit.SECONDS);
-                if (!confirmation.isAck() || correlation.getReturned() != null) {
+                if (!confirmation.ack() || correlation.getReturned() != null) {
                     throw new IllegalStateException("Broker rejected or returned event");
                 }
                 repository.markSent(row.eventId());

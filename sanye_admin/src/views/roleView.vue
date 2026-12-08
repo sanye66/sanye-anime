@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, reactive, ref } from 'vue'
+import { nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { adminMenuApi, adminRoleApi, type AdminMenu, type AdminRole, type AdminRoleBody } from '@/api/system'
 import { useAuthStore } from '@/stores/auth'
@@ -17,10 +17,21 @@ const editingId = ref<number | null>(null)
 const menuTree = ref<AdminMenu[]>([])
 const menuTreeRef = ref()
 const menuLoading = ref(false)
+const menuReady = ref(false)
+const detailLoading = ref(false)
+const detailFailed = ref(false)
+const saving = ref(false)
+let formRevision = 0
 const roleForm = reactive<AdminRoleBody>({ roleName: '', roleKey: '', roleSort: 1, status: '0', menuIds: [], menuCheckStrictly: false, remark: '' })
 
 /** 清空角色表单并恢复默认状态。 */
 function resetForm() {
+  formRevision++
+  menuReady.value = false
+  menuLoading.value = false
+  detailLoading.value = false
+  detailFailed.value = false
+  menuTree.value = []
   Object.assign(roleForm, { roleId: undefined, roleName: '', roleKey: '', roleSort: 1, status: '0', menuIds: [], menuCheckStrictly: false, remark: '' })
   editingId.value = null
   menuTreeRef.value?.setCheckedKeys([])
@@ -42,17 +53,22 @@ async function load() {
 }
 
 /** 读取角色可选菜单树和已勾选菜单。 */
-async function loadMenus(roleId: number) {
+async function loadMenus(roleId: number, revision = formRevision) {
+  menuReady.value = false
   menuLoading.value = true
   try {
     const result = await adminRoleApi.menuTree(roleId)
+    if (revision !== formRevision || !dialogVisible.value) return
     menuTree.value = result.menus ?? []
     await nextTick()
-    menuTreeRef.value?.setCheckedKeys(result.checkedKeys ?? [])
+    if (revision !== formRevision || !dialogVisible.value) return
+    if (!menuTreeRef.value) throw new Error('权限树尚未就绪')
+    menuTreeRef.value.setCheckedKeys(result.checkedKeys ?? [])
+    menuReady.value = true
   } catch {
-    menuTree.value = []
+    if (revision === formRevision) menuTree.value = []
   } finally {
-    menuLoading.value = false
+    if (revision === formRevision) menuLoading.value = false
   }
 }
 
@@ -68,17 +84,24 @@ async function openEdit(row: AdminRole) {
   resetForm()
   editingId.value = row.roleId
   dialogVisible.value = true
+  const revision = formRevision
+  detailLoading.value = true
   try {
     const detail = await adminRoleApi.detail(row.roleId)
+    if (revision !== formRevision || !dialogVisible.value) return
     Object.assign(roleForm, detail.data, { roleId: row.roleId })
   } catch {
-    Object.assign(roleForm, row)
+    if (revision === formRevision) detailFailed.value = true
+    return
+  } finally {
+    if (revision === formRevision) detailLoading.value = false
   }
-  await loadMenus(row.roleId)
+  await loadMenus(row.roleId, revision)
 }
 
 /** 校验角色信息和菜单权限后保存角色。 */
 async function save() {
+  if (!menuReady.value || menuLoading.value || detailLoading.value || detailFailed.value || saving.value || !menuTreeRef.value) return
   if (!roleForm.roleName.trim() || !roleForm.roleKey.trim()) {
     ElMessage.warning('角色名称和权限字符不能为空')
     return
@@ -86,8 +109,11 @@ async function save() {
   const checked = menuTreeRef.value?.getCheckedKeys?.(false) ?? []
   const halfChecked = menuTreeRef.value?.getHalfCheckedKeys?.() ?? []
   roleForm.menuIds = [...new Set([...checked, ...halfChecked])] as number[]
+  saving.value = true
+  const revision = formRevision
   try {
     const result = editingId.value ? await adminRoleApi.edit(roleForm) : await adminRoleApi.add(roleForm)
+    if (revision !== formRevision) return
     if (result.code === 200) {
       ElMessage.success(editingId.value ? '角色已更新' : '角色已创建')
       dialogVisible.value = false
@@ -97,6 +123,8 @@ async function save() {
     }
   } catch {
     ElMessage.error('保存失败，请稍后重试')
+  } finally {
+    saving.value = false
   }
 }
 
@@ -128,6 +156,7 @@ async function remove(row: AdminRole) {
 }
 
 onMounted(() => void load())
+watch(dialogVisible, visible => { if (!visible) { formRevision++; menuReady.value = false } }, { flush: 'sync' })
 </script>
 
 <template>
@@ -163,6 +192,10 @@ onMounted(() => void load())
     <div class="admin-pagination"><el-pagination v-model:current-page="page" :page-size="size" :total="total" layout="total, prev, pager, next" @current-change="void load()" /></div>
 
     <el-dialog v-model="dialogVisible" :title="editingId ? '编辑角色' : '新建角色'" width="700px">
+      <el-alert v-if="detailFailed" title="角色详情加载失败，请关闭后重新打开。" type="error" :closable="false" show-icon />
+      <el-alert v-else-if="!menuReady && !menuLoading && !detailLoading" title="菜单权限加载失败，暂时无法保存授权。" type="error" :closable="false" show-icon>
+        <template #default><el-button link type="danger" @click="void loadMenus(editingId ?? 0)">重新加载权限</el-button></template>
+      </el-alert>
       <el-form label-width="100px" class="role-form">
         <el-form-item label="角色名称"><el-input v-model="roleForm.roleName" maxlength="30" /></el-form-item>
         <el-form-item label="权限字符"><el-input v-model="roleForm.roleKey" maxlength="100" /></el-form-item>
@@ -170,7 +203,7 @@ onMounted(() => void load())
         <el-form-item label="角色备注"><el-input v-model="roleForm.remark" type="textarea" :rows="2" maxlength="200" show-word-limit /></el-form-item>
         <el-form-item label="菜单权限"><el-tree ref="menuTreeRef" v-loading="menuLoading" :data="menuTree" node-key="menuId" show-checkbox default-expand-all :props="{ label: 'menuName', children: 'children' }" /></el-form-item>
       </el-form>
-      <template #footer><el-button @click="dialogVisible = false">取消</el-button><el-button type="primary" @click="void save()">保存授权</el-button></template>
+      <template #footer><el-button @click="dialogVisible = false">取消</el-button><el-button type="primary" :disabled="!menuReady || menuLoading || detailLoading || detailFailed" :loading="saving" @click="void save()">保存授权</el-button></template>
     </el-dialog>
   </div>
 </template>

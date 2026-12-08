@@ -8,6 +8,7 @@ const vm = require('node:vm')
 const { createRequire } = require('node:module')
 const ts = createRequire(path.resolve(__dirname, '../sanye_client/package.json'))('typescript')
 const origin = process.env.SANYE_FRONTEND_URL || 'http://127.0.0.1:5173'
+const mediaOrigin = 'https://quality.example.test'
 const output = path.resolve(__dirname, '../sanye_deploy/.local/quality-observability')
 const hlsDirectory = path.resolve(__dirname, '../sanye_deploy/.local/quality-fluctuation/media')
 
@@ -150,7 +151,7 @@ test('a real automatic clarity drop is explained by the same window data and sta
     await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
     await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, message: 'ok', data: {
       title: '画质可观测性测量', originalTitle: '', type: '电影', tags: [],
-      episodes: [{ id: 901, episodeNo: 1, title: '测试片段', playbackUrl: `${origin}/quality-hls/master.m3u8`,
+      episodes: [{ id: 901, episodeNo: 1, title: '测试片段', playbackUrl: `${mediaOrigin}/quality-hls/master.m3u8`,
         mimeType: 'application/vnd.apple.mpegurl' }] } } }))
     // 高档分片固定延迟 3 秒：本机下载速度远高于该档位码率，只有延迟才能复现带宽不足的真实降档。
     await page.route('**/quality-hls/*', async route => {
@@ -158,9 +159,9 @@ test('a real automatic clarity drop is explained by the same window data and sta
       if (/^high\d*\.ts$/.test(name)) await new Promise(resolve => setTimeout(resolve, 3000))
       return route.fulfill({ path: path.join(hlsDirectory, name),
         contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
-        headers: { 'Cache-Control': 'max-age=600' } })
+        headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'max-age=600' } })
     })
-    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${origin}/quality-hls/master.m3u8`)}`)
+    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${mediaOrigin}/quality-hls/master.m3u8`)}`)
     // 大窗口不触发尺寸上限，先观察带宽自适应升到 720P，再因高档下载变慢回落到 360P。
     await page.waitForFunction(() => (document.querySelector('video')?.videoWidth ?? 0) >= 1280, null, { timeout: 40000 })
     await page.waitForSelector('.sanye-realtime-interpolation-active', { timeout: 40000 })

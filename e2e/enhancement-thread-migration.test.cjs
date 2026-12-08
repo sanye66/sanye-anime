@@ -199,6 +199,7 @@ test('the render worker reproduces the main-thread anime4k.js output for every p
 
 /** 挂载外部预览播放器：按场景写入播放偏好，并代理 Worker 消息以便取证。 */
 async function openPlayer(page, preferences) {
+  const mediaOrigin = 'https://enhancement.sanye.test'
   await page.addInitScript(value => {
     localStorage.setItem('sanye:playback:preferences:v1', JSON.stringify(value))
     const NativeWorker = window.Worker
@@ -216,16 +217,16 @@ async function openPlayer(page, preferences) {
   await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
   await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, message: 'ok', data: {
     title: '仅增强路径线程测量', originalTitle: '', type: '电影', tags: [],
-    episodes: [{ id: 903, episodeNo: 1, title: '测试片段', playbackUrl: `${origin}/enhancement-hls/stream.m3u8`,
+    episodes: [{ id: 903, episodeNo: 1, title: '测试片段', playbackUrl: `${mediaOrigin}/stream.m3u8`,
       mimeType: 'application/vnd.apple.mpegurl' }],
   } } }))
-  await page.route('**/enhancement-hls/*', route => {
+  await page.route(`${mediaOrigin}/*`, route => {
     const name = path.basename(new URL(route.request().url()).pathname)
     return route.fulfill({ path: path.join(hlsDirectory, name),
       contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
       headers: { 'Cache-Control': 'no-store' } })
   })
-  await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${origin}/enhancement-hls/stream.m3u8`)}`)
+  await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${mediaOrigin}/stream.m3u8`)}`)
   await page.waitForFunction(() => {
     const video = document.querySelector('video')
     return video && video.readyState >= 3 && video.currentTime > 0.3
@@ -344,7 +345,9 @@ test('enhancement-only playback runs in the worker and keeps the same output siz
         assert.equal(stats.interpolationNeed, 'none', `${name}：仅增强路径不得执行补帧`)
         assert.equal(stats.interpolatedFrames, 0, `${name}：不得产出合成帧`)
         assert.ok(stats.flowSkippedFrames > 0, `${name}：必须记录被跳过的光流分析`)
-        assert.equal(stats.effectiveProfile, result.preferences.quality, `${name}：必须保持用户请求的档位`)
+        assert.ok(stats.effectiveProfile === result.preferences.quality
+          || (stats.qualityFallbacks?.length && stats.fallbackReason),
+        `${name}：正常时应保持请求档位，持续超预算时只允许带原因的单档回退`)
         // 同源同输出尺寸：与主线程路径一致（本夹具 640×360，非超分档位）。
         assert.equal(stats.outputWidth, 640, `${name}：输出宽度必须等于源宽`)
         assert.equal(stats.outputHeight, 360, `${name}：输出高度必须等于源高`)

@@ -39,8 +39,20 @@ jobs:
         run: pnpm --filter @sanye/sanye_e2e exec playwright install --with-deps chromium
       - name: 播放策略纯逻辑回归
         run: pnpm test:player-policy
+      - name: 安卓播放路由与本地策略回归
+        run: node --test e2e/android-playback-route.test.mjs e2e/android-lifecycle-tally.test.mjs e2e/android-local-data-policy.test.mjs e2e/pc-client-local-policy.test.mjs
+      - name: 安卓确定性专项聚合
+        run: node --test e2e/android-default-repository-config.test.cjs e2e/android-enhancement.test.cjs e2e/android-inline-media.test.cjs e2e/android-quality-selection.test.cjs e2e/android-search-versions-ui.test.cjs e2e/android-seek-alignment.test.cjs
+      - name: 安卓测试矩阵完整性
+        run: node sanye_deploy/check-android-test-matrix.mjs
       - name: 内容源候选与异步播放纯逻辑回归
-        run: node --test sanye_android/sourceCandidates.test.cjs e2e/android-history-race.test.cjs e2e/android-playback-warmup.test.cjs e2e/android-source-identity-sqlite.test.cjs e2e/android-source-binding-migration.test.cjs
+        run: node --test sanye_android/sourceCandidates.test.cjs e2e/android-history-race.test.cjs e2e/android-progress-intent.test.cjs e2e/android-transition-regressions.test.cjs e2e/android-playback-warmup.test.cjs e2e/android-search-versions.test.cjs e2e/android-inline-media-probe.test.cjs e2e/android-source-identity-sqlite.test.cjs e2e/android-source-binding-migration.test.cjs
+      - name: 订阅身份与原索引纯逻辑回归
+        run: node --test e2e/subscription-selection-identity.test.cjs e2e/android-single-source-contract.test.cjs
+      - name: 提醒状态与平台接线回归
+        run: node --test e2e/android-reminder-platform.test.cjs
+      - name: 多来源聚合搜索与跨来源观看回归
+        run: node --test --test-concurrency=1 e2e/android-aggregate-search.test.cjs e2e/android-aggregate-search-ui.test.cjs
       - name: 订阅管理交互回归
         env:
           SANYE_SUBSCRIPTION_PLATFORM: android
@@ -48,15 +60,15 @@ jobs:
       - name: 订阅仓库真实切换与封面回归
         run: node --test e2e/android-repository-source.test.cjs e2e/android-subscription-source.test.cjs e2e/android-repository-contract.test.cjs
       - name: 安卓备份、离线下载、系统播放与观测回归
-        run: node --test --test-concurrency=2 e2e/android-cover-cache.test.cjs e2e/android-experience.test.cjs e2e/android-personal-backup.test.cjs e2e/android-backup-ui.test.cjs e2e/android-system-playback.test.cjs e2e/android-downloads.test.cjs e2e/android-download-playback.test.cjs e2e/android-playback-tools.test.cjs
+        run: node --test --test-concurrency=2 e2e/android-cover-cache.test.cjs e2e/android-experience.test.cjs e2e/android-personal-backup.test.cjs e2e/android-backup-ui.test.cjs e2e/android-system-playback.test.cjs e2e/android-downloads.test.cjs e2e/android-download-playback.test.cjs e2e/android-playback-tools.test.cjs e2e/android-startup-budget.test.cjs
       - name: 安卓 Media3 会话与来源续播回归
-        run: node --test e2e/android-native-playback.test.cjs e2e/android-front-experience.test.cjs e2e/android-search-memory.test.cjs e2e/android-resolve-cache.test.cjs
+        run: node --test e2e/android-native-playback.test.cjs e2e/android-native-subtitle-state.test.cjs e2e/android-front-experience.test.cjs e2e/android-search-memory.test.cjs e2e/android-resolve-cache.test.cjs e2e/android-playback-continuity.test.cjs
       - name: 安卓前端回归（隔离桥接）
         # 失败时把 TAP 的 not ok 行打成 ::error:: 注解：公开仓库不登录也能通过
         # check-runs/{id}/annotations 读到失败用例名，否则只剩 "exit code 1"。
         run: |
           log=e2e-android.log
-          if ! node --test --test-reporter=tap e2e/player-policy.test.mjs e2e/android-ui.test.cjs e2e/android-media-source.test.cjs e2e/android-catalog-snapshot.test.cjs e2e/android-schedule.test.mjs e2e/android-bundled-fallback.test.cjs e2e/android-episode-order.test.cjs e2e/android-search-retry.test.cjs e2e/android-player-preferences.test.cjs e2e/android-player-stability.test.cjs e2e/android-enhancement-tiers.test.cjs e2e/android-ui-polish.test.cjs e2e/android-theme-parity.test.cjs e2e/android-button-response.test.cjs e2e/android-playback-resilience.test.cjs > "$log" 2>&1; then
+          if ! node --test --test-reporter=tap e2e/player-policy.test.mjs e2e/android-ui.test.cjs e2e/android-dialog-accessibility.test.cjs e2e/android-media-source.test.cjs e2e/android-catalog-snapshot.test.cjs e2e/android-schedule.test.mjs e2e/android-bundled-fallback.test.cjs e2e/android-episode-order.test.cjs e2e/android-search-retry.test.cjs e2e/android-player-preferences.test.cjs e2e/android-player-stability.test.cjs e2e/android-enhancement-tiers.test.cjs e2e/android-ui-polish.test.cjs e2e/android-theme-parity.test.cjs e2e/android-button-response.test.cjs e2e/android-playback-resilience.test.cjs e2e/android-playback-tracks-ui.test.cjs > "$log" 2>&1; then
             grep -E '^not ok' "$log" | head -30 | sed 's/^/::error::/' || true
             tail -40 "$log"
             exit 1
@@ -87,6 +99,8 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew :app:assembleDebug :app:assembleRelease :app:testDebugUnitTest :app:lintDebug :app:lintRelease
+      - name: 安卓产物体积门禁
+        run: node sanye_deploy/check-android-size.mjs --require
       - name: 保留测试与检查报告
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

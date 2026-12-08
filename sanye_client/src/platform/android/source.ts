@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
-import { activeSubscriptionContent, activeSubscriptionScope, activeSubscriptionSourceIndex, subscriptionState } from '../../subscriptions'
+import { activeSubscriptionContent, activeSubscriptionScope, activeSubscriptionSourceIndex, subscriptionCacheKey, subscriptionChoices, subscriptionState } from '../../subscriptions'
+import { searchAggregate, type AggregateSearchResult } from './aggregateSearch'
 import { watch } from 'vue'
 import { measureExperience, recordExperience } from './experience'
 import { androidCatalog, type SavedMedia, type WatchHistory } from './catalog'
@@ -49,13 +50,34 @@ export interface SourceSearchResult {
   total?: number
 }
 
+export interface SourceRequestDiagnostics {
+  search: {
+    queued: number
+    active: number
+    submitted: number
+    rejected: number
+    cancelled: number
+    completed: number
+    averageQueueMs: number
+    maxQueueMs: number
+    averageRunMs: number
+    maxRunMs: number
+  }
+  preview: Record<string, number | boolean>
+  race: Record<string, number | boolean>
+  hydration: Record<string, number | boolean>
+  previewCacheEntries: number
+}
+
 interface AndroidSource {
+  cancelSearch(options: { searchGroup: string }): Promise<void>
   search(options: { keyword: string; searchGroup?: string; background?: boolean }): Promise<SourceSearchResult>
   preview(options: { sourceUrl: string }): Promise<SourcePreview>
   subscriptionSearch(options: { content: string; sourceIndex: number; keyword: string; requestId?: string; searchGroup?: string; background?: boolean }): Promise<SourceSearchResult>
   addListener(event: 'searchProgress', listener: (result: SourceSearchResult & { requestId: string }) => void): Promise<PluginListenerHandle>
   subscriptionPreview(options: { content: string; sourceUrl: string; sourceIndex?: number }): Promise<SourcePreview>
   subscriptionResolve(options: { content: string; sourceUrl: string; sourceIndex?: number }): Promise<SourceResolveResult>
+  requestDiagnostics(): Promise<SourceRequestDiagnostics>
 }
 
 const bridge = registerPlugin<AndroidSource>('SanyeSource')
@@ -155,15 +177,78 @@ export function mergeSourceBindings(entries: SourceBindingSnapshot[]) {
   bindings.clear()
   for (const [key, context] of merged) bindings.set(key, context)
 }
-export function sourceHitKey(hit: SourceHit) { return `${hit.sourceIndex ?? ''}\u0000${hit.sourceUrl}` }
+export function sourceHitKey(hit: SourceHit) { return sourceCacheKey(hit.sourceUrl, hit.sourceContext ?? { content: '', sourceIndex: hit.sourceIndex }) }
 const searchCache = new Map<string, { expiresAt: number; result: SourceSearchResult }>()
+const persistentSearchCacheKey = 'sanye:android-search-results:v1'
 const pendingSearches = new Map<string, { promise: Promise<SourceSearchResult>; callbacks: Set<(result: SourceSearchResult) => void>; latest?: SourceSearchResult }>()
 const resolvedEpisodes = new Map<string, { expires: number; result: SourceResolveResult }>()
 const pendingResolves = new Map<string, Promise<SourceResolveResult>>()
 let searchSequence = 0
 let scopeGeneration = 0
 watch(activeSubscriptionScope, () => { scopeGeneration++; resolvedEpisodes.clear(); pendingResolves.clear() }, { flush: 'sync' })
+
+function persistentKey(keyword: string): string {
+  return `${subscriptionCacheKey()}\u0000${keyword.trim().toLocaleLowerCase()}`
+}
+
+function sanitizedSearchResult(result: SourceSearchResult): SourceSearchResult {
+  return {
+    hits: result.hits.map(({ sourceContext: _context, ...hit }) => ({ ...hit })),
+    ...(result.warnings ? { warnings: [...result.warnings] } : {}),
+    ...(result.completed !== undefined ? { completed: result.completed } : {}),
+    ...(result.total !== undefined ? { total: result.total } : {}),
+  }
+}
+
+function readPersistentSearch(key: string, content: string, sourceIndex: number): SourceSearchResult | null {
+  try {
+    const entries = JSON.parse(localStorage.getItem(persistentSearchCacheKey) || '[]')
+    if (!Array.isArray(entries)) return null
+    const now = Date.now()
+    const entry = entries.find(value => Array.isArray(value) && value[0] === key && Number(value[1]) > now)
+    if (!entry || !entry[2] || !Array.isArray(entry[2].hits)) return null
+    return {
+      ...entry[2],
+      hits: entry[2].hits.map((hit: SourceHit) => ({
+        ...hit,
+        ...(content ? { sourceContext: { content, sourceIndex } } : {}),
+      })),
+    }
+  } catch {
+    return null
+  }
+}
+
+function persistSearchResult(key: string, result: SourceSearchResult): void {
+  try {
+    const now = Date.now()
+    const previous = JSON.parse(localStorage.getItem(persistentSearchCacheKey) || '[]')
+    const entries = (Array.isArray(previous) ? previous : [])
+      .filter(entry => Array.isArray(entry) && Number(entry[1]) > now && entry[0] !== key)
+    entries.push([key, now + 120_000, sanitizedSearchResult(result)])
+    localStorage.setItem(persistentSearchCacheKey, JSON.stringify(entries.slice(-12)))
+  } catch { /* 容量或隐私模式不可用时保留内存缓存。 */ }
+}
+
 export const androidSource = {
+  async diagnostics(): Promise<SourceRequestDiagnostics> {
+    return bridge.requestDiagnostics()
+  },
+  async aggregateSearch(options: { keyword: string; signal: AbortSignal }, onProgress?: (result: AggregateSearchResult) => void) {
+    const sequence = ++searchSequence
+    const sources = subscriptionChoices().flatMap(choice => {
+      const content = subscriptionState.value.items.find(item => item.url === choice.url)?.content
+      return content ? [{ key: `${choice.url}\u0000${choice.sourceIndex}`, name: choice.name, context: { content, sourceIndex: choice.sourceIndex } }] : []
+    })
+    const headers = (Capacitor as unknown as { PluginHeaders?: Array<{ name: string; methods: Array<{ name: string }> }> }).PluginHeaders
+    const canCancel = headers?.find(header => header.name === 'SanyeSource')?.methods.some(method => method.name === 'cancelSearch')
+    const group = (key: string) => `android-aggregate-${sequence}-${sources.findIndex(source => source.key === key)}`
+    return searchAggregate({
+      ...options, sources, progress: onProgress,
+      search: source => bridge.subscriptionSearch({ ...source.context, keyword: options.keyword.trim(), searchGroup: group(source.key), background: false }),
+      cancel: source => { if (canCancel) void bridge.cancelSearch({ searchGroup: group(source.key) }).catch(() => {}) },
+    })
+  },
   async search(options: { keyword: string; refresh?: boolean; background?: boolean }, onProgress?: (result: SourceSearchResult) => void): Promise<SourceSearchResult> {
     const content = activeSubscriptionContent() || ''
     const sourceIndex = activeSubscriptionSourceIndex()
@@ -171,12 +256,21 @@ export const androidSource = {
     if (content && (!Number.isInteger(sourceIndex) || sourceIndex < 0)) throw new Error('请选择一个可用来源。')
     const keyword = options.keyword.trim()
     const scope = activeSubscriptionScope()
+    const persistent = persistentKey(keyword)
     const generation = scopeGeneration
     const key = `${scope}\u0000${keyword}`
     const cached = searchCache.get(key)
     if (!options.refresh && cached && cached.expiresAt > Date.now()) {
       onProgress?.(cached.result)
       return cached.result
+    }
+    if (!options.refresh) {
+      const restored = readPersistentSearch(persistent, content, sourceIndex)
+      if (restored) {
+        searchCache.set(key, { expiresAt: Date.now() + 120_000, result: restored })
+        onProgress?.(restored)
+        return restored
+      }
     }
     const pendingKey = `${generation}\u0000${options.background ? 'background' : 'interactive'}\u0000${key}`
     const existing = pendingSearches.get(pendingKey)
@@ -234,8 +328,10 @@ export const androidSource = {
         // 部分失败/超时不缓存，下一次主动重试仍可补齐来源。
         if (result.hits.length && !result.warnings?.length && (!result.total || result.completed === result.total)) {
           searchCache.delete(key)
-          searchCache.set(key, { expiresAt: Date.now() + 30_000, result })
+          // 已完整返回的来源结果保持两分钟，重复进入搜索页和同一关键词搜索不再回源。
+          searchCache.set(key, { expiresAt: Date.now() + 120_000, result })
           if (searchCache.size > 12) searchCache.delete(searchCache.keys().next().value!)
+          persistSearchResult(persistent, result)
         }
         return result
       } catch (cause) {

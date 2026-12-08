@@ -42,6 +42,20 @@ public class Media3PlaybackPolicyTest {
         assertEquals("example.com", Media3PlaybackPolicy.networkUri("https://example.com/segment.ts").getHost());
     }
 
+    @Test public void externalPlayerRejectsHeadersAndMapsSupportedMimeTypes() throws Exception {
+        assertEquals("video/mp4", Media3PlaybackPolicy.externalPlaybackMimeType("video/mp4"));
+        assertEquals("application/x-mpegURL", Media3PlaybackPolicy.externalPlaybackMimeType("application/vnd.apple.mpegurl"));
+        assertEquals("application/dash+xml", Media3PlaybackPolicy.externalPlaybackMimeType("application/dash+xml"));
+        assertEquals("video/x-matroska", Media3PlaybackPolicy.externalPlaybackMimeType("video/mkv"));
+        assertEquals("example.com", Media3PlaybackPolicy.externalPlaybackUri(
+                "https://example.com/video.mp4", java.util.Map.of()).getHost());
+        assertThrows(java.io.IOException.class, () -> Media3PlaybackPolicy.externalPlaybackUri(
+                "https://example.com/video.mp4", java.util.Map.of("Referer", "https://source.example.com/")));
+        assertThrows(java.io.IOException.class, () -> Media3PlaybackPolicy.externalPlaybackUri(
+                "http://example.com/video.mp4", java.util.Map.of()));
+        assertThrows(java.io.IOException.class, () -> Media3PlaybackPolicy.externalPlaybackMimeType("application/ogg"));
+    }
+
     @Test public void acceptsOnlyIndexedCompletedDownload() throws Exception {
         DownloadStore store = new DownloadStore(temporary.newFolder("downloads"));
         DownloadStore.Item item = store.add("https://example.com/video.mp4", "测试视频");

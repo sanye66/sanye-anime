@@ -42,8 +42,23 @@ $previous = $env:ELECTRON_RUN_AS_NODE
 try {
     $env:ELECTRON_RUN_AS_NODE = '1'
     try {
-        & $exe --version
-        if ($LASTEXITCODE -ne 0) { throw 'Desktop EXE preflight failed' }
+        # Direct invocation of a GUI-subsystem Electron binary can return before
+        # its stdout is observable and leave $LASTEXITCODE unset. Capture the
+        # real child process streams and exit code instead of treating that as
+        # an application-control block.
+        $preflight = [Diagnostics.ProcessStartInfo]::new($exe)
+        $preflight.ArgumentList.Add('--version')
+        $preflight.UseShellExecute = $false
+        $preflight.CreateNoWindow = $true
+        $preflight.RedirectStandardOutput = $true
+        $preflight.RedirectStandardError = $true
+        $process = [Diagnostics.Process]::Start($preflight)
+        $stdout = $process.StandardOutput.ReadToEnd()
+        $stderr = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0 -or $stdout.Trim() -notmatch '^v?\d+\.\d+\.\d+') {
+            throw 'Desktop EXE preflight failed'
+        }
     } catch {
         # This machine's application-control policy blocks freshly built unsigned
         # binaries by hash. The package's runtime was already accepted at build

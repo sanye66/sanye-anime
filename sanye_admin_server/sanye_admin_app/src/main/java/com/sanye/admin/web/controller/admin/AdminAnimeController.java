@@ -2,6 +2,7 @@ package com.sanye.admin.web.controller.admin;
 
 import com.sanye.admin.common.core.domain.AjaxResult;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -45,7 +46,7 @@ public class AdminAnimeController {
                 .header("X-Caller-Name", "sanye-admin-server")
                 .header("X-Internal-Token", manageToken)
                 .retrieve()
-                .body(Map.class);
+                .body(new ParameterizedTypeReference<Map<String, Object>>() { });
         return unwrap(body);
     }
 
@@ -58,7 +59,7 @@ public class AdminAnimeController {
                 .header("X-Caller-Name", "sanye-admin-server")
                 .header("X-Internal-Token", manageToken)
                 .retrieve()
-                .body(Map.class);
+                .body(new ParameterizedTypeReference<Map<String, Object>>() { });
         return unwrap(body);
     }
 
@@ -72,9 +73,9 @@ public class AdminAnimeController {
                 .header("X-Internal-Token", manageToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(pick(request, "title", "originalTitle", "type", "year", "summary", "tags", "updateText",
-                        "sourceUrl", "coverUrl"))
+                        "sourceUrl", "coverUrl", "language", "broadcastYear", "broadcastQuarter"))
                 .retrieve()
-                .body(Map.class);
+                .body(new ParameterizedTypeReference<Map<String, Object>>() { });
         return unwrap(body);
     }
 
@@ -91,7 +92,7 @@ public class AdminAnimeController {
                         "sourceUrl", request.get("sourceUrl") == null ? "" : request.get("sourceUrl").toString(),
                         "publish", Boolean.TRUE.equals(request.get("publish"))))
                 .retrieve()
-                .body(Map.class);
+                .body(new ParameterizedTypeReference<Map<String, Object>>() { });
         return unwrap(body);
     }
 
@@ -105,9 +106,9 @@ public class AdminAnimeController {
                 .header("X-Internal-Token", manageToken)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(pick(request, "title", "originalTitle", "type", "year", "summary", "tags", "updateText",
-                        "sourceUrl", "coverUrl"))
+                        "sourceUrl", "coverUrl", "language", "broadcastYear", "broadcastQuarter"))
                 .retrieve()
-                .body(Map.class);
+                .body(new ParameterizedTypeReference<Map<String, Object>>() { });
         return unwrap(body);
     }
 
@@ -133,7 +134,7 @@ public class AdminAnimeController {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("status", request.getOrDefault("status", "")))
                 .retrieve()
-                .body(Map.class);
+                .body(new ParameterizedTypeReference<Map<String, Object>>() { });
         return unwrap(body);
     }
 
@@ -148,12 +149,11 @@ public class AdminAnimeController {
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(Map.of("sourceUrl", request.get("sourceUrl") == null ? "" : request.get("sourceUrl")))
                 .retrieve()
-                .body(Map.class);
+                .body(new ParameterizedTypeReference<Map<String, Object>>() { });
         return unwrap(body);
     }
 
     /** 将业务服务统一响应转换为 RuoYi AjaxResult。 */
-    @SuppressWarnings("unchecked")
     private AjaxResult unwrap(Map<String, Object> body) {
         if (body != null && Integer.valueOf(0).equals(body.get("code"))) {
             return AjaxResult.success(body.get("data"));

@@ -1,5 +1,7 @@
 package com.sanye.admin.generator.util;
 
+import org.apache.commons.lang3.Strings;
+
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -150,11 +152,11 @@ public class VelocityUtils
         boolean isView = genView(paramsObj);
         String useWebType = "vm/vue";
         String apiTemplate = "vm/js/api.js.vm";
-        if (StringUtils.equals(ELEMENT_PLUS, tplWebType))
+        if (Strings.CS.equals(ELEMENT_PLUS, tplWebType))
         {
             useWebType = "vm/vue/v3";
         }
-        else if (StringUtils.equals(ELEMENT_PLUS_TYPESSRIPT, tplWebType))
+        else if (Strings.CS.equals(ELEMENT_PLUS_TYPESSRIPT, tplWebType))
         {
             useWebType = "vm/vue/v3ts";
             apiTemplate = "vm/ts/api.ts.vm";
@@ -168,7 +170,7 @@ public class VelocityUtils
         templates.add("vm/xml/mapper.xml.vm");
         templates.add("vm/sql/sql.vm");
         templates.add(apiTemplate);
-        if (StringUtils.equals(ELEMENT_PLUS_TYPESSRIPT, tplWebType))
+        if (Strings.CS.equals(ELEMENT_PLUS_TYPESSRIPT, tplWebType))
         {
             templates.add("vm/ts/type.ts.vm");
             templates.add("vm/ts/index.ts.vm");
@@ -209,7 +211,7 @@ public class VelocityUtils
         // 业务名称
         String businessName = genTable.getBusinessName();
 
-        String javaPath = PROJECT_PATH + "/" + StringUtils.replace(packageName, ".", "/");
+        String javaPath = PROJECT_PATH + "/" + Strings.CS.replace(packageName, ".", "/");
         String mybatisPath = MYBATIS_PATH + "/" + moduleName;
         String vuePath = "vue";
 
@@ -217,7 +219,7 @@ public class VelocityUtils
         {
             fileName = StringUtils.format("{}/domain/{}.java", javaPath, className);
         }
-        if (template.contains("sub-domain.java.vm") && StringUtils.equals(GenConstants.TPL_SUB, genTable.getTplCategory()))
+        if (template.contains("sub-domain.java.vm") && Strings.CS.equals(GenConstants.TPL_SUB, genTable.getTplCategory()))
         {
             fileName = StringUtils.format("{}/domain/{}.java", javaPath, genTable.getSubTable().getClassName());
         }
@@ -347,7 +349,7 @@ public class VelocityUtils
     {
         for (GenTableColumn column : columns)
         {
-            if (!column.isSuperColumn() && StringUtils.isNotEmpty(column.getDictType()) && StringUtils.equalsAny(
+            if (!column.isSuperColumn() && StringUtils.isNotEmpty(column.getDictType()) && Strings.CS.equalsAny(
                     column.getHtmlType(),
                     new String[] { GenConstants.HTML_SELECT, GenConstants.HTML_RADIO, GenConstants.HTML_CHECKBOX }))
             {

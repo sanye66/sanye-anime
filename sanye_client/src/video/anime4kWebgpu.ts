@@ -152,7 +152,9 @@ class WebgpuAnime4kRuntime implements Anime4kWebgpuRuntime {
       renderPass.end()
       produced.push(target)
       for (let earlier = 0; earlier <= index; earlier += 1) {
-        if (!recycled[earlier] && this.lastUse[earlier] === index) {
+        // 末趟输出是跨帧保留的 RGBA8 成品纹理，不能进入 rgba32float 中间池：
+        // 池键只按尺寸区分，若混入下一帧的早趟，附件格式与管线格式会不一致。
+        if (earlier < this.plan.passes.length - 1 && !recycled[earlier] && this.lastUse[earlier] === index) {
           recycled[earlier] = true
           this.recycle(produced[earlier])
         }

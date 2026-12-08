@@ -124,6 +124,7 @@ button { border-radius: 5px 11px 5px 11px; background: var(--brand-lime); color:
 .android-hero-copy p { max-width: 20em; margin: 0; color: var(--app-muted); font-size: 12.5px; line-height: 1.6; text-shadow: none; }.android-hero-copy button { display: inline-flex; align-items: center; gap: 5px; margin-top: 18px; padding: 8px 0; background: transparent; color: var(--app-text); font-size: var(--font-sm); text-align: left; }
 .android-hero-art { min-width: 0; align-self: center; background: var(--app-input); border-radius: 10px; overflow: hidden; }.android-hero-art img { display: block; width: 100%; height: auto; aspect-ratio: 2 / 3; border-radius: 0; object-fit: cover; }
 .android-section-heading, .android-section-title { display: flex; align-items: end; justify-content: space-between; gap: 10px; margin: 32px 0 15px; }.android-section-heading h2, .android-section-title h2 { margin: 5px 0 0; font-family: Georgia, 'Times New Roman', serif; font-size: 23px; font-weight: 500; }.android-section-heading button { min-height: 44px; padding: 0 4px; background: transparent; color: var(--brand-lime); font-size: var(--font-sm); }
+.android-section-note { color: var(--app-muted); font-size: var(--font-meta); text-align: right; }
 .android-list li { min-width: 0; padding: 14px; border-color: rgba(156, 201, 216, .22); }.android-list small { font-size: var(--font-meta); }
 .android-catalog { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 10px; overflow: visible; padding: 0; }.android-catalog li { display: block; min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }.android-catalog-open { display: flex; width: 100%; flex-direction: column; align-items: stretch; gap: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: inherit; font-weight: 400; text-align: left; }.android-catalog img { width: 100%; height: auto; aspect-ratio: 2 / 3; flex: none; object-fit: cover; border-radius: 9px; }.android-catalog-copy { display: grid; width: 100%; gap: 3px; padding: 8px 0 0; }.android-catalog strong { min-height: 34px; font-size: 12.5px; line-height: 1.4; }.android-catalog small:last-child { -webkit-line-clamp: 2; }
 .android-panel { border-color: rgba(156, 201, 216, .23); background: var(--app-surface); }.android-panel h2 { margin: 0 0 11px; font-family: Georgia, 'Times New Roman', serif; font-size: 24px; font-weight: 500; }.android-panel h3 { margin: 22px 0 11px; font-size: 16px; }.android-panel h3 small { display: inline; margin-left: 5px; font-size: var(--font-micro); font-weight: 400; }
@@ -170,7 +171,7 @@ button { border-radius: 5px 11px 5px 11px; background: var(--brand-lime); color:
 .android-player-stage:is(:fullscreen, .android-player-stage--expanded) { position: fixed; inset: 0; z-index: 30; display: block; width: 100vw; height: 100dvh; margin: 0; padding: 0; overflow: hidden; background: #081428; color: var(--brand-text); }
 .android-player-stage:is(:fullscreen, .android-player-stage--expanded) video { display: block; width: 100%; height: 100%; max-height: none; aspect-ratio: auto; object-fit: contain; }
 .android-player-stage .android-player-controls { position: absolute; right: 0; bottom: 0; left: 0; z-index: 3; padding: 22px 9px 9px; background: linear-gradient(transparent, rgba(4, 12, 25, .9)); color: #f8f3e7; }
-.android-player-controls-row { display: flex; align-items: center; min-width: 0; gap: 7px; }.android-player-time { flex: 0 0 auto; color: #f8f3e7; font-size: var(--font-meta); white-space: nowrap; }
+.android-player-controls-row { position: relative; display: flex; align-items: center; min-width: 0; gap: 7px; }.android-player-time { flex: 0 0 auto; color: #f8f3e7; font-size: var(--font-meta); white-space: nowrap; }
 .android-player-stage .android-player-play { flex: 0 0 34px; min-height: 34px; padding: 0; border: 1px solid rgba(234, 242, 196, .55); border-radius: 50%; color: var(--brand-ink); background: var(--brand-lime); box-shadow: 0 3px 12px rgba(0, 0, 0, .24); font-size: 14px; }
 .android-player-stage:is(:fullscreen, .android-player-stage--expanded) .android-player-controls { padding: 30px max(12px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
 .android-player-stage:is(:fullscreen, .android-player-stage--expanded) .android-player-time { font-size: var(--font-sm); }
@@ -239,6 +240,10 @@ body:has(.android-app[data-theme=light]) { background: #f7f3e9; color-scheme: li
 .android-player-hud .android-icon { width: 16px; height: 16px; }
 .android-nav button small { line-height: 14px; }
 .android-player-stage { overflow: hidden; }
+/* 窄屏控制条换行后会变高，菜单需要向上覆盖标题区才能完整显示；只在本阶段解除裁切，
+   避免视频、字幕画布和手势层在普通播放时溢出。 */
+.android-player-stage.has-open-menu { z-index: 6; overflow: visible; }
+.android-player.android-player--inline:has(.android-player-stage.has-open-menu) { z-index: 7; overflow: visible; }
 .android-player video { min-height: 200px; }
 .android-player--inline video { min-height: 250px; }
 .android-player-stage .android-player-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 6px; }
@@ -255,6 +260,39 @@ body:has(.android-app[data-theme=light]) { background: #f7f3e9; color-scheme: li
 .android-player-stage video { display: block; width: 100%; max-height: 70vh; min-height: 200px; background: #000; }
 /* 首屏封面：按原图比例铺满、只在底部压一层渐变给控件让路，不再整张模糊压暗。 */
 .android-player-poster { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; filter: brightness(.92); pointer-events: none; }
+.android-player-loading {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  align-items: center;
+  justify-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 18px clamp(18px, 8vw, 44px);
+  background: radial-gradient(circle at 24% 48%, rgba(25, 55, 84, .82), rgba(5, 12, 24, .9) 48%, rgba(5, 12, 24, .96));
+  color: #f6f1e8;
+  text-align: left;
+  pointer-events: none;
+}
+.android-player-loading-cluster { display: flex; width: min(100%, 308px); min-width: 0; align-items: center; gap: 14px; }
+.android-player-loading-copy { display: grid; min-width: 0; gap: 2px; }
+.android-player-loading-copy small { color: #cbd9a6; font-size: 9px; letter-spacing: .16em; }
+.android-player-loading-copy strong {
+  overflow: hidden;
+  color: #f6f1e8;
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  font-size: clamp(15px, 4.6vw, 22px);
+  font-weight: 500;
+  letter-spacing: .02em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.android-player-loading-copy > span { overflow: hidden; color: #a8bac6; font-size: var(--font-meta); text-overflow: ellipsis; white-space: nowrap; }
+.android-player-loading-line { position: relative; display: block; overflow: hidden; width: min(100%, 308px); height: 2px; margin-top: 5px; background: linear-gradient(90deg, rgba(156, 201, 216, .04), rgba(156, 201, 216, .22), rgba(156, 201, 216, .04)); }
+.android-player-loading-line b { position: absolute; inset-block: 0; left: 0; width: 34%; background: linear-gradient(90deg, transparent, var(--brand-coral, #a85463) 30%, var(--brand-lime) 72%, transparent); animation: android-loading-travel 1.35s ease-in-out infinite; }
 /* 关闭入口收成画面右上角一个小 ✕，标题行不再放文字按钮。 */
 /* 关闭入口放进标题行：画面右上角的 ✕ 会挡住画面，且与全屏按钮语义重复。 */
 /* 音量：竖条拖动，视觉与进度条一致（细轨 + 小圆点）。 */
@@ -265,7 +303,7 @@ body:has(.android-app[data-theme=light]) { background: #f7f3e9; color-scheme: li
 .android-player-big-play { position: absolute; z-index: 2; top: 50%; left: 50%; display: grid; width: 62px; height: 62px; min-height: 0; padding: 0 0 3px 4px; place-items: center; border: 1px solid rgba(255, 255, 255, .5); border-radius: 50%; background: rgba(12, 24, 42, .62); color: #fff; font-size: 24px; transform: translate(-50%, -50%); }
 .android-player-ended { position: absolute; z-index: 3; inset: 0; display: grid; gap: 12px; place-content: center; background: rgba(6, 14, 28, .78); text-align: center; }
 .android-player-ended p { margin: 0; color: #f3f6fa; font-size: var(--font-body); }
-.android-player-ended div { display: flex; justify-content: center; gap: 8px; }
+.android-player-ended div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding-inline: 12px; }
 .android-player-ended button { min-height: 34px; padding: 6px 12px; font-size: var(--font-sm); }
 .android-player-ghost { border: 1px solid rgba(255, 255, 255, .3); background: rgba(255, 255, 255, .08); color: #eef3f8; }
 .android-player-stage .android-player-controls { position: absolute; z-index: 4; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; justify-content: flex-start; gap: 4px; padding: 24px 10px calc(8px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, rgba(4, 12, 25, .92)); transition: opacity .18s ease, transform .18s ease; }
@@ -396,6 +434,37 @@ html:has(.android-player-stage:is(:fullscreen, .android-player-stage--expanded))
    而是与触发按钮等宽——按钮 54px（窄屏 44px），列表同宽、组内每行等宽。 */
 .android-player-stage .android-player-menu[aria-label='画质选项'],
 .android-player-stage .android-player-menu[aria-label='帧率选项'] { width: var(--player-tool-width); }
+.android-player-stage .android-player-menu[aria-label='音轨与字幕选项'] {
+  /* 浮层右缘跟随触发按钮，内联 margin-right 会把整块向左推；宽度超过该
+     距离时仅向左溢出。固定 248px 上限在 320px 视口仍留出两侧安全边距。 */
+  width: min(248px, calc(100vw - 24px));
+  max-width: min(248px, calc(100vw - 24px));
+  max-height: min(62dvh, 360px);
+  padding: 6px 8px 8px;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
+}
+.android-player-stage .android-player-menu[aria-label='音轨与字幕选项'] h4 {
+  position: sticky;
+  z-index: 1;
+  top: -6px;
+  margin: 0 -8px 3px;
+  padding: 7px 14px 5px;
+  background: rgba(10, 21, 38, .98);
+  color: var(--brand-lime);
+  font-size: var(--font-meta);
+  font-weight: 600;
+}
+.android-player-stage .android-player-menu[aria-label='音轨与字幕选项'] .android-player-list-item {
+  min-height: 40px;
+  padding: 7px 9px;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.android-player-stage:is(:fullscreen, .android-player-stage--expanded) .android-player-menu[aria-label='音轨与字幕选项'] {
+  max-height: min(56dvh, 320px);
+}
 
 /* 画面手势层：覆盖整个画面区域接收左右滑（亮度）与上下滑（音量），
    顺带保证“点画面”的点击落在普通元素而不是视频元素上，避免被播放器自身吞掉。
@@ -426,6 +495,13 @@ html:has(.android-player-stage:is(:fullscreen, .android-player-stage--expanded))
    封面是装饰层，继续 cover 铺底，不参与画面完整性。 */
 .android-player-stage:is(:fullscreen, .android-player-stage--expanded) .realtime-interpolation-canvas { object-fit: contain; }
 .android-player-stage:is(:fullscreen, .android-player-stage--expanded) .android-player-poster { object-fit: cover; }
+@keyframes android-loading-travel {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(330%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .android-player-loading-line b { width: 64%; animation: none; }
+}
 
 /* ── 页面统一：搜索/片库/排期/历史/我的与首页同一套语言 ───────────────────────
    首页用「分区标题 + 海报卡片 + 幽灵按钮 + 细分隔线」组织信息，不靠整块面板包住内容；
@@ -733,7 +809,7 @@ button { font-weight: 600; }
 .android-player-stage .android-player-seek-thumb { width: 14px; height: 14px; margin-left: -7px; }
 @media (max-width: 400px) {
   .android-player-stage .android-player-controls { padding-inline: 8px; }
-  .android-player-stage .android-player-controls-row { display: grid; grid-template-columns: 42px minmax(58px, 1fr) auto auto 38px; gap: 3px; }
+  .android-player-stage .android-player-controls-row { display: flex; justify-content: flex-end; gap: 3px; }
   .android-player-stage .android-player-controls-row > .android-player-spacer { display: none; }
   .android-player-stage .android-player-controls-row > .android-player-tool--text { width: auto; min-width: 42px; padding-inline: 5px; }
   .android-player-stage .android-player-controls-row > .android-player-icon { width: 38px; min-width: 38px; }
@@ -762,7 +838,6 @@ button { font-weight: 600; }
 /* 360px 竖屏的主播放按钮保留完整触控命中区。 */
 .android-player-stage .android-player-play { width: 44px !important; min-width: 44px; min-height: 44px; flex-basis: 44px; }
 .android-player-stage .android-player-seek { height: 28px; }
-@media (max-width: 400px) { .android-player-stage .android-player-controls-row { grid-template-columns: 44px minmax(58px, 1fr) auto auto 38px; } }
 
 /* 极简按钮收口：保留 44px 触摸命中区，视觉只呈现图标或文字本身。 */
 .android-theme-toggle { display: grid; place-items: center; align-content: center; line-height: 0; }
@@ -791,22 +866,135 @@ button { font-weight: 600; }
   background: linear-gradient(transparent, rgba(0,0,0,.75));
 }
 .android-player-stage.android-player-stage--compact .android-player-controls-row .android-player-tool:not(:last-child) { display: none; }
-/* 竖屏仍须能换集和静音；画质与帧率保持在放大后的完整菜单。 */
+/* 竖屏只保留静音、选集和放大；下一集、音轨、画质与帧率留在放大后的完整控制条。 */
 .android-player-stage.android-player-stage--compact .android-player-controls-row .android-player-icon[aria-label="音量"],
-.android-player-stage.android-player-stage--compact .android-player-controls-row .android-player-tool--text[aria-haspopup="dialog"],
-.android-player-stage.android-player-stage--compact .android-player-controls-row .android-player-tool--text[aria-label^="下一集"] { display: inline-flex; }
+.android-player-stage.android-player-stage--compact .android-player-controls-row .android-player-tool[data-chrome-menu="episodes"],
+.android-player-stage.android-player-stage--compact .android-player-controls-row > :last-child { display: inline-flex; }
 .android-player-stage.android-player-stage--compact .android-player-controls-row {
-  display: flex; flex-wrap: nowrap; gap: 2px;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px 44px 44px;
+  align-items: center;
+  gap: 2px;
 }
-.android-player-stage.android-player-stage--compact .android-player-time { flex: 1 1 auto; font-size: 11px; }
+.android-player-stage.android-player-stage--compact .android-player-time {
+  display: flex;
+  min-width: 0;
+  height: 44px;
+  align-items: center;
+  justify-self: stretch;
+  padding-inline: 5px 2px;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1;
+}
 .android-player-stage.android-player-stage--compact .android-player-spacer { display: none; }
 .android-player-stage.android-player-stage--compact .android-player-icon { width: 44px; min-width: 44px; min-height: 44px; padding: 0; }
-.android-player-stage.android-player-stage--compact .android-player-tool--text { min-width: 44px; padding-inline: 4px; }
+.android-player-stage.android-player-stage--compact .android-player-tool--text { min-width: 44px; padding-inline: 2px; }
 .android-player-stage.android-player-stage--compact .android-player-icon:last-child { width: 44px; min-width: 44px; min-height: 44px; margin-left: 0; }
-.android-player-stage.android-player-stage--compact .android-player-controls-row > :last-child { position: absolute; right: 0; bottom: 0; z-index: 2; }
 .android-player-stage.android-player-stage--compact .android-player-seek { height: 28px; margin: 0 6px; }
 .android-player-stage.android-player-stage--compact .android-player-seek-track { top: 13px; height: 3px; }
 /* 菜单脱离控制条布局，展开不会把整行按钮和渐变背景推到画面中央。 */
+
+/* 中央播放核心：不再用厚重圆盘，改为低透明玻璃、青柠光与更清楚的播放符号。 */
+.android-player-stage .android-player-big-play {
+  z-index: 4;
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border: 0;
+  background:
+    radial-gradient(circle at 34% 28%, rgba(234, 242, 196, .24), transparent 34%),
+    rgba(7, 19, 36, .74);
+  color: #eef7d7;
+  box-shadow:
+    0 16px 42px rgba(0, 6, 16, .38),
+    0 0 0 1px rgba(234, 242, 196, .34),
+    inset 0 0 0 1px rgba(255, 255, 255, .08);
+  backdrop-filter: blur(14px) saturate(1.16);
+  transition: transform .14s ease, background .14s ease, box-shadow .14s ease;
+}
+.android-player-stage .android-player-big-play::after {
+  position: absolute;
+  inset: -7px;
+  border: 1px solid rgba(234, 242, 196, .13);
+  border-radius: 50%;
+  content: '';
+  pointer-events: none;
+}
+.android-player-stage .android-player-big-play .android-icon {
+  width: 25px;
+  height: 25px;
+  margin-left: 2px;
+  fill: currentColor;
+  stroke: none;
+}
+.android-player-stage .android-player-big-play:not(:disabled):active {
+  transform: translate(-50%, -50%) scale(.94);
+  box-shadow: 0 9px 26px rgba(0, 6, 16, .42), 0 0 0 1px rgba(234, 242, 196, .52);
+}
+.android-player-stage--compact .android-player-big-play { width: 58px; height: 58px; }
+
+/* 后台返回：把状态、恢复结果和动作收进同一张卡片，避免顶部警告条与中央播放键重复。 */
+.android-player-stage .android-player-alert--resume {
+  top: 50%;
+  left: 50%;
+  display: grid;
+  width: min(88%, 360px);
+  max-width: min(88%, 360px);
+  grid-template-columns: 42px minmax(0, 1fr);
+  grid-template-areas:
+    'mark copy'
+    'action action';
+  align-items: center;
+  gap: 10px 12px;
+  padding: 14px;
+  border: 1px solid rgba(234, 242, 196, .28);
+  border-radius: 17px 7px 17px 7px;
+  background:
+    radial-gradient(circle at 8% 0%, rgba(234, 242, 196, .12), transparent 36%),
+    rgba(6, 17, 32, .92);
+  box-shadow: 0 20px 54px rgba(0, 5, 14, .46);
+  color: #f8f3e7;
+  transform: translate(-50%, -50%);
+  backdrop-filter: blur(16px);
+}
+.android-player-resume-mark {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  grid-area: mark;
+  place-items: center;
+  border: 1px solid rgba(234, 242, 196, .32);
+  border-radius: 50%;
+  background: rgba(234, 242, 196, .1);
+  color: #eaf2c4;
+}
+.android-player-resume-mark .android-icon { width: 17px; height: 17px; margin-left: 2px; fill: currentColor; stroke: none; }
+.android-player-resume-copy { display: grid; min-width: 0; grid-area: copy; gap: 1px; }
+.android-player-resume-copy small { color: #b9c7d1; font-size: 9px; letter-spacing: .08em; }
+.android-player-resume-copy strong { color: #fffaf1; font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif; font-size: 16px; font-weight: 500; line-height: 1.3; }
+.android-player-resume-copy p { margin: 0; color: #a9bac5; font-size: 10px; line-height: 1.4; }
+.android-player-alert--resume button {
+  display: flex;
+  min-height: 42px;
+  grid-area: action;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 0;
+  border-radius: 10px;
+  background: #eaf2c4;
+  color: #172438;
+  font-size: 12px;
+  font-weight: 650;
+}
+.android-player-alert--resume button .android-icon { width: 13px; height: 13px; }
+.android-player-stage .android-player-controls.is-background-paused { opacity: 0; transform: translateY(8px); pointer-events: none; }
+@media (max-width: 350px) {
+  .android-player-stage .android-player-alert--resume { width: min(92%, 320px); padding: 12px; }
+  .android-player-resume-copy strong { font-size: 15px; }
+}
+
 .android-repository-note { color: var(--app-muted); font-size: 13px; line-height: 1.6; margin: 0 0 16px; }
 .android-subscription-catalog .android-catalog-copy small { white-space: normal; overflow-wrap: anywhere; }
 
@@ -875,9 +1063,6 @@ button { font-weight: 600; }
 .android-source-sheet .android-sheet-heading { margin-bottom: 18px; }
 .android-source-sheet .android-sheet-heading h2 { font-size: 20px; font-weight: 650; }
 .android-source-sheet .android-secondary-button { width: 100%; margin-top: 12px; background: transparent; border: 0; color: var(--app-muted); }
-.android-personal-nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; padding: 4px; margin-bottom: 20px; border-radius: 14px; background: var(--app-input); }
-.android-personal-nav button { min-width: 0; min-height: 44px; padding: 8px 2px; border: 0; border-radius: 10px; background: transparent; color: var(--app-muted); font-size: 14px; }
-.android-personal-nav button[aria-pressed=true] { background: var(--app-surface); color: var(--app-text); box-shadow: 0 2px 6px rgba(0,0,0,.12); font-weight: 650; }
 .android-source-choice[aria-pressed=true] span { color: var(--app-text); }
 .android-search-memory { margin-bottom: 20px; }
 .android-search-memory { padding: 14px; border: 1px solid var(--app-border); border-radius: 16px; background: color-mix(in srgb, var(--app-surface) 86%, var(--brand-lime)); }
@@ -939,18 +1124,295 @@ button { font-weight: 600; }
 .android-setting-row input[type=checkbox] { width: 24px; height: 24px; padding: 0; flex-shrink: 0; accent-color: var(--brand-lime); }
 .android-app img { transition: opacity .15s ease-out; }
 .android-player-stage.android-player-stage--compact .android-player-play { flex: 0 0 44px; width: 44px; height: 44px; align-self: center; }
-.android-player-stage.android-player-stage--compact .android-player-play .android-icon { width: 18px; height: 18px; transform: translateY(10px); }
+.android-player-stage.android-player-stage--compact .android-player-play .android-icon { width: 18px; height: 18px; transform: none; }
 
 /* 竖屏把放大按钮留在按键行，时间紧挨进度轨道，避免按钮压在可拖动区域上。 */
-.android-player-stage.android-player-stage--compact .android-player-controls-row > :last-child { position: static; margin-left: auto; }
 .android-player-stage.android-player-stage--compact .android-player-controls { gap: 0; }
-.android-player-stage.android-player-stage--compact .android-player-time { align-self: flex-end; padding-bottom: 3px; }
+.android-player-stage.android-player-stage--compact .android-player-time { align-self: center; padding-bottom: 0; }
 .android-player-stage.android-player-stage--compact .android-player-seek-track { top: 3px; }
+
+/* 「我的」：本机追番控制台。顶部只保留一个强视觉焦点，功能入口和详情共用安静的墨线层级。 */
+.android-personal-section { --personal-line: color-mix(in srgb, var(--app-border) 76%, transparent); padding: 0 0 24px; border: 0; background: transparent; }
+.android-personal-hero {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  gap: 18px;
+  overflow: hidden;
+  padding: 22px 20px 18px;
+  border: 1px solid rgba(234, 242, 196, .16);
+  border-radius: 26px 8px 26px 8px;
+  background:
+    radial-gradient(circle at 88% 8%, rgba(234, 242, 196, .2), transparent 28%),
+    linear-gradient(145deg, #0a1a2d 0%, #102943 58%, #1b3048 100%);
+  box-shadow: 0 18px 46px rgba(2, 11, 24, .2);
+  color: #f8f3e7;
+}
+.android-personal-hero::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: '';
+  background: linear-gradient(112deg, transparent 0 62%, rgba(255,255,255,.045) 62.2% 62.5%, transparent 62.7%);
+  pointer-events: none;
+}
+.android-personal-watermark {
+  position: absolute;
+  z-index: -1;
+  top: -28px;
+  right: 10px;
+  color: rgba(234, 242, 196, .07);
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  font-size: 132px;
+  line-height: 1;
+  transform: rotate(-8deg);
+  pointer-events: none;
+}
+.android-personal-identity { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.android-personal-mark {
+  position: relative;
+  display: grid;
+  width: 58px;
+  height: 58px;
+  flex: 0 0 58px;
+  place-items: center;
+  border: 1px solid rgba(234, 242, 196, .48);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 34% 28%, rgba(255,255,255,.16), transparent 34%),
+    linear-gradient(145deg, rgba(234, 242, 196, .18), rgba(168, 84, 99, .16));
+  box-shadow: inset 0 0 0 5px rgba(6, 16, 32, .26), 0 10px 28px rgba(1, 8, 18, .26);
+  color: #f8f3e7;
+}
+.android-personal-mark::after {
+  position: absolute;
+  right: 4px;
+  bottom: 5px;
+  width: 11px;
+  height: 7px;
+  border-radius: 100% 0 100% 0;
+  background: #d99282;
+  content: '';
+  transform: rotate(-24deg);
+}
+.android-personal-mark b {
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  font-size: 25px;
+  font-weight: 500;
+  line-height: 1;
+}
+.android-personal-identity > div { display: grid; min-width: 0; gap: 4px; }
+.android-personal-identity span { color: #cbd9a6; font-size: 11px; font-weight: 600; letter-spacing: .08em; }
+.android-personal-identity h2 {
+  margin: 0;
+  color: #fffaf1;
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", Georgia, serif;
+  font-size: clamp(22px, 6.4vw, 28px);
+  font-weight: 500;
+  line-height: 1.2;
+}
+.android-personal-identity p { margin: 0; color: #adbecb; font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.android-personal-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  padding-block: 13px;
+  border-block: 1px solid rgba(255, 255, 255, .12);
+}
+.android-personal-stats > div { display: grid; gap: 2px; padding-inline: 12px; border-left: 1px solid rgba(255, 255, 255, .11); }
+.android-personal-stats > div:first-child { padding-left: 0; border-left: 0; }
+.android-personal-stats strong { color: #eaf2c4; font-family: Georgia, "Times New Roman", serif; font-size: 25px; font-weight: 500; line-height: 1; }
+.android-personal-stats span { color: #b6c5cf; font-size: 10px; letter-spacing: .04em; }
+.android-personal-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; }
+.android-personal-shortcuts button {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 13px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .05);
+  color: #f8f3e7;
+  font-size: 12px;
+}
+.android-personal-shortcuts button:first-child { border-color: rgba(234, 242, 196, .48); background: #eaf2c4; color: #172438; font-weight: 650; }
+.android-personal-shortcuts .android-icon { width: 13px; height: 13px; }
+.android-personal-section-heading { display: flex; align-items: end; justify-content: space-between; gap: 12px; margin: 24px 2px 12px; }
+.android-personal-section-heading > div { display: grid; gap: 3px; }
+.android-personal-section-heading h2 { margin: 0; color: var(--app-text); font-family: inherit; font-size: 18px; font-weight: 650; }
+.android-personal-section-heading p { margin: 0; color: var(--app-muted); font-size: 11px; line-height: 1.45; }
+.android-personal-section-heading > span { flex: 0 0 auto; color: var(--app-muted); font-size: 11px; }
+.android-personal-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.android-personal-nav button {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 68px;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--personal-line);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--page-card) 88%, transparent);
+  color: var(--app-text);
+  text-align: left;
+}
+.android-personal-nav button:first-child {
+  grid-column: 1 / -1;
+  min-height: 66px;
+  border-color: color-mix(in srgb, var(--brand-lime) 42%, var(--personal-line));
+  background:
+    linear-gradient(105deg, color-mix(in srgb, var(--brand-lime) 13%, var(--page-card)), var(--page-card) 68%);
+}
+.android-personal-nav button[aria-pressed=true] {
+  border-color: color-mix(in srgb, var(--brand-lime) 72%, var(--personal-line));
+  box-shadow: inset 3px 0 var(--brand-lime);
+}
+.android-personal-nav-icon {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--brand-lime) 12%, var(--app-input));
+  color: var(--page-accent);
+}
+.android-personal-nav-icon .android-icon { width: 17px; height: 17px; }
+.android-personal-nav-copy { display: grid; min-width: 0; gap: 2px; }
+.android-personal-nav-copy strong { font-size: 13px; font-weight: 650; line-height: 1.3; }
+.android-personal-nav-copy small { overflow: hidden; color: var(--app-muted); font-size: 10px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
+.android-personal-nav-chevron { display: none; width: 13px; height: 13px; color: var(--app-muted); }
+.android-personal-stage {
+  --android-border: var(--personal-line);
+  --android-danger: #b84f52;
+  margin-top: 18px;
+  scroll-margin-block-start: 12px;
+  overflow: hidden;
+  border: 1px solid var(--personal-line);
+  border-radius: 18px 8px 18px 8px;
+  background: color-mix(in srgb, var(--page-card) 78%, transparent);
+}
+.android-personal-stage-heading { display: flex; align-items: center; gap: 11px; padding: 14px 16px; border-bottom: 1px solid var(--personal-line); }
+.android-personal-stage-heading:focus-visible { outline: 2px solid var(--page-accent); outline-offset: -2px; }
+.android-personal-stage-icon { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; border: 1px solid color-mix(in srgb, var(--brand-lime) 34%, var(--personal-line)); border-radius: 9px; color: var(--page-accent); }
+.android-personal-stage-icon .android-icon { width: 17px; height: 17px; }
+.android-personal-stage-heading > div { display: grid; min-width: 0; gap: 1px; }
+.android-personal-stage-heading small { color: var(--app-muted); font-size: 9px; letter-spacing: .08em; }
+.android-personal-stage-heading h2 { margin: 0; color: var(--app-text); font-family: inherit; font-size: 16px; font-weight: 650; line-height: 1.3; }
+.android-personal-stage-heading p { margin: 0; overflow: hidden; color: var(--app-muted); font-size: 10px; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
+.android-personal-stage > .subscription-manager,
+.android-personal-stage > details { margin: 0; padding: 0 15px 16px; }
+.android-personal-stage .subscription-manager--android .subscription-content { padding-block: 6px 0; }
+.android-personal-stage .subscription-heading { margin: 0 0 12px; }
+.android-personal-stage .subscription-heading h2 { font-size: 15px; font-weight: 650; }
+.android-personal-stage .subscription-heading button,
+.android-personal-stage .subscription-rule-actions button,
+.android-personal-stage .subscription-actions button {
+  border-color: var(--personal-line);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--app-text);
+}
+.android-personal-stage .subscription-manager--android .subscription-content > button[aria-pressed] {
+  width: 100%;
+  justify-content: flex-start;
+  margin-bottom: 10px;
+  border-style: dashed;
+  background: transparent;
+  color: var(--app-muted);
+  text-align: left;
+}
+.android-personal-stage .subscription-manager--android > .subscription-content > ul { margin-top: 0; }
+.android-personal-stage .subscription-manager--android > .subscription-content > ul > li {
+  margin-top: 10px;
+  padding: 13px !important;
+  border: 1px solid var(--personal-line) !important;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--app-input) 62%, transparent);
+}
+.android-personal-stage .subscription-item-heading strong { font-size: 14px; }
+.android-personal-stage .subscription-source-list { gap: 6px; margin-top: 3px; }
+.android-personal-stage .subscription-source-list button {
+  min-width: 0;
+  padding: 6px 9px;
+  border-color: var(--personal-line);
+  border-radius: 8px;
+  font-size: 11px;
+}
+.android-personal-stage .subscription-source-list button[aria-pressed=true] {
+  border-color: var(--brand-lime);
+  background: var(--brand-lime);
+  color: var(--brand-ink);
+}
+.android-personal-stage .subscription-rule-actions { gap: 6px; margin-top: 2px; }
+.android-personal-stage .subscription-rule-actions button { min-height: 36px; padding: 5px 9px; font-size: 11px; }
+.android-personal-stage .android-setting-group { margin: 0; padding: 14px 15px 16px; }
+.android-personal-stage .android-setting-group > .android-kicker { margin-bottom: 9px; }
+.android-personal-stage .android-setting-list { border-color: var(--personal-line); background: transparent; box-shadow: none; }
+.android-personal-stage .android-setting-row { padding-inline: 13px; }
+.android-personal-stage .android-cache-clear { width: 100%; margin-top: 9px; border-color: var(--personal-line); background: transparent; color: var(--app-text); }
+.android-personal-stage .android-storage-cover-row { margin-top: 0; border: 1px solid var(--personal-line); border-radius: 12px; }
+.android-personal-stage .android-downloads,
+.android-personal-stage .android-diagnostics,
+.android-personal-stage .android-backup { margin: 0; padding: 6px 15px 16px; border: 0; border-radius: 0; background: transparent; }
+.android-personal-stage .android-downloads > summary,
+.android-personal-stage .android-diagnostics > summary,
+.android-personal-stage .android-backup > summary { min-height: 48px; padding-block: 14px 10px; color: var(--app-text); font-size: 14px; }
+.android-personal-stage .android-downloads .android-download-form { margin-top: 8px; }
+.android-personal-stage .android-downloads input,
+.android-personal-stage .android-backup button { border-color: var(--personal-line); background: transparent; color: var(--app-text); }
+.android-personal-about { margin-block: 24px 0; }
+.android-personal-about .android-setting-list { background: color-mix(in srgb, var(--page-card) 82%, transparent); }
+.android-personal-about .android-setting-row small { margin-top: 3px; }
+.android-personal-about input[type=checkbox] {
+  position: relative;
+  width: 44px;
+  height: 26px;
+  flex: 0 0 44px;
+  appearance: none;
+  border: 1px solid var(--personal-line);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-muted) 18%, transparent);
+  transition: background .16s ease, border-color .16s ease;
+}
+.android-personal-about input[type=checkbox]::after {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--app-text);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .24);
+  content: '';
+  transition: transform .16s ease, background .16s ease;
+}
+.android-personal-about input[type=checkbox]:checked { border-color: var(--brand-lime); background: var(--brand-lime); }
+.android-personal-about input[type=checkbox]:checked::after { background: var(--brand-ink); transform: translateX(18px); }
+@media (max-width: 350px) {
+  .android-personal-hero { padding-inline: 16px; }
+  .android-personal-identity { gap: 11px; }
+  .android-personal-mark { width: 52px; height: 52px; flex-basis: 52px; }
+  .android-personal-identity h2 { font-size: 20px; }
+  .android-personal-section-heading p { display: none; }
+  .android-personal-nav-copy small { white-space: normal; }
+}
 
 /* 详情页先选集，再看封面和简介；弱化容器边框，让作品信息有清晰的阅读顺序。 */
 .android-detail > .android-detail-episodes { margin: 0; padding: 16px; border-bottom: 1px solid var(--app-border); }
 .android-detail-episodes > .android-sheet-heading { margin: 0 0 12px; }
 .android-detail-episodes > .android-sheet-heading h3 { font-size: var(--font-title); }
+.android-detail-episodes .android-episode-count { color: var(--app-muted); font-family: inherit; font-size: var(--font-meta); font-weight: 400; }
 .android-detail-episodes > .android-episode-group { margin: 0; }
 .android-detail-episodes > .android-episode-group h4 { margin-bottom: 10px; }
 .android-app .android-detail .android-detail-hero { gap: 14px; padding: 20px 16px 16px; border-bottom: 0; }
@@ -968,5 +1430,9 @@ button { font-weight: 600; }
 .android-search-memory-word { max-width: min(60vw, 220px); padding: 8px 4px 8px 14px; font-size: var(--font-sm); }
 .android-search-memory-remove { flex-basis: 34px; border-left: 0; font-size: 18px; }
 .android-search-memory-word:focus-visible, .android-search-memory-remove:focus-visible { outline: 2px solid var(--brand-lime); outline-offset: -2px; }
+.android-search-scope { margin: 8px 0 12px; }
+.android-search-source-states { display: grid; gap: 6px; margin: 0 0 16px; padding: 0; list-style: none; font-size: var(--font-sm); color: var(--app-muted); }
+.android-search-source-states li { display: flex; justify-content: space-between; gap: 12px; }
+.android-search-source-states li[data-status=failed], .android-search-source-states li[data-status=timeout] { color: var(--page-accent); }
 
 

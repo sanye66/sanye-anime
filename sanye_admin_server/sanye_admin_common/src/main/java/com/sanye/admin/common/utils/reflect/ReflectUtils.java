@@ -1,5 +1,7 @@
 package com.sanye.admin.common.utils.reflect;
 
+import org.apache.commons.lang3.Strings;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -172,7 +174,7 @@ public class ReflectUtils
                     if (cs[i] == String.class)
                     {
                         args[i] = Convert.toStr(args[i]);
-                        if (StringUtils.endsWith((String) args[i], ".0"))
+                        if (Strings.CS.endsWith((String) args[i], ".0"))
                         {
                             args[i] = StringUtils.substringBefore((String) args[i], ".0");
                         }

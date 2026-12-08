@@ -3,12 +3,31 @@ import type { FragmentLoaderContext, HlsConfig, Loader, LoaderConfiguration, Loa
 
 interface Entry { response: LoaderResponse; bytes: ArrayBuffer; elapsed: number; expires: number }
 
+/** PC 与 Android 会话级分片缓存共用上限；避免与 hls.js 缓冲和渲染纹理叠加过高。 */
+export const DEFAULT_FRAGMENT_CACHE_BYTES = 64 * 1024 * 1024
+
+/** 只在有分片加载时低频清扫，避免为短会话常驻计时器。 */
+export const FRAGMENT_CACHE_SWEEP_INTERVAL_MS = 30_000
+
+export interface FragmentCacheStats {
+  entries: number
+  bytes: number
+  maxBytes: number
+}
+
 /** One cache per HLS session; signed URLs, byte ranges and request headers stay distinct. */
-export function createFragmentCache(HlsConstructor: typeof Hls, isVod: () => boolean, maxBytes = 192 * 1024 * 1024) {
+export function createFragmentCache(HlsConstructor: typeof Hls, isVod: () => boolean, maxBytes = DEFAULT_FRAGMENT_CACHE_BYTES) {
   const entries = new Map<string, Entry>()
   let bytes = 0
   let cacheEpoch = 0
+  let lastSweep = Date.now()
   const remove = (key: string) => { const item = entries.get(key); if (item) bytes -= item.bytes.byteLength; entries.delete(key) }
+  const sweepExpired = () => {
+    const now = Date.now()
+    if (now - lastSweep < FRAGMENT_CACHE_SWEEP_INTERVAL_MS) return
+    lastSweep = now
+    for (const [key, item] of entries) if (item.expires <= now) remove(key)
+  }
   const Base = HlsConstructor.DefaultConfig.loader as new (config: HlsConfig) => Loader<FragmentLoaderContext>
   class FragmentLoader extends Base {
     private generation = 0
@@ -16,6 +35,7 @@ export function createFragmentCache(HlsConstructor: typeof Hls, isVod: () => boo
     override load(context: FragmentLoaderContext, config: LoaderConfiguration, callbacks: LoaderCallbacks<FragmentLoaderContext>) {
       const generation = ++this.generation
       const loadEpoch = cacheEpoch
+      sweepExpired()
       const key = JSON.stringify([context.url, context.rangeStart, context.rangeEnd,
         Object.entries(context.headers || {}).sort(([a], [b]) => a.localeCompare(b))])
       const eligible = isVod() && context.responseType === 'arraybuffer' && !context.progressData
@@ -69,5 +89,12 @@ export function createFragmentCache(HlsConstructor: typeof Hls, isVod: () => boo
     }
     override destroy() { this.generation++; this.cachedCallbacks = null; super.destroy() }
   }
-  return { Loader: FragmentLoader, clear: () => { cacheEpoch++; entries.clear(); bytes = 0 } }
+  const stats = (): FragmentCacheStats => ({ entries: entries.size, bytes, maxBytes })
+  const Loader = FragmentLoader as typeof FragmentLoader & {
+    cacheBudgetBytes: number
+    cacheStats: () => FragmentCacheStats
+  }
+  Loader.cacheBudgetBytes = maxBytes
+  Loader.cacheStats = stats
+  return { Loader, clear: () => { cacheEpoch++; entries.clear(); bytes = 0; lastSweep = Date.now() } }
 }

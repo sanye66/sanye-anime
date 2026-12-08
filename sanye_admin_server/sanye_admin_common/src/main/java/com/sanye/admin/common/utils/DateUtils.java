@@ -16,9 +16,16 @@ import org.apache.commons.lang3.time.DateFormatUtils;
  * 
  * @author ruoyi
  */
-@SuppressWarnings("deprecation")
 public class DateUtils extends org.apache.commons.lang3.time.DateUtils
 {
+    /**
+     * 保留原有公开构造契约；本类仅为兼容既有继承式静态调用。
+     */
+    @SuppressWarnings("deprecation")
+    public DateUtils()
+    {
+    }
+
     public static String YYYY = "yyyy";
 
     public static String YYYY_MM = "yyyy-MM";

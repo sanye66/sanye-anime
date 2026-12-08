@@ -1,5 +1,7 @@
 package com.sanye.admin.common.filter;
 
+import org.apache.commons.lang3.Strings;
+
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import jakarta.servlet.ReadListener;
@@ -106,6 +108,6 @@ public class XssHttpServletRequestWrapper extends HttpServletRequestWrapper
     public boolean isJsonRequest()
     {
         String header = super.getHeader(HttpHeaders.CONTENT_TYPE);
-        return StringUtils.startsWithIgnoreCase(header, MediaType.APPLICATION_JSON_VALUE);
+        return Strings.CI.startsWith(header, MediaType.APPLICATION_JSON_VALUE);
     }
 }

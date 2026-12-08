@@ -13,6 +13,7 @@ import com.sanye.admin.common.constant.CacheConstants;
 import com.sanye.admin.common.constant.Constants;
 import com.sanye.admin.common.core.domain.model.LoginUser;
 import com.sanye.admin.common.core.redis.RedisCache;
+import com.sanye.admin.common.core.redis.RedisCache.CacheBatchResult;
 import com.sanye.admin.common.utils.ServletUtils;
 import com.sanye.admin.common.utils.StringUtils;
 import com.sanye.admin.common.utils.http.UserAgentUtils;
@@ -117,7 +118,9 @@ public class TokenService
         String token = IdUtils.fastUUID();
         loginUser.setToken(token);
         setUserAgent(loginUser);
-        refreshToken(loginUser);
+        loginUser.setLoginTime(System.currentTimeMillis());
+        loginUser.setExpireTime(loginUser.getLoginTime() + expireTime * MILLIS_MINUTE);
+        redisCache.setCacheObject(getTokenKey(token), loginUser, expireTime, TimeUnit.MINUTES);
 
         Map<String, Object> claims = new HashMap<>();
         claims.put(Constants.LOGIN_USER_KEY, token);
@@ -152,7 +155,7 @@ public class TokenService
         loginUser.setExpireTime(loginUser.getLoginTime() + expireTime * MILLIS_MINUTE);
         // 根据uuid将loginUser缓存
         String userKey = getTokenKey(loginUser.getToken());
-        redisCache.setCacheObject(userKey, loginUser, expireTime, TimeUnit.MINUTES);
+        redisCache.setCacheObjectIfPresent(userKey, loginUser, expireTime, TimeUnit.MINUTES);
     }
 
     /**
@@ -246,10 +249,14 @@ public class TokenService
         {
             return;
         }
-        for (String key : keys)
+        CacheBatchResult<LoginUser> sessions = redisCache.getCacheObjects(keys);
+        if (!sessions.invalidKeys().isEmpty())
         {
-            LoginUser loginUser = redisCache.getCacheObject(key);
-            if (loginUser == null || loginUser.getUser() == null || loginUser.getUser().isAdmin())
+            redisCache.deleteObject(sessions.invalidKeys());
+        }
+        for (LoginUser loginUser : sessions.values().values())
+        {
+            if (loginUser.getUser() == null || loginUser.getUser().isAdmin())
             {
                 // 管理员拥有所有权限，跳过
                 continue;

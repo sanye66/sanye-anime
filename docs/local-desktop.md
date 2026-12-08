@@ -2,10 +2,35 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.58 |
+| 文档版本 | v1.63 |
 | 文档状态 | 基线 |
 | 关联文档 | [开发任务清单](./development-tasks.md)、[环境配置](./environment-config.md) |
-| 更新时间 | 2026-09-29 |
+| 更新时间 | 2026-11-09 |
+
+更新记录：2026-11-09，v1.63，Electron 主进程新增受控媒体请求头桥。仅对精确公网 HTTPS 媒体源注入 `Referer/User-Agent`，30 分钟过期、卸载清理，拒绝凭据头、控制字符、私网地址和超长值；`mediaHeaders.cjs` 已加入安装/免安装包文件清单。桌面 91/91 通过，其中主进程精确域隔离、私网/凭证拒绝和状态清理有专项断言。真实防盗链站点和目标 Windows 包仍待环境。
+
+更新记录：2026-11-04，v1.62，把 Electron 外部打开与 DLNA 边界模块纳入桌面包文件清单。`externalPlayback.cjs` 只接受无凭据 HTTP(S)，拒绝片段位置，区分无关联应用、取消和未知启动失败；`dlna.cjs` 限制设备描述 256 KiB、读取 3 秒、SOAP 5 秒并要求本机/私网同主机控制地址。`pnpm test:desktop` 86/86 与 `pnpm test:packaging` 4/4 通过。本轮未重新制作免安装包或安装包，因此不改变现有 EXE 哈希、签名和发行物状态。
+
+更新记录：2026-11-03，v1.61，新增统一一键打包菜单与公共预检。用户双击 `sanye_tools/一键打包.cmd` 即可选择 Windows 免安装包、Android 测试 APK、双平台、环境检查或打开产物；旧免安装入口继续可用。公共脚本自动定位仓库、JDK、PostgreSQL、Android SDK 和本机测试证书，统一提供中文步骤、构建锁、日志、JSON 报告和成功产物摘要。`package-portable.ps1` 与 `build-android.ps1` 均支持 `-Check`，`run.ps1 -Action check` 已通过；四个 CMD 入口和 PowerShell 语法由 `pnpm test:packaging` 覆盖。Android 实际一键构建验证了 Gradle 工作目录修复，并产出 v56/6.5 调试 APK 报告。
+
+## 一键打包入口
+
+推荐双击 `sanye_tools/一键打包.cmd`，再输入编号选择平台。需要直接构建时：
+
+```powershell
+# Windows 免安装包
+pwsh -NoProfile -File sanye_tools/run.ps1 -Action portable
+
+# Android 测试 APK
+pwsh -NoProfile -File sanye_tools/run.ps1 -Action android
+
+# 两个平台依次构建
+pwsh -NoProfile -File sanye_tools/run.ps1 -Action all
+```
+
+所有打包入口要求 PowerShell 7。首次运行可先执行 `pwsh -NoProfile -File sanye_tools/run.ps1 -Action check`；检查只验证工具和目录，不启动完整构建。产物、同名报告和日志位置统一见 [一键操作脚本](../sanye_tools/README.md)。
+
+更新记录：2026-10-28，v1.60，重做桌面初始化页。原页面只是纯文本的深灰背景，现在使用与产品图标一致的圆形头像徽章、断续轨道和中文衬线标题；启动阶段由 `LocalRuntime` 的真实状态实时更新，并映射到四个阶段标记。页面资源只来自同包 `assets/icon.png`，不访问网络；减少动态效果时停止轨道旋转和呼吸动画。新增 `loadingPage.test.cjs` 与浏览器尺寸门禁，覆盖 1280×840、最小 800×600、状态更新和脚本长度限制。`pnpm test:desktop` 通过 71/71；本轮未生成或替换桌面安装包，真实 EXE 启动画面仍待打包验收。
 
 更新记录：2026-09-29，v1.59，记录桌面交付目录被外部清理后的恢复情况。`三叶动漫_免安装版_20260929-154928-792` 的目录、ZIP 与快捷方式在发布后约两分钟被移入回收站（同一时间被移入回收站的还有上一轮交付的 `三叶动漫-安卓-2026-09-29-v38-推荐来源与手势版.apk`，说明清理动作来自本仓库脚本之外；`publish-desktop.ps1` 的回收规则只匹配 `三叶动漫_免安装版_<构建号>`，且会跳过当前构建）。随后用同一 ZIP 重新执行发布：ZIP 校验、解压、清单摘要与时间戳统一均通过，但 `三叶动漫.exe --version` 预检在该次执行中返回非零（同一次构建内打包阶段的同一预检为 `passed`），脚本按既有分支中止，因此只补回了目录与 ZIP、缺少快捷方式；已在核对 EXE 与官方 Electron 摘要一致后按 `publish-desktop.ps1` 的规则补建 `三叶动漫.lnk`（目标 `三叶动漫.exe`、工作目录为交付目录、图标取自包内 `icon.ico`）。本轮未改动包内容，ZIP SHA-256 仍为 `954CB914A1073C762506B6181D34F2EEF5167DE282401F26420ACD010FE84F06`；`interactiveAcceptance` 仍为 `not-run`，接收方电脑与干净 Windows 上的安装、启动与点测仍待环境。
 

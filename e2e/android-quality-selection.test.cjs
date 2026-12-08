@@ -72,7 +72,7 @@ test('画质说明显示生效码流，而非尚未生效的手动选择', () =>
   const qualityLevels = { value: [
     { label: '360P · 900 kbps' }, { label: '1080P · 4500 kbps' },
   ] }
-  const scope = load('function currentStreamQualityNotice()', '/** 浮层右缘', {
+  const scope = load('function currentStreamQualityNotice()', 'async function togglePlayerFullscreen()', {
     hls: { levels: [{ height: 360, bitrate: 900_000 }, { height: 1080, bitrate: 4_500_000 }] },
     qualityLevels, activeLevel: { value: 0 }, chosenQuality: { value: 1 },
   })

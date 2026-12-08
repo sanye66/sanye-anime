@@ -22,7 +22,9 @@ final class SourceIdentity {
             return new SourceIdentity("", "");
         }
         if (content.isEmpty() || content.getBytes(StandardCharsets.UTF_8).length > 2 * 1024 * 1024) throw new IllegalArgumentException("invalid context size");
-        com.google.gson.JsonArray sources = JsonParser.parseString(content).getAsJsonObject().getAsJsonObject("exportedMediaSourceDataList").getAsJsonArray("mediaSources");
+        com.google.gson.JsonElement sourceRoot = JsonParser.parseString(content);
+        if (SensitiveDataPolicy.containsSensitiveData(sourceRoot)) throw new IllegalArgumentException("source context contains credentials");
+        com.google.gson.JsonArray sources = sourceRoot.getAsJsonObject().getAsJsonObject("exportedMediaSourceDataList").getAsJsonArray("mediaSources");
         if (sources == null || sources.isEmpty() || sources.size() > 100) throw new IllegalArgumentException("invalid rules");
         for (com.google.gson.JsonElement element : sources) {
             JsonObject rule = element.getAsJsonObject();

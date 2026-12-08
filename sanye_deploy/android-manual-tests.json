@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "tests": {
+    "android-emulator-live.test.cjs": "需要已启动的模拟器或实体设备并安装候选 APK",
+    "android-live-flow.test.cjs": "依赖真实来源站点与网络状态",
+    "android-live-hls.test.cjs": "依赖固定真实 HLS 来源",
+    "android-local-data-live.test.cjs": "依赖设备文件系统、重启与原生数据库",
+    "android-open-source-comparison.test.cjs": "需要同设备固定版 Animeko/Kazumi 对照",
+    "android-search-cover-live.test.cjs": "依赖真实搜索与图片源站",
+    "android-source-playback-live.test.cjs": "依赖可长期访问的真实来源与媒体"
+  }
+}

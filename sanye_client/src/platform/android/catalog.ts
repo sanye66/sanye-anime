@@ -39,6 +39,8 @@ export type FrameTargetSetting = 'off' | 'auto' | `${number}`
 export interface AndroidSettings {
   theme: 'system' | 'light' | 'dark'
   autoPlay: boolean
+  /** 开启后强制使用 Media3 前台播放会话，并在 Activity 进入后台时继续音频和系统媒体控制。 */
+  backgroundPlayback: boolean
   playbackRate: number
   /**
    * 画质档位与补帧目标帧率随设置落盘：起播直接以用户上次选择的档位运行，
@@ -79,6 +81,16 @@ export interface RestoreJournal {
   subscriptions: Array<{ url: string; name: string; content?: string; updatedAt?: number }>
 }
 
+export interface CatalogDatabaseDiagnostics {
+  journalMode: string
+  pageCount: number
+  pageSize: number
+  freePages: number
+  busyTimeoutMs: number
+  queryPlans: string[]
+  files: { databaseBytes: number; walBytes: number; shmBytes: number }
+}
+
 interface AndroidCatalog {
   list(): Promise<{ items: SavedMedia[] }>
   save(options: { title: string; url: string; coverUrl?: string; summary?: string; favorite?: boolean; sourceContext?: import('./source').SourceContext }): Promise<{ item: SavedMedia }>
@@ -93,6 +105,7 @@ interface AndroidCatalog {
   validatePersonalData(options: { data: PersonalDataBackup }): Promise<{ valid: boolean }>
   importPersonalData(options: { data: PersonalDataBackup; recovery?: RestoreJournal }): Promise<PersonalDataImportResult>
   getRestoreState(): Promise<{ pending: RestoreJournal | null }>
+  databaseDiagnostics(): Promise<CatalogDatabaseDiagnostics>
   completeRestore(options: { token: string }): Promise<void>
   migrateSourceBindings(options: { saved: Array<{ id: number; context: import('./source').SourceContext }>; history: Array<Pick<WatchHistory, 'mediaUrl' | 'episodeId' | 'lineId'> & { context: import('./source').SourceContext }> }): Promise<{ migrated: number }>
 }

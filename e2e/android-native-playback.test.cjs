@@ -23,6 +23,25 @@ test('原生诊断仅导出允许字段，过滤控制字符及无效版本数�
   assert.equal(report.model.length, 120); assert.equal(report.pictureInPicture, true)
   assert.equal(JSON.stringify(report).includes('private'), false)
 })
+test('原生画质档只映射为 off、performance 与 quality，并随打开请求传递', async () => {
+  const calls = []
+  let event
+  const api = bridgeTest({ capabilities: async () => ({ supported: true, videoEffects: true,
+    enhancementModes: ['off', 'performance', 'quality'] }),
+  addListener: async (_, callback) => { event = callback; return { remove: async () => {} } },
+  open: async value => { calls.push(value); return { accepted: true } },
+  close: async () => event({ id: 'quality', position: 0, duration: 0, closed: true }) })
+  assert.equal(api.nativeEnhancementMode('off'), 'off')
+  assert.equal(api.nativeEnhancementMode('fast'), 'performance')
+  for (const profile of ['balanced', 'sharp', 'restore', 'upscale']) assert.equal(api.nativeEnhancementMode(profile), 'quality')
+  assert.equal(api.nativeQualityProfile('off'), 'off')
+  assert.equal(api.nativeQualityProfile('performance'), 'fast')
+  assert.equal(api.nativeQualityProfile('quality'), 'sharp')
+  const session = await api.openNativePlayback({ sessionId: 'quality', url: 'https://cdn.example.org/video', enhancementMode: 'quality' }, () => {})
+  assert.equal(calls[0].enhancementMode, 'quality')
+  session.close()
+  await session.result
+})
 test('首帧及最终诊断只记录一次，过期会话不进入诊断', async () => {
   let event
   const records = []
@@ -243,4 +262,45 @@ test('远程播放使用内嵌视频并隔离旧事件，离线文件使用 Medi
     await page.getByRole('button', { name: '我的', exact: true }).click()
     assert.equal(await page.evaluate(() => window.__progress.some(entry => entry.mediaUrl.includes('localhost'))), false)
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
+})
+
+test('原生竖屏播放器使用全高黑色舞台并为自定义按钮栏避让控制条', () => {
+  const source = fs.readFileSync(path.resolve(__dirname, '../sanye_android/android/app/src/main/java/com/sanye/sanye_anime/SanyeMediaPlayerActivity.java'), 'utf8')
+  const effects = fs.readFileSync(path.resolve(__dirname, '../sanye_android/android/app/src/main/java/com/sanye/sanye_anime/Media3SharpenEffect.java'), 'utf8')
+  assert.match(source, /setResizeMode\(androidx\.media3\.ui\.AspectRatioFrameLayout\.RESIZE_MODE_FIT\)/)
+  assert.match(source, /root\.addView\(stage, new LinearLayout\.LayoutParams\(-1, 0, 1f\)\)/)
+  const resize = source.slice(source.indexOf('private void resizeVideo()'), source.indexOf('private void setFullscreen('))
+  assert.match(resize, /layout\.height = 0/)
+  assert.match(resize, /layout\.weight = 1/)
+  assert.match(resize, /image\.width = -1; image\.height = -1; image\.gravity = Gravity\.CENTER/)
+  assert.match(resize, /controls\.setPadding\(0, fullscreen \? dp\(48\) : 0, 0, fullscreen \? 0 : dp\(48\)\)/)
+  assert.match(source, /setBackBuffer\(memoryBudget\.backBufferMs\(\), true\)/)
+  assert.match(source, /Media3MemoryPolicy\.select\(/)
+  assert.match(source, /setEnableDecoderFallback\(true\)/)
+  assert.match(source, /addThermalStatusListener/)
+  assert.match(source, /Media3ThermalPolicy\.constrain/)
+  assert.match(source, /player\.setVideoEffects\(Media3SharpenEffect\.effects\(next,/)
+  assert.match(source, /enhancementBudget\.observe\(/)
+  assert.match(source, /"画质增强"/)
+  assert.match(effects, /new Media3Anime4KEffect\(backendReporter\)/)
+  assert.match(fs.readFileSync(path.resolve(__dirname, '../sanye_android/android/app/src/main/java/com/sanye/sanye_anime/Media3Anime4KEffect.java'), 'utf8'),
+    /Media3Anime4KPolicy\.supportsNetwork/)
+})
+
+test('原生 Anime4K Restore CNN S 的四遍 MIT 着色器与许可证随包提供', () => {
+  const directory = path.resolve(__dirname, '../sanye_android/android/app/src/main/assets/shaders/anime4k')
+  assert.match(fs.readFileSync(path.join(directory, 'LICENSE-anime4k.js.txt'), 'utf8'), /MIT License/)
+  assert.match(fs.readFileSync(path.join(directory, 'common.vert'), 'utf8'), /aFramePosition/)
+  for (let index = 0; index < 4; index += 1) {
+    assert.match(fs.readFileSync(path.join(directory, `restore-s-${index}.frag`), 'utf8'), /gl_FragColor/)
+  }
+})
+
+test('PC 使用实测更快的 CPU 默认，安卓 WebView 保留 GPU 优先与 CPU 回退', () => {
+  const pc = fs.readFileSync(path.resolve(__dirname, '../sanye_client/src/views/animeDetailView.vue'), 'utf8')
+  const android = fs.readFileSync(path.resolve(__dirname, '../sanye_client/src/platform/android/androidApp.vue'), 'utf8')
+  const worker = fs.readFileSync(path.resolve(__dirname, '../sanye_client/src/video/interpolationRenderer.worker.ts'), 'utf8')
+  assert.match(pc, /flowBackend:\s*'cpu'/)
+  assert.match(android, /flowBackend:\s*forceCpuFlowBackend \? 'cpu' : 'webgpu'/)
+  assert.match(worker, /flowFallbackReason/)
 })

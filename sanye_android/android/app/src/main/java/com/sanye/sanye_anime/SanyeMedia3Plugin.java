@@ -29,7 +29,15 @@ public class SanyeMedia3Plugin extends Plugin {
         result.put("seamlessHandoff", true);
         result.put("inPlaceSwitch", true);
         result.put("hls", true);
+        result.put("dash", true);
         result.put("mp4", true);
+        result.put("webm", true);
+        result.put("mkv", true);
+        result.put("videoEffects", true);
+        result.put("enhancementModes", new com.getcapacitor.JSArray()
+                .put(Media3EnhancementPolicy.OFF)
+                .put(Media3EnhancementPolicy.PERFORMANCE)
+                .put(Media3EnhancementPolicy.QUALITY));
         try {
             android.content.pm.PackageInfo installed = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
             result.put("appVersion", installed.versionName);
@@ -40,6 +48,20 @@ public class SanyeMedia3Plugin extends Plugin {
         result.put("model", android.os.Build.MODEL);
         result.put("engine", "media3-1.8.0");
         result.put("pictureInPicture", getContext().getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE));
+        result.put("codecCapabilities", Media3CodecCapabilities.snapshot());
+        try {
+            android.app.ActivityManager manager = (android.app.ActivityManager) getContext().getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            android.app.ActivityManager.MemoryInfo memory = new android.app.ActivityManager.MemoryInfo();
+            manager.getMemoryInfo(memory);
+            Media3MemoryPolicy.Budget budget = Media3MemoryPolicy.select(memory.totalMem, manager.isLowRamDevice(), 0);
+            result.put("memoryProfile", budget.tier().name().toLowerCase(java.util.Locale.ROOT));
+            result.put("memoryTotalBytes", memory.totalMem);
+            result.put("bufferTargetBytes", budget.targetBufferBytes());
+            result.put("decodeMaxWidth", budget.maxVideoWidth());
+            result.put("decodeMaxHeight", budget.maxVideoHeight());
+        } catch (Throwable unavailable) {
+            result.put("memoryProfile", "unknown");
+        }
         call.resolve(result);
     }
 
@@ -51,16 +73,26 @@ public class SanyeMedia3Plugin extends Plugin {
             String id = call.getString("id", "").trim();
             String url = call.getString("url", "").trim();
             if (id.isEmpty() || id.length() > 160) throw new IllegalArgumentException("播放会话标识无效");
-            if (url.startsWith("file:")) Media3PlaybackPolicy.completedFile(url, DownloadRuntime.get(getContext()).store);
-            else Media3PlaybackPolicy.networkUri(url);
             String mime = call.getString("mimeType", "");
             if (mime.isEmpty()) mime = "hls".equals(call.getString("type", "")) ? "application/x-mpegURL" : "video/mp4";
-            if (!mime.equals("video/mp4") && !mime.equals("application/x-mpegURL")
-                    && !mime.equals("application/vnd.apple.mpegurl")) throw new IllegalArgumentException("仅支持 MP4 和 HLS");
+            String offlineId = "";
+            if (url.startsWith("sanye-cache://")) {
+                offlineId = url.substring("sanye-cache://".length());
+                DownloadStore.Item offline = DownloadRuntime.get(getContext()).playable(offlineId);
+                if (offline.kind.equals("file")) throw new IllegalArgumentException("本地 MP4 请使用文件地址播放");
+                url = offline.url;
+                mime = offline.mimeType;
+            }
+            if (url.startsWith("file:")) Media3PlaybackPolicy.completedFile(url, DownloadRuntime.get(getContext()).store);
+            else Media3PlaybackPolicy.networkUri(url);
+            if (!Media3PlaybackPolicy.supportedMimeType(mime)) {
+                throw new IllegalArgumentException("仅支持 MP4、HLS、DASH、WebM 和 MKV");
+            }
             Bundle request = new Bundle();
             request.putString("id", id);
             request.putString("url", url);
             request.putString("mimeType", mime);
+            if (!offlineId.isEmpty()) request.putString("offlineId", offlineId);
             java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
             JSObject supplied = call.getObject("requestHeaders");
             if (supplied != null) {
@@ -97,7 +129,10 @@ public class SanyeMedia3Plugin extends Plugin {
             request.putFloat("volume", (float) Media3PlaybackPolicy.finite(call.getDouble("volume", 1.0), 0, 1, 1));
             request.putBoolean("autoPlay", call.getBoolean("autoPlay", true));
             request.putBoolean("autoNext", call.getBoolean("autoNext", false));
+            request.putBoolean("allowBackgroundPlayback", call.getBoolean("allowBackgroundPlayback", false));
             request.putBoolean("lightTheme", call.getBoolean("lightTheme", false));
+            request.putString("enhancementMode", Media3EnhancementPolicy.normalize(
+                    call.getString("enhancementMode", Media3EnhancementPolicy.OFF)));
             request.putBoolean("hasNext", call.getBoolean("hasNext", true));
             request.putBoolean("hasPrevious", call.getBoolean("hasPrevious", false));
             request.putInt("firstFrameTimeoutMs", Media3PlaybackPolicy.firstFrameBudget(call.getData().has("firstFrameTimeoutMs")

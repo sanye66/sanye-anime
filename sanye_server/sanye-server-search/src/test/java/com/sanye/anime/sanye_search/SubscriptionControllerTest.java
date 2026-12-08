@@ -17,7 +17,8 @@ class SubscriptionControllerTest {
         when(playback.search("config", "作品", null, 1)).thenReturn(List.of(
                 new ExternalSearchHitView("作品", "https://public.example/detail", "", "主线", "anime")));
         when(playback.preview("config", "https://public.example/detail", "作品", 1)).thenReturn(
-                new SubscriptionPlaybackService.Preview("作品", "https://public.example/detail", List.of(), "anime",
+                new SubscriptionPlaybackService.Preview("作品", "https://public.example/detail",
+                        "https://public.example/cover.jpg", List.of(), "anime",
                         List.of(new SubscriptionPlaybackService.Episode(1L, 1, "第1集",
                                 "https://public.example/play/1", "", "", "主线")), List.of()));
         when(playback.resolve("config", "https://public.example/play/1", 1)).thenReturn(

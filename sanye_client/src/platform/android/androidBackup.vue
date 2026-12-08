@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { nextTick, onMounted, ref } from 'vue'
 import { backupFiles, createPersonalBackup, pendingRestoreState, retryPendingRestore, restorePersonalBackup, validatePersonalBackup, type AndroidPersonalBackup } from './personalBackup'
 
 const emit = defineEmits<{ restored: [] }>()
@@ -8,6 +8,8 @@ const message = ref('')
 const error = ref('')
 const preview = ref<AndroidPersonalBackup>()
 const pending = ref(false)
+const previewPanel = ref<HTMLElement | null>(null)
+const chooseButton = ref<HTMLButtonElement | null>(null)
 onMounted(async () => {
   try { pending.value = !!(await pendingRestoreState()).pending }
   catch { error.value = '恢复日志暂时无法读取，请稍后重试。' }
@@ -34,9 +36,16 @@ async function pick() {
   busy.value = true; error.value = ''; message.value = ''; preview.value = undefined
   try {
     const result = await backupFiles.pick()
-    if (!result.cancelled) preview.value = await validatePersonalBackup(result.content || '')
+    if (!result.cancelled) {
+      preview.value = await validatePersonalBackup(result.content || '')
+      void nextTick(() => previewPanel.value?.focus())
+    }
   } catch (failure) { error.value = failure instanceof Error ? failure.message : '备份读取失败，请重试。' }
   finally { busy.value = false }
+}
+function cancelPreview() {
+  preview.value = undefined
+  void nextTick(() => chooseButton.value?.focus())
 }
 async function restore() {
   if (!preview.value || busy.value) return
@@ -59,15 +68,15 @@ async function restore() {
     <p>保存作品、观看历史、设置及来源规则。文件包含个人记录，请妥善保管。</p>
     <div class="android-backup-actions">
       <button type="button" :disabled="busy" @click="save">保存备份</button>
-      <button type="button" :disabled="busy" @click="pick">选择备份</button>
+      <button ref="chooseButton" type="button" :disabled="busy" @click="pick">选择备份</button>
       <button v-if="pending" type="button" :disabled="busy" @click="retry">重试未完成恢复</button>
     </div>
-    <section v-if="preview" class="android-backup-preview" aria-label="恢复预览">
+    <section v-if="preview" ref="previewPanel" class="android-backup-preview" tabindex="-1" aria-label="恢复预览">
       <p>保存 {{ preview.personalData.savedMedia.length }} 条 · 历史 {{ preview.personalData.watchHistory.length }} 条 · 订阅 {{ preview.subscriptions.length }} 个 · 来源快照 {{ preview.sourceBindings.length }} 条</p>
       <p>合并到本机，不删除已有记录，不切换当前订阅；同一记录保留较新版本。</p>
       <div class="android-backup-actions">
         <button type="button" :disabled="busy" @click="restore">确认恢复</button>
-        <button type="button" :disabled="busy" @click="preview = undefined">取消</button>
+        <button type="button" :disabled="busy" @click="cancelPreview">取消</button>
       </div>
     </section>
     <p v-if="busy" role="status">处理中…</p>

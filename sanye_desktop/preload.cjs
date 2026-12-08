@@ -1,9 +1,19 @@
-// 桌面端预加载脚本（VQ-43 后已无跨进程桥）。
-//
-// 这里原本只暴露神经补帧（RIFE 离线导出）的 IPC 通道；该能力已于 2026-09-22 下线，
-// 因此不再向渲染进程暴露任何主进程能力——渲染进程保持 `sandbox` + `contextIsolation`，
-// 且可访问的主进程接口为零，攻击面随之收窄。
-//
-// 文件保留是因为 `main.cjs` 的 `webPreferences.preload` 仍指向它，且保留一个显式说明
-// 比留下"为什么没有 preload"更清楚。若将来需要新的受限能力，在这里按最小暴露面新增。
-module.exports = {}
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('sanyeDesktop', {
+  dlna: {
+    discover: () => ipcRenderer.invoke('sanye:dlna:discover'),
+    cast: options => ipcRenderer.invoke('sanye:dlna:cast', options),
+    stop: id => ipcRenderer.invoke('sanye:dlna:stop', id),
+  },
+  openExternal: url => ipcRenderer.invoke('sanye:open-external', url),
+  reminders: {
+    capabilities: () => ipcRenderer.invoke('sanye:reminder:capabilities'),
+    schedule: item => ipcRenderer.invoke('sanye:reminder:schedule', item),
+    cancel: id => ipcRenderer.invoke('sanye:reminder:cancel', id),
+  },
+  mediaHeaders: {
+    set: (url, headers) => ipcRenderer.invoke('sanye:media-headers:set', url, headers),
+    clear: origin => ipcRenderer.invoke('sanye:media-headers:clear', origin),
+  },
+})

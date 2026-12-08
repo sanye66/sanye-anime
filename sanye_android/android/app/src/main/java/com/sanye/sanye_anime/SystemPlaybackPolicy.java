@@ -3,9 +3,10 @@ package com.sanye.sanye_anime;
 final class SystemPlaybackPolicy {
     private boolean foreground = true;
     private boolean interrupted;
+    private boolean allowBackground;
 
     boolean canPlay(boolean explicitPlay) {
-        if (!foreground) return false;
+        if (!foreground && !allowBackground) return false;
         if (explicitPlay) interrupted = false;
         return !interrupted;
     }
@@ -14,8 +15,10 @@ final class SystemPlaybackPolicy {
 
     void setForeground(boolean value) {
         foreground = value;
-        if (!value) interrupt();
+        if (!value && !allowBackground) interrupt();
     }
+
+    void setAllowBackground(boolean value) { allowBackground = value; }
 
     static long milliseconds(double seconds) {
         return Double.isFinite(seconds) && seconds > 0

@@ -40,6 +40,25 @@ public class SanyeBackupFilesPlugin extends Plugin {
     }
 
     @PluginMethod
+    public synchronized void saveCalendar(PluginCall call) {
+        String content = call.getString("content");
+        String name = call.getString("name", "sanye-reminders.ics");
+        if (content == null || content.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES
+            || !name.matches("[a-zA-Z0-9_-]+\\.ics")) {
+            call.reject("提醒日历无效或超过 10MB");
+            return;
+        }
+        if (pending) { call.reject("请先完成当前文件操作"); return; }
+        pending = true;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("text/calendar");
+        intent.putExtra(Intent.EXTRA_TITLE, name);
+        try { startActivityForResult(call, intent, "calendarSaved"); }
+        catch (Exception failure) { pending = false; call.reject("无法打开系统文件保存", failure); }
+    }
+
+    @PluginMethod
     public synchronized void pick(PluginCall call) {
         if (pending) { call.reject("请先完成当前文件操作"); return; }
         pending = true;
@@ -68,6 +87,15 @@ public class SanyeBackupFilesPlugin extends Plugin {
 
     @ActivityCallback
     private void saved(PluginCall call, ActivityResult result) {
+        saveSelected(call, result);
+    }
+
+    @ActivityCallback
+    private void calendarSaved(PluginCall call, ActivityResult result) {
+        saveSelected(call, result);
+    }
+
+    private void saveSelected(PluginCall call, ActivityResult result) {
         Uri uri = selected(call, result);
         if (uri == null) return;
         try (OutputStream output = getContext().getContentResolver().openOutputStream(uri, "wt")) {

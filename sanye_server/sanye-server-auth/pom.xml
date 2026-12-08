@@ -11,6 +11,9 @@
     <artifactId>sanye-server-auth</artifactId>
     <name>sanye-server-auth</name>
     <description>账户与权限服务：CAS 登录、本地会话、角色权限</description>
+    <properties>
+        <jacoco.min.ratio>0.25</jacoco.min.ratio>
+    </properties>
     <dependencies>
         <dependency>
             <groupId>com.sanye.anime</groupId>
@@ -45,6 +48,10 @@
         <dependency>
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
         </dependency>
         <dependency>
             <groupId>org.flywaydb</groupId>

@@ -1,11 +1,15 @@
 package com.sanye.anime.sanye_core.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.sanye.anime.sanye_core.auth.AuthContextFilter;
 import com.sanye.anime.sanye_core.controller.SystemController;
 import com.sanye.anime.sanye_core.exception.GlobalExceptionHandler;
 import com.sanye.anime.sanye_core.feign.FeignSupportConfig;
 import com.sanye.anime.sanye_core.web.RequestIdFilter;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 
 /**
@@ -23,4 +27,14 @@ import org.springframework.context.annotation.Import;
         FeignSupportConfig.class
 })
 public class SanyeWebAutoConfiguration {
+
+    /**
+     * 业务模块仍使用 Jackson 2 的类型。Spring Boot 4 默认仅注册 Jackson 3
+     * 的 JsonMapper，因此保留一个可覆盖的 Jackson 2 Bean 供内部缓存与事件序列化注入。
+     */
+    @Bean
+    @ConditionalOnMissingBean(ObjectMapper.class)
+    ObjectMapper jackson2ObjectMapper() {
+        return JsonMapper.builder().findAndAddModules().build();
+    }
 }

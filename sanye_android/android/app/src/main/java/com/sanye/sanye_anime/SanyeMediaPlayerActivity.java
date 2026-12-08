@@ -1,6 +1,7 @@
 package com.sanye.sanye_anime;
 
 import android.app.AlertDialog;
+import android.app.ActivityManager;
 import android.app.PictureInPictureParams;
 import android.content.pm.PackageManager;
 import android.util.Rational;
@@ -12,6 +13,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
@@ -39,7 +41,6 @@ import androidx.media3.common.Format;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
-import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
@@ -48,6 +49,7 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
@@ -74,6 +76,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 @UnstableApi
 public final class SanyeMediaPlayerActivity extends AppCompatActivity {
+    private static final String TRACK_PREFERENCES = "sanye_media3_tracks";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService subtitleIo = Executors.newSingleThreadExecutor();
     private WeakReference<SanyeMedia3Plugin> owner = new WeakReference<>(null);
@@ -136,11 +139,29 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     private String subtitleSource;
     private long subtitleOffset;
     private String subtitleRequestToken = "";
+    private String trackPreferenceScope = "";
+    private String audioTrackPreference = "";
+    private String subtitleTrackPreference = "";
+    private boolean audioTrackPreferenceApplied = true;
+    private boolean subtitleTrackPreferenceApplied = true;
+    private String enhancementMode = Media3EnhancementPolicy.OFF;
+    private String appliedEnhancementMode = "";
+    private boolean enhancementChanged;
+    private final Media3EnhancementBudget enhancementBudget = new Media3EnhancementBudget();
+    private int enhancementRuntimeFallbacksRemaining = 2;
+    private PowerManager powerManager;
+    private PowerManager.OnThermalStatusChangedListener thermalListener;
+    private int thermalStatus = PowerManager.THERMAL_STATUS_NONE;
+    private Media3MemoryPolicy.Budget memoryBudget = Media3MemoryPolicy.STANDARD;
+    private long lastEnhancementDroppedFrames;
+    private long lastEnhancementSampleAt;
+    private final Media3SubtitlePlayback subtitlePlayback = new Media3SubtitlePlayback();
     private final Runnable progress = new Runnable() {
         @Override public void run() {
             if (player != null && !closing) {
                 if (handoff) return;
                 if (checkBudget()) return;
+                checkEnhancementBudget();
                 emit(null, null, false);
                 main.postDelayed(this, 1000);
             }
@@ -148,6 +169,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     };
     private final Runnable sleep = () -> {
         if (player != null) {
+            subtitlePlayback.cancel();
             player.pause();
             emit("sleep", null, false);
             toast("睡眠定时已暂停播放");
@@ -155,8 +177,13 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     };
     private final ActivityResultLauncher<String[]> subtitlePicker = registerForActivityResult(
             new ActivityResultContracts.OpenDocument(), uri -> {
-                if (uri != null && request != null && subtitleRequestToken.equals(request.getString("token"))) importSubtitle(uri);
+                boolean valid = !closing && !handoff && request != null
+                        && subtitleRequestToken.equals(request.getString("token"));
                 subtitleRequestToken = "";
+                if (!valid) { subtitlePlayback.cancel(); return; }
+                subtitlePlayback.returned();
+                resumeAfterSubtitlePicker();
+                if (uri != null) importSubtitle(uri);
             });
 
     @Override
@@ -168,6 +195,12 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         if (plugin == null || savedInstanceState != null) { finish(); return; }
         owner = new WeakReference<>(plugin);
         plugin.attach(this);
+        powerManager = getSystemService(PowerManager.class);
+        thermalStatus = powerManager == null ? PowerManager.THERMAL_STATUS_NONE : powerManager.getCurrentThermalStatus();
+        if (powerManager != null) {
+            thermalListener = status -> main.post(() -> applyThermalStatus(status));
+            powerManager.addThermalStatusListener(getMainExecutor(), thermalListener);
+        }
         buildInterface();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
@@ -249,11 +282,12 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             }
         });
         video.setBackgroundColor(Color.BLACK);
+        video.setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
         video.setKeepContentOnPlayerReset(false);
         stage = new FrameLayout(this);
         stage.setBackgroundColor(Color.BLACK);
         stage.addView(video, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(stage, new LinearLayout.LayoutParams(-1, dp(248)));
+        root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1f));
         root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> resizeVideo());
         controls = video.findViewById(androidx.media3.ui.R.id.exo_controller);
         controls.setShowTimeoutMs(3200);
@@ -384,7 +418,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
 
     private boolean canAutoNext() {
         return request != null && player != null && Media3Tuning.autoNext(request.getBoolean("hasNext", false),
-                request.getBoolean("autoNext", true), foreground, pictureInPicture,
+                request.getBoolean("autoNext", true), foreground || allowsBackgroundPlayback(), pictureInPicture,
                 !player.getPlayWhenReady(), handoff);
     }
 
@@ -414,21 +448,22 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
 
     private void resizeVideo() {
         if (video == null) return;
-        int width = Math.max(0, root.getWidth() - root.getPaddingLeft() - root.getPaddingRight());
         LinearLayout.LayoutParams layout = (LinearLayout.LayoutParams) stage.getLayoutParams();
-        int height = fullscreen || pictureInPicture ? 0 : width * 9 / 16 + dp(48);
-        float weight = fullscreen || pictureInPicture ? 1 : 0;
-        if (layout.height != height || layout.weight != weight) {
-            layout.height = height;
-            layout.weight = weight;
+        // 竖屏也让黑色播放器区域占满标题和状态栏之间的剩余高度；视频按 16:9
+        // 居中留黑边，避免播放器下面出现一大块空白页面背景。
+        if (layout.height != 0 || layout.weight != 1) {
+            layout.height = 0;
+            layout.weight = 1;
             stage.setLayoutParams(layout);
         }
         FrameLayout.LayoutParams image = (FrameLayout.LayoutParams) video.getLayoutParams();
-        int videoHeight = fullscreen || pictureInPicture ? -1 : width * 9 / 16;
-        if (image.height != videoHeight) { image.height = videoHeight; video.setLayoutParams(image); }
+        if (image.width != -1 || image.height != -1 || image.gravity != Gravity.CENTER) {
+            image.width = -1; image.height = -1; image.gravity = Gravity.CENTER; video.setLayoutParams(image);
+        }
         FrameLayout.LayoutParams toolbar = (FrameLayout.LayoutParams) actionBar.getLayoutParams();
         int toolbarGravity = fullscreen ? Gravity.TOP : Gravity.BOTTOM;
         if (toolbar.gravity != toolbarGravity) { toolbar.gravity = toolbarGravity; actionBar.setLayoutParams(toolbar); }
+        controls.setPadding(0, fullscreen ? dp(48) : 0, 0, fullscreen ? 0 : dp(48));
     }
 
     private void setFullscreen(boolean enabled) {
@@ -458,7 +493,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         main.postDelayed(() -> {
             if (!pictureInPictureRequested || pictureInPicture || closing) return;
             pictureInPictureRequested = false;
-            if (!foreground && player != null) player.pause();
+            if (!foreground && !allowsBackgroundPlayback() && player != null) player.pause();
         }, 1500);
     }
 
@@ -474,7 +509,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         actionBar.setVisibility(enabled ? View.GONE : View.VISIBLE);
         status.setVisibility(enabled || fullscreen || status.getText().length() == 0 ? View.GONE : View.VISIBLE);
         resizeVideo();
-        if (player != null && !enabled && !foreground) player.pause();
+        if (player != null && !enabled && !foreground && !allowsBackgroundPlayback()) player.pause();
         emit(enabled ? "pip" : "foreground", null, false);
         if (!enabled) main.postDelayed(this::closeDismissedSmallWindow, 500);
     }
@@ -501,6 +536,8 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
 
     void replace(Bundle incoming) {
         if (closing || SanyeMedia3Plugin.owner(incoming) == null) return;
+        subtitlePlayback.cancel();
+        subtitleRequestToken = "";
         restoreBoost();
         if (!handoff) emit("replaced", null, true);
         generation++;
@@ -522,6 +559,9 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         transitionPanel.setVisibility(View.GONE);
         setLocked(false);
         request = new Bundle(incoming);
+        enhancementMode = Media3EnhancementPolicy.normalize(
+                request.getString("enhancementMode", Media3EnhancementPolicy.OFF));
+        loadTrackPreferences(request.getString("title", ""));
         firstFrame = false;
         error = "";
         errorCode = "";
@@ -539,28 +579,107 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         main.post(progress);
     }
 
-    private static TrackSelectionParameters resetTrackSelection(TrackSelectionParameters parameters) {
+    private TrackSelectionParameters resetTrackSelection(TrackSelectionParameters parameters) {
         return parameters.buildUpon().clearOverrides()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                .setMaxVideoSize(Media3Tuning.MAX_VIDEO_WIDTH, Media3Tuning.MAX_VIDEO_HEIGHT).build();
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .setMaxVideoSize(memoryBudget.maxVideoWidth(), memoryBudget.maxVideoHeight()).build();
+    }
+
+    private void loadTrackPreferences(String title) {
+        trackPreferenceScope = Media3TrackPreference.scope(title);
+        if (trackPreferenceScope.isEmpty()) {
+            audioTrackPreference = "";
+            subtitleTrackPreference = "";
+            audioTrackPreferenceApplied = true;
+            subtitleTrackPreferenceApplied = true;
+            return;
+        }
+        android.content.SharedPreferences preferences = getSharedPreferences(TRACK_PREFERENCES, MODE_PRIVATE);
+        audioTrackPreference = preferences.getString(trackPreferenceKey(C.TRACK_TYPE_AUDIO), "");
+        subtitleTrackPreference = preferences.getString(trackPreferenceKey(C.TRACK_TYPE_TEXT), "");
+        audioTrackPreferenceApplied = audioTrackPreference.isEmpty();
+        subtitleTrackPreferenceApplied = subtitleTrackPreference.isEmpty();
+    }
+
+    private String trackPreferenceKey(int type) {
+        return (type == C.TRACK_TYPE_TEXT ? "text:" : "audio:") + trackPreferenceScope;
+    }
+
+    private void saveTrackPreference(int type, String key) {
+        if (type != C.TRACK_TYPE_AUDIO && type != C.TRACK_TYPE_TEXT) return;
+        if (type == C.TRACK_TYPE_AUDIO) {
+            audioTrackPreference = key == null ? "" : key;
+            audioTrackPreferenceApplied = true;
+        } else {
+            subtitleTrackPreference = key == null ? "" : key;
+            subtitleTrackPreferenceApplied = true;
+        }
+        if (!trackPreferenceScope.isEmpty() && !Media3TrackPreference.LOCAL_SUBTITLE.equals(key)) {
+            getSharedPreferences(TRACK_PREFERENCES, MODE_PRIVATE).edit()
+                    .putString(trackPreferenceKey(type), key == null ? "" : key).apply();
+        }
+    }
+
+    /** Returns false until the preferred track appears, so dynamic HLS tracks can arrive later. */
+    private boolean restoreTrackPreference(int type) {
+        String preference = type == C.TRACK_TYPE_TEXT ? subtitleTrackPreference : audioTrackPreference;
+        if (preference.isEmpty()) return true;
+        List<String> keys = new ArrayList<>();
+        List<TrackSelectionOverride> overrides = new ArrayList<>();
+        for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
+            if (group.getType() != type) continue;
+            for (int index = 0; index < group.length; index++) {
+                if (!group.isTrackSupported(index)) continue;
+                Format format = group.getTrackFormat(index);
+                keys.add(Media3TrackPreference.uniqueKey(keys,
+                        Media3TrackPreference.key(format.language, format.label, format.id)));
+                overrides.add(new TrackSelectionOverride(group.getMediaTrackGroup(), index));
+            }
+        }
+        TrackSelectionParameters.Builder selection = player.getTrackSelectionParameters().buildUpon().clearOverridesOfType(type);
+        if (type == C.TRACK_TYPE_TEXT && Media3TrackPreference.OFF.equals(preference)) {
+            player.setTrackSelectionParameters(selection.setTrackTypeDisabled(type, true).build());
+            return true;
+        }
+        int choice = Media3TrackPreference.choose(keys, preference);
+        if (choice < 0) return false;
+        player.setTrackSelectionParameters(selection.setTrackTypeDisabled(type, false)
+                .setOverrideForType(overrides.get(choice)).build());
+        return true;
+    }
+
+    private void restoreTrackPreferences() {
+        if (player == null) return;
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build());
+        if (!audioTrackPreferenceApplied && restoreTrackPreference(C.TRACK_TYPE_AUDIO)) audioTrackPreferenceApplied = true;
     }
 
     private void prepare(long position, boolean autoplay) {
         int sessionGeneration = ++generation;
         if (player == null) {
+            refreshMemoryBudget();
+            audioTrackPreferenceApplied = audioTrackPreference.isEmpty();
+            subtitleTrackPreferenceApplied = subtitleTrackPreference.isEmpty();
             DefaultTrackSelector trackSelector = new DefaultTrackSelector(this);
             trackSelector.setParameters(trackSelector.buildUponParameters()
-                    .setMaxVideoSize(Media3Tuning.MAX_VIDEO_WIDTH, Media3Tuning.MAX_VIDEO_HEIGHT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .setMaxVideoSize(memoryBudget.maxVideoWidth(), memoryBudget.maxVideoHeight())
                     .setExceedVideoConstraintsIfNecessary(true));
-            player = new ExoPlayer.Builder(this).setTrackSelector(trackSelector)
-                    .setLoadControl(new DefaultLoadControl.Builder().setBufferDurationsMs(Media3Tuning.MIN_BUFFER_MS,
-                            Media3Tuning.MAX_BUFFER_MS, Media3Tuning.START_BUFFER_MS, Media3Tuning.REBUFFER_MS)
-                            .setTargetBufferBytes(Media3Tuning.TARGET_BUFFER_BYTES).setPrioritizeTimeOverSizeThresholds(false).build()).build();
+            player = new ExoPlayer.Builder(this)
+                    .setRenderersFactory(new DefaultRenderersFactory(this).setEnableDecoderFallback(true))
+                    .setTrackSelector(trackSelector)
+                    .setLoadControl(new DefaultLoadControl.Builder().setBufferDurationsMs(memoryBudget.minBufferMs(),
+                            memoryBudget.maxBufferMs(), memoryBudget.startBufferMs(), memoryBudget.rebufferMs())
+                            .setTargetBufferBytes(memoryBudget.targetBufferBytes())
+                            .setBackBuffer(memoryBudget.backBufferMs(), true)
+                            .setPrioritizeTimeOverSizeThresholds(false).build()).build();
             player.setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS);
         }
         ExoPlayer current = player;
+        applyEnhancement(enhancementMode, false);
         AtomicLong frames = new AtomicLong(C.TIME_UNSET);
         renderedPositionUs = frames;
         Media3VideoMetrics observations = videoMetrics;
@@ -593,8 +712,21 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                 checkBudget();
                 emit(null, null, false);
             }
+            @Override public void onTracksChanged(@NonNull Tracks tracks) {
+                if (valid()) restoreTrackPreferences();
+            }
             @Override public void onPlayerError(@NonNull PlaybackException failure) {
                 if (!valid()) return;
+                if (Media3PlaybackPolicy.shouldFallbackVideoEffect(
+                        failure.getErrorCodeName(), enhancementMode, enhancementRuntimeFallbacksRemaining)) {
+                    enhancementRuntimeFallbacksRemaining--;
+                    String previous = enhancementMode;
+                    String next = Media3EnhancementBudget.downgrade(previous);
+                    restartAfterEnhancementFailure(next);
+                    toast("画质处理未通过，已从" + Media3EnhancementPolicy.label(previous)
+                            + "降到" + Media3EnhancementPolicy.label(next));
+                    return;
+                }
                 error = "播放失败（" + failure.getErrorCodeName() + "），请在工具中重试或换线";
                 errorCode = failure.getErrorCodeName();
                 status.setText(error);
@@ -618,7 +750,10 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             @Override public void onVideoInputFormatChanged(EventTime time, Format format, androidx.media3.exoplayer.DecoderReuseEvaluation reuse) {
                 if (valid()) observations.format(format.width, format.height, format.frameRate, format.bitrate);
             }
-            @Override public void onDroppedVideoFrames(EventTime time, int count, long elapsedMs) { if (valid()) observations.dropped(count); }
+            @Override public void onDroppedVideoFrames(EventTime time, int count, long elapsedMs) {
+                if (valid()) observations.dropped(count,
+                        current.getPlaybackState() == Player.STATE_READY && current.isPlaying());
+            }
             @Override public void onVideoDecoderInitialized(EventTime time, String name, long initializedMs, long durationMs) { if (valid()) observations.decoder = name; }
         };
         current.addAnalyticsListener(analyticsListener);
@@ -626,9 +761,6 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                 .setUri(request.getString("url", "")).setMimeType(request.getString("mimeType"))
                 .setMediaMetadata(new MediaMetadata.Builder().setTitle(request.getString("title", "正在播放"))
                         .setSubtitle(request.getString("episode", "")).build());
-        if (subtitleFile != null) media.setSubtitleConfigurations(Collections.singletonList(
-                new MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(subtitleFile)).setMimeType(MimeTypes.TEXT_VTT)
-                        .setLabel("导入字幕").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()));
         video.setPlayer(current);
         controls.setPlayer(current);
         java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
@@ -637,7 +769,19 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             if (value != null) headers.put(name, value);
         }
         // 每次播放构造当前会话的媒体源，避免换线复用旧请求头或旧字幕文件。
-        current.setMediaSource(new DefaultMediaSourceFactory(Media3SafeDataSource.factory(this, subtitleFile, headers))
+        String offlineId = request.getString("offlineId", "");
+        androidx.media3.datasource.DataSource.Factory cache = null;
+        if (!offlineId.isEmpty()) {
+            try {
+                cache = DownloadRuntime.get(this).playbackDataSourceFactory();
+            } catch (java.io.IOException failure) {
+                error = "离线缓存不可用，请重新下载";
+                errorCode = "E_OFFLINE_CACHE";
+                main.post(() -> close("error", null));
+                return;
+            }
+        }
+        current.setMediaSource(new DefaultMediaSourceFactory(Media3SafeDataSource.factory(this, subtitleFile, headers, cache))
                 .createMediaSource(media.build()), Math.max(0, position));
         current.prepare();
         ForwardingPlayer systemPlayer = new ForwardingPlayer(current) {
@@ -652,8 +796,8 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                 return commands.build();
             }
             @Override public boolean isCommandAvailable(int command) { return getAvailableCommands().contains(command); }
-            @Override public void play() { if (!handoff && (foreground || pictureInPicture)) super.play(); }
-            @Override public void setPlayWhenReady(boolean ready) { super.setPlayWhenReady(ready && !handoff && (foreground || pictureInPicture)); }
+            @Override public void play() { if (!handoff && (foreground || pictureInPicture || allowsBackgroundPlayback())) super.play(); }
+            @Override public void setPlayWhenReady(boolean ready) { super.setPlayWhenReady(ready && !handoff && (foreground || pictureInPicture || allowsBackgroundPlayback())); }
             @Override public void seekToNext() { navigate("next"); }
             @Override public void seekToNextMediaItem() { navigate("next"); }
             @Override public void seekToPrevious() { navigate("previous"); }
@@ -669,6 +813,17 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                 new Intent(this, SanyeMediaPlayerActivity.class).putExtra("request", new Bundle(request))
                         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE));
         current.setPlayWhenReady(autoplay && foreground);
+    }
+
+    private void refreshMemoryBudget() {
+        try {
+            ActivityManager activityManager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+            activityManager.getMemoryInfo(info);
+            memoryBudget = Media3MemoryPolicy.select(info.totalMem, activityManager.isLowRamDevice(), thermalStatus);
+        } catch (Throwable unavailable) {
+            memoryBudget = Media3MemoryPolicy.STANDARD;
+        }
     }
 
     private void emit(String reason, String action, boolean closed) {
@@ -708,11 +863,26 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             if (!videoMetrics.decoder.isEmpty()) state.put("decoder", videoMetrics.decoder);
             if (videoMetrics.seekLatencyMs >= 0) state.put("seekLatencyMs", videoMetrics.seekLatencyMs);
         }
+        state.put("enhancementMode", enhancementMode);
+        if (videoMetrics != null && !videoMetrics.enhancementBackend.isEmpty()) {
+            state.put("enhancementBackend", videoMetrics.enhancementBackend);
+        }
+        state.put("thermalStatus", thermalStatus);
+        state.put("memoryTier", memoryBudget.tier().name().toLowerCase(Locale.ROOT));
+        state.put("bufferTargetBytes", memoryBudget.targetBufferBytes());
+        state.put("decodeMaxWidth", memoryBudget.maxVideoWidth());
+        state.put("decodeMaxHeight", memoryBudget.maxVideoHeight());
+        state.put("memoryPolicyReason", memoryBudget.reason());
+        if (enhancementChanged) {
+            state.put("enhancementChanged", true);
+            enhancementChanged = false;
+        }
         plugin.emit(state);
     }
 
     void close(String reason, String action) {
         if (closing) return;
+        subtitlePlayback.cancel();
         if ("choice".equals(reason) || "action".equals(reason) || "error".equals(reason)) {
             if (handoff) return;
             restoreBoost();
@@ -762,6 +932,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         }
         subtitleSource = null;
         subtitleOffset = 0;
+        appliedEnhancementMode = "";
         watchdog = null;
         userSeeking = false;
     }
@@ -772,6 +943,11 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         checkBudget();
         if (!resumedOnce && player != null && request != null && request.getBoolean("autoPlay", true)) player.play();
         resumedOnce = true;
+        resumeAfterSubtitlePicker();
+    }
+
+    private void resumeAfterSubtitlePicker() {
+        if (player != null && !closing && !handoff && subtitlePlayback.resume(foreground)) player.play();
     }
 
     @Override protected void onPause() {
@@ -779,7 +955,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         cancelAutoNext();
         restoreBoost();
         checkBudget();
-        if (player != null && !closing && !pictureInPicture && !pictureInPictureRequested) {
+        if (player != null && !closing && !pictureInPicture && !pictureInPictureRequested && !allowsBackgroundPlayback()) {
             player.pause();
             emit("background", null, false);
         }
@@ -794,6 +970,11 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             if (plugin != null) plugin.detach(this, request == null ? "" : request.getString("token", ""));
         }
         main.removeCallbacksAndMessages(null);
+        if (powerManager != null && thermalListener != null) {
+            powerManager.removeThermalStatusListener(thermalListener);
+        }
+        thermalListener = null;
+        powerManager = null;
         subtitleIo.shutdownNow();
         owner.clear();
         super.onDestroy();
@@ -804,7 +985,8 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     private boolean checkBudget() {
         if (watchdog == null || player == null || closing) return false;
         if (player.getPlaybackState() == Player.STATE_ENDED) { watchdog = null; return false; }
-        Media3PlaybackWatchdog.Failure failure = watchdog.observe(SystemClock.elapsedRealtime(), renderedPositionUs.get(), foreground || pictureInPicture,
+        Media3PlaybackWatchdog.Failure failure = watchdog.observe(SystemClock.elapsedRealtime(), renderedPositionUs.get(),
+                foreground || pictureInPicture || allowsBackgroundPlayback(),
                 player.getPlayWhenReady() && player.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE,
                 player.getPlaybackState() == Player.STATE_BUFFERING, firstFrame, userSeeking);
         if (failure == Media3PlaybackWatchdog.Failure.NONE) return false;
@@ -820,30 +1002,153 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                 ? android.R.style.Theme_Material_Light_Dialog_Alert : android.R.style.Theme_Material_Dialog_Alert);
     }
 
+    private boolean allowsBackgroundPlayback() {
+        return request != null && request.getBoolean("allowBackgroundPlayback", false);
+    }
+
     private void tools() {
         if (player == null || closing) return;
-        String[] choices = {"播放速度", "音轨", "字幕轨", "导入 SRT / VTT 字幕", "字幕时间偏移", "睡眠定时", "重试播放", "切换线路", "清晰度", "上一集", "下一集", "小窗播放"};
+        String[] choices = {"播放速度", "音轨", "睡眠定时", "重试播放", "切换线路", "清晰度", "画质增强", "上一集", "下一集", "小窗播放"};
         dialog().setTitle("播放工具").setItems(choices, (dialog, selected) -> {
             if (player == null || closing) return;
             switch (selected) {
                 case 0: speeds(); break;
                 case 1: tracks(C.TRACK_TYPE_AUDIO); break;
-                case 2: tracks(C.TRACK_TYPE_TEXT); break;
-                case 3:
-                    subtitleRequestToken = request.getString("token", "");
-                    subtitlePicker.launch(new String[]{"text/*", "application/x-subrip", "application/octet-stream"});
-                    break;
-                case 4: subtitleTiming(); break;
-                case 5: sleepTimer(); break;
-                case 6: close("action", "retry"); break;
-                case 7: episodes(); break;
-                case 8: tracks(C.TRACK_TYPE_VIDEO); break;
-                case 9: if (request.getBoolean("hasPrevious", false)) close("action", "previous"); else toast("已是第一集"); break;
-                case 10: if (request.getBoolean("hasNext", false)) close("action", "next"); else toast("已是最后一集"); break;
-                case 11: if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) enterSmallWindow(); else toast("当前设备不支持小窗"); break;
+                case 2: sleepTimer(); break;
+                case 3: close("action", "retry"); break;
+                case 4: episodes(); break;
+                case 5: tracks(C.TRACK_TYPE_VIDEO); break;
+                case 6: enhancement(); break;
+                case 7: if (request.getBoolean("hasPrevious", false)) close("action", "previous"); else toast("已是第一集"); break;
+                case 8: if (request.getBoolean("hasNext", false)) close("action", "next"); else toast("已是最后一集"); break;
+                case 9: if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) enterSmallWindow(); else toast("当前设备不支持小窗"); break;
                 default: break;
             }
         }).show();
+    }
+
+    /**
+     * 原生画质档只替换播放器 effect list，不在切换时重建窗口或重新挂载 Surface。
+     * 相同档位重复选择也是空操作，避免连续编译着色器造成短暂掉帧。
+     */
+    private void enhancement() {
+        String[] modes = {
+                Media3EnhancementPolicy.OFF,
+                Media3EnhancementPolicy.PERFORMANCE,
+                Media3EnhancementPolicy.QUALITY,
+        };
+        String[] labels = {"关闭", "性能：轻量锐化", "质量：较强锐化"};
+        int selected = Media3EnhancementPolicy.PERFORMANCE.equals(enhancementMode) ? 1
+                : Media3EnhancementPolicy.QUALITY.equals(enhancementMode) ? 2 : 0;
+        dialog().setTitle("原生画质增强（保持片源帧率）")
+                .setSingleChoiceItems(labels, selected, (dialog, index) -> {
+                    applyEnhancement(modes[index], true);
+                    dialog.dismiss();
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void applyEnhancement(String requestedMode, boolean userSelection) {
+        String requested = Media3EnhancementPolicy.normalize(requestedMode);
+        String next = Media3ThermalPolicy.constrain(requested, thermalStatus);
+        if (userSelection) enhancementRuntimeFallbacksRemaining = 2;
+        if (player != null && !next.equals(appliedEnhancementMode)) {
+            try {
+                player.setVideoEffects(Media3SharpenEffect.effects(next, backend -> {
+                    if (videoMetrics != null) videoMetrics.enhancementBackend = backend;
+                }));
+                appliedEnhancementMode = next;
+            } catch (RuntimeException failure) {
+                // 设备或解码后端不接受 effect graph 时恢复原画，不能把播放一起拖垮。
+                try {
+                    player.setVideoEffects(Collections.emptyList());
+                } catch (RuntimeException ignored) {
+                    // 保留当前播放；错误仍会由 Player.Listener 上报。
+                }
+                next = Media3EnhancementPolicy.OFF;
+                appliedEnhancementMode = next;
+                toast("当前设备无法启用原生画质增强，已保持原画");
+            }
+        }
+        boolean changed = !next.equals(enhancementMode);
+        enhancementMode = next;
+        enhancementBudget.reset();
+        lastEnhancementDroppedFrames = videoMetrics == null ? 0 : videoMetrics.renderingDroppedFrames;
+        lastEnhancementSampleAt = 0;
+        if (request != null) request.putString("enhancementMode", next);
+        if (userSelection && !requested.equals(next)) {
+            toast(Media3ThermalPolicy.description(thermalStatus) + "，已限制画质增强");
+        }
+        if (userSelection || changed) {
+            enhancementChanged = true;
+            gestureHint("画质增强：" + Media3EnhancementPolicy.label(next));
+            emit(null, null, false);
+        }
+    }
+
+    /** effect graph 运行期失败时只重建播放器，不关闭窗口、不丢弃当前位置。 */
+    private void restartAfterEnhancementFailure(String fallbackMode) {
+        if (player == null) return;
+        long position = Math.max(0, player.getCurrentPosition());
+        boolean autoplay = player.getPlayWhenReady();
+        request.putString("enhancementMode", fallbackMode);
+        enhancementMode = Media3EnhancementPolicy.normalize(fallbackMode);
+        appliedEnhancementMode = "";
+        generation++;
+        if (mediaSession != null) {
+            mediaSession.release();
+            mediaSession = null;
+        }
+        video.setPlayer(null);
+        controls.setPlayer(null);
+        player.release();
+        player = null;
+        error = "";
+        errorCode = "";
+        firstFrame = false;
+        metrics = new Media3PlaybackMetrics(SystemClock.elapsedRealtime());
+        videoMetrics = new Media3VideoMetrics();
+        watchdog = new Media3PlaybackWatchdog(SystemClock.elapsedRealtime(),
+                request.getInt("firstFrameTimeoutMs", 30000));
+        prepare(position, autoplay);
+        main.removeCallbacks(progress);
+        main.post(progress);
+    }
+
+    private void applyThermalStatus(int status) {
+        int previousStatus = thermalStatus;
+        thermalStatus = Math.max(PowerManager.THERMAL_STATUS_NONE, status);
+        if (thermalStatus == previousStatus || player == null || closing || handoff) return;
+        String previousMode = enhancementMode;
+        String next = Media3ThermalPolicy.constrain(previousMode, thermalStatus);
+        if (next.equals(previousMode)) return;
+        applyEnhancement(next, true);
+        toast(Media3ThermalPolicy.description(thermalStatus)
+                + "，画质已从" + Media3EnhancementPolicy.label(previousMode)
+                + "降到" + Media3EnhancementPolicy.label(next));
+    }
+
+    /** 每秒用累计丢帧的增量判定持续预算，不依赖 Analytics 回调是否持续到达。 */
+    private void checkEnhancementBudget() {
+        if (player == null || videoMetrics == null || closing || handoff
+                || !Media3EnhancementPolicy.enabled(enhancementMode) || !player.isPlaying()) return;
+        long now = SystemClock.elapsedRealtime();
+        // 只把 READY 播放期的渲染丢帧计入 shader 成本；网络缓冲期间的累计丢帧不能误触发画质降档。
+        long dropped = videoMetrics.renderingDroppedFrames;
+        if (lastEnhancementSampleAt == 0) {
+            lastEnhancementDroppedFrames = dropped;
+            lastEnhancementSampleAt = now;
+            return;
+        }
+        int delta = (int) Math.max(0, Math.min(Integer.MAX_VALUE, dropped - lastEnhancementDroppedFrames));
+        lastEnhancementDroppedFrames = dropped;
+        lastEnhancementSampleAt = now;
+        String previous = enhancementMode;
+        String next = enhancementBudget.observe(enhancementMode, now, delta, videoMetrics.fps);
+        if (!next.equals(previous)) {
+            applyEnhancement(next, true);
+            toast("检测到持续掉帧，画质已从" + Media3EnhancementPolicy.label(previous)
+                    + "降到" + Media3EnhancementPolicy.label(next));
+        }
     }
 
     private void episodes() {
@@ -894,20 +1199,26 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     private void tracks(int type) {
         List<String> labels = new ArrayList<>();
         List<TrackSelectionOverride> overrides = new ArrayList<>();
+        List<String> keys = new ArrayList<>();
         labels.add(type == C.TRACK_TYPE_TEXT ? "关闭字幕" : "自动选择");
         overrides.add(null);
+        keys.add(type == C.TRACK_TYPE_TEXT ? Media3TrackPreference.OFF : "");
         int selected = 0;
         for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
             if (group.getType() != type) continue;
             for (int index = 0; index < group.length; index++) {
                 if (!group.isTrackSupported(index)) continue;
                 Format format = group.getTrackFormat(index);
-                String label = type == C.TRACK_TYPE_VIDEO ? Media3PlaybackPolicy.videoTrackLabel(format.width, format.height, format.bitrate)
-                        : format.label != null ? format.label : format.language != null ? format.language
-                        : type == C.TRACK_TYPE_AUDIO ? "音轨" : "字幕";
-                if (label == null) continue;
-                labels.add(type == C.TRACK_TYPE_VIDEO ? label : label + " " + labels.size());
+                String key = Media3TrackPreference.uniqueKey(keys,
+                        Media3TrackPreference.key(format.language, format.label, format.id));
+                String label = type == C.TRACK_TYPE_VIDEO
+                        ? Media3PlaybackPolicy.videoTrackLabel(format.width, format.height, format.bitrate)
+                        : Media3TrackPreference.displayLabel(format.language,
+                                format.label != null ? format.label : format.id, Collections.frequency(keys, key) + 1);
+                if (label == null || label.isEmpty()) continue;
+                labels.add(label);
                 overrides.add(new TrackSelectionOverride(group.getMediaTrackGroup(), index));
+                keys.add(key);
                 if (group.isTrackSelected(index) && (type != C.TRACK_TYPE_VIDEO
                         || player.getTrackSelectionParameters().overrides.containsKey(group.getMediaTrackGroup()))) selected = labels.size() - 1;
             }
@@ -920,6 +1231,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                                 .clearOverridesOfType(type).setTrackTypeDisabled(type, type == C.TRACK_TYPE_TEXT && index == 0);
                         if (overrides.get(index) != null) selection.setOverrideForType(overrides.get(index));
                         player.setTrackSelectionParameters(selection.build());
+                        saveTrackPreference(type, keys.get(index));
                     }
                     dialog.dismiss();
                 }).show();
@@ -945,7 +1257,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                     try {
                         long value = Long.parseLong(input.getText().toString());
                         if (value < -600_000 || value > 600_000) throw new IllegalArgumentException();
-                        installSubtitle(subtitleSource, value);
+                        installSubtitle(subtitleSource, value, false);
                     } catch (Exception failure) { toast("请输入 -600000 至 600000 毫秒"); }
                 }).show();
     }
@@ -968,18 +1280,18 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                         .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray())).toString();
                 Media3Subtitle.webVtt(source, 0);
                 main.post(() -> {
-                    if (closing || expected != generation || request == null || !sessionToken.equals(request.getString("token"))) return;
-                    try { installSubtitle(source, 0); toast("字幕已导入，可在工具中调整偏移"); }
+                    if (closing || handoff || expected != generation || request == null || !sessionToken.equals(request.getString("token"))) return;
+                    try { installSubtitle(source, 0, true); toast("字幕已导入，可在工具中调整偏移"); }
                     catch (Exception failure) { toast("字幕导入失败，请检查文件格式"); }
                 });
             } catch (Exception failure) {
-                main.post(() -> { if (!closing && expected == generation) toast("字幕读取失败，请选择 2 MB 内的 UTF-8 SRT 或 VTT 文件"); });
+                main.post(() -> { if (!closing && expected == generation) toast("字幕读取失败，请选择 2 MB 内的 UTF-8 SRT、VTT、ASS 或 SSA 文件"); });
             }
         });
     }
 
-    private void installSubtitle(String source, long offset) throws java.io.IOException {
-        if (player == null || closing) return;
+    private void installSubtitle(String source, long offset, boolean selectImported) throws java.io.IOException {
+        if (player == null || closing || handoff) return;
         File imported = File.createTempFile("sanye_subtitle_", ".vtt", getCacheDir());
         try { Files.write(imported.toPath(), Media3Subtitle.webVtt(source, offset).getBytes(StandardCharsets.UTF_8)); }
         catch (java.io.IOException invalid) { if (!imported.delete()) imported.deleteOnExit(); throw invalid; }
@@ -997,6 +1309,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         subtitleFile = imported;
         subtitleSource = source;
         subtitleOffset = offset;
+        subtitleTrackPreference = Media3TrackPreference.subtitleAfterInstall(subtitleTrackPreference, selectImported);
         prepare(position, autoplay);
     }
 }

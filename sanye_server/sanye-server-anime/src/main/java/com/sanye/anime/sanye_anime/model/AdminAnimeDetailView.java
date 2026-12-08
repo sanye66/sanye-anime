@@ -7,5 +7,6 @@ import java.util.List;
  */
 public record AdminAnimeDetailView(long id, String title, String originalTitle, String type, int year,
                                    String summary, List<String> tags, String updateText, String coverUrl,
-                                   String sourceUrl, String source, String status, String updated) {
+                                   String sourceUrl, String source, String status, String updated,
+                                   String language, Integer broadcastYear, Integer broadcastQuarter) {
 }

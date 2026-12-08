@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { createServer } = require('node:http')
-const { readFile } = require('node:fs/promises')
+const { mkdir, readFile } = require('node:fs/promises')
 const path = require('node:path')
 const { chromium } = require('playwright')
 
@@ -9,6 +9,7 @@ const root = path.resolve(__dirname, '../sanye_client/dist-android')
 const APP_SOURCE = path.resolve(__dirname, '../sanye_client/src/platform/android/androidApp.vue')
 const HIT_URL = 'https://www.yhdmtv.cc/p/65395/153'
 const MEDIA = 'https://cdn.example.org/episode.mp4'
+const playerPolishOutput = path.resolve(__dirname, '../sanye_deploy/.local/android-player-polish')
 
 async function serveApp() {
   const server = createServer(async (request, response) => {
@@ -269,9 +270,25 @@ test('从后台回到前台给出可点的继续播放入口', async () => {
   const app = await serveApp()
   const browser = await chromium.launch({ headless: true })
   try {
+    await mkdir(playerPolishOutput, { recursive: true })
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: 'dark' })
     await installBridge(page)
     await openPlayer(page, app.origin)
+    await page.locator('video').evaluate(element => element.dispatchEvent(new Event('loadeddata')))
+    await page.locator('.android-player-loading').waitFor({ state: 'detached' })
+    await page.locator('video').evaluate(element => element.dispatchEvent(new Event('pause')))
+    const bigPlay = page.locator('.android-player-big-play')
+    await bigPlay.waitFor()
+    const bigPlayStyle = await bigPlay.evaluate(element => {
+      const style = getComputedStyle(element)
+      const box = element.getBoundingClientRect()
+      return { height: box.height, width: box.width, border: style.borderTopWidth, background: style.backgroundImage }
+    })
+    assert.equal(bigPlayStyle.height, 58)
+    assert.equal(bigPlayStyle.width, 58)
+    assert.equal(bigPlayStyle.border, '0px')
+    assert.match(bigPlayStyle.background, /radial-gradient/)
+    await page.screenshot({ path: path.join(playerPolishOutput, 'paused-play-control.png') })
     await page.evaluate(() => {
       const element = document.querySelector('video')
       window.__plays = 0
@@ -289,9 +306,19 @@ test('从后台回到前台给出可点的继续播放入口', async () => {
     const alert = page.locator('.android-player-alert')
     await alert.waitFor({ timeout: 4000 })
     assert.match(await alert.textContent(), /后台/, '回到前台必须提示画面已暂停')
+    assert.equal(await alert.getAttribute('role'), 'status')
+    const controls = page.locator('.android-player-controls')
+    assert.equal(await controls.evaluate(node => node.classList.contains('is-background-paused') && node.inert), true,
+      '后台返回提示出现时底栏应暂时收起，避免与恢复卡片争抢动作')
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('.android-player-controls')).opacity === '0')
+    await page.screenshot({ path: path.join(playerPolishOutput, 'resume-from-background.png') })
     await alert.getByRole('button', { name: '继续播放' }).click()
     assert.equal(await page.evaluate(() => window.__plays), 1, '点「继续播放」才继续播放')
     await page.waitForFunction(() => !document.querySelector('.android-player-alert'))
+    await page.waitForFunction(() => {
+      const bar = document.querySelector('.android-player-controls')
+      return bar && !bar.classList.contains('is-background-paused') && !bar.inert
+    })
   } finally {
     await browser.close()
     await app.close()

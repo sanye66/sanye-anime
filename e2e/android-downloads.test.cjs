@@ -27,9 +27,18 @@ test('非原生预览拒绝下载，格式校验与删除确认不调用桥接',
   }
   await assert.rejects(load(false).androidDownloads.enqueue('https://cdn.sanye.org/a.mp4', '视频'), /已安装的安卓/)
   const available = load(true)
-  for (const url of ['http://cdn.sanye.org/a.mp4', 'https://cdn.sanye.org/a.m3u8', 'https://cdn.sanye.org/a.mpd', 'https://user:secret@cdn.sanye.org/a.mp4']) {
-    await assert.rejects(available.androidDownloads.enqueue(url, '视频'), /HTTPS MP4/)
+  for (const [url, mimeType] of [
+    ['http://cdn.sanye.org/a.mp4', 'video/mp4'],
+    ['https://user:secret@cdn.sanye.org/a.mp4', 'video/mp4'],
+    ['https://cdn.sanye.org:444/a.mp4', 'video/mp4'],
+    ['https://cdn.sanye.org/a.mp4#fragment', 'video/mp4'],
+  ]) {
+    assert.throws(() => available.validateDownloadUrl(url, mimeType), /HTTPS/)
   }
+  assert.equal(available.downloadMimeTypeForUrl('https://cdn.sanye.org/a.m3u8'), 'application/x-mpegURL')
+  assert.equal(available.downloadMimeTypeForUrl('https://cdn.sanye.org/a.mpd'), 'application/dash+xml')
+  assert.doesNotThrow(() => available.validateDownloadUrl('https://cdn.sanye.org/a.m3u8', 'application/x-mpegURL'))
+  assert.doesNotThrow(() => available.validateDownloadUrl('https://cdn.sanye.org/a.mpd', 'application/dash+xml'))
   await assert.rejects(available.androidDownloads.remove('one', false), /确认删除/)
   assert.equal(calls, 0)
 })
@@ -171,19 +180,21 @@ test('运行组件显示真实桥接状态，可取消重试，错误可见，�
     const failed = page.locator('li').filter({ hasText: '失败的视频' })
     assert.match(await failed.innerText(), /文件不完整/)
     await failed.getByRole('button', { name: '删除下载' }).click()
+    assert.equal(await failed.getByRole('button', { name: '确认删除', exact: true }).evaluate(node => node === document.activeElement), true)
     assert.equal(await page.evaluate(() => window.calls.filter(call => call[0] === 'remove').length), 0)
     await failed.getByRole('button', { name: '保留', exact: true }).click()
+    assert.equal(await failed.getByRole('button', { name: '删除下载' }).evaluate(node => node === document.activeElement), true)
     await failed.getByRole('button', { name: '删除下载' }).click()
     await failed.getByRole('button', { name: '确认删除', exact: true }).click()
     await page.waitForFunction(() => window.items.length === 2)
     assert.equal((await page.evaluate(() => window.calls.find(call => call[0] === 'remove')))[1].confirmed, true)
     await page.getByLabel('下载名称', { exact: true }).fill('新视频')
-    await page.getByLabel('MP4 直链', { exact: true }).fill('https://cdn.sanye.org/a.m3u8')
+    await page.getByLabel('媒体地址', { exact: true }).fill('http://cdn.sanye.org/a.mp4')
     await page.getByRole('button', { name: '加入下载队列' }).click()
     await page.getByRole('alert').waitFor()
-    assert.match(await page.getByRole('alert').innerText(), /暂不支持 HLS/)
+    assert.match(await page.getByRole('alert').innerText(), /HTTPS/)
     assert.equal(await page.evaluate(() => window.calls.filter(call => call[0] === 'enqueue').length), 0)
-    await page.getByLabel('MP4 直链', { exact: true }).fill('https://cdn.sanye.org/a.mp4')
+    await page.getByLabel('媒体地址', { exact: true }).fill('https://cdn.sanye.org/a.mp4')
     await page.getByRole('button', { name: '加入下载队列' }).click()
     await page.waitForFunction(() => document.querySelector('[role=alert]')?.textContent.includes('下载服务启动失败'))
     await page.clock.install()

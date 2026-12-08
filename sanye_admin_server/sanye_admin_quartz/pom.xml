@@ -15,6 +15,10 @@
         quartz定时任务
     </description>
 
+    <properties>
+        <jacoco.min.ratio>0.017</jacoco.min.ratio>
+    </properties>
+
     <dependencies>
 
         <!-- 定时任务 -->
@@ -32,6 +36,12 @@
         <dependency>
             <groupId>com.sanye.admin</groupId>
             <artifactId>sanye_admin_common</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
         </dependency>
 
     </dependencies>

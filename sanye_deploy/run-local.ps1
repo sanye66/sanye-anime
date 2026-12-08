@@ -28,6 +28,8 @@ $repoRoot = Split-Path $PSScriptRoot -Parent
 $localDir = Join-Path $PSScriptRoot '.local'
 $logDir = Join-Path $localDir 'logs'
 $pgLog = Join-Path $localDir 'pg-5433.log'
+$pgCtlLog = Join-Path $localDir 'pg-5433-ctl.log'
+$pgCtlErrLog = Join-Path $localDir 'pg-5433-ctl.err.log'
 $pgBin = 'C:\Program Files\PostgreSQL\18\bin'
 # 兼容 pwsh -File 传入的逗号分隔字符串和 PowerShell 原生字符串数组。
 $Services = @($Services | ForEach-Object { $_ -split ',' | ForEach-Object { $_.Trim() } } | Where-Object { $_ })
@@ -40,7 +42,7 @@ if ($Infrastructure -eq 'local') {
     # 确保本地 PostgreSQL 联调实例（127.0.0.1:5433）可用；数据目录独立于仓库。
 $pgRunning = $false
 # 优先检查实际监听端口；Windows 下 pg_ctl status 可能因数据目录锁或权限返回误判。
-$pgPortListener = @(netstat.exe -ano 2>$null | Select-String -Pattern '(^|\s)(127\.0\.0\.1|0\.0\.0\.0|\[::\]):5433\s+.*LISTENING\s+\d+\s*$')
+$pgPortListener = @(Get-NetTCPConnection -State Listen -LocalPort 5433 -ErrorAction SilentlyContinue)
 if ($pgPortListener.Count -gt 0) {
     $pgRunning = $true
 }
@@ -57,8 +59,15 @@ if (-not $pgRunning) {
         & (Join-Path $pgBin 'initdb.exe') -D $pgData -U postgres -A trust -E UTF8 --no-locale | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'initdb 失败' }
     }
-    & (Join-Path $pgBin 'pg_ctl.exe') -D $pgData -l $pgLog -o '-p 5433 -h 127.0.0.1' start | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'PostgreSQL 5433 启动失败，请查看日志' }
+    # 独立进程等待 pg_ctl 结束；后台 postgres.exe 会继承管道或重定向句柄，直接调用可能让 PowerShell 永不返回。
+    $pgStartArgs = "-D `"$pgData`" -l `"$pgLog`" -o `"-p 5433 -h 127.0.0.1`" start"
+    $pgCtl = Start-Process -FilePath (Join-Path $pgBin 'pg_ctl.exe') `
+        -ArgumentList $pgStartArgs `
+        -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput $pgCtlLog -RedirectStandardError $pgCtlErrLog
+    # Windows 的 Start-Process -Wait 会等待整个进程树，不能用于会拉起后台 postgres.exe 的 pg_ctl。
+    if (-not $pgCtl.WaitForExit(60000)) { throw 'PostgreSQL 5433 启动命令在 60 秒内未返回' }
+    if ($pgCtl.ExitCode -ne 0) { throw 'PostgreSQL 5433 启动失败，请查看日志' }
     Start-Sleep -Seconds 2
 }
 # 角色与库：本机实例可能由 sanye 超管初始化（无 postgres 角色），自动探测可用超管
@@ -156,6 +165,10 @@ if ($Infrastructure -eq 'docker') {
     # 本机 Redis 是无认证实例；本地联调关闭首页缓存和 Redis 健康检查，避免 Spring 使用默认凭据发送 AUTH。
     $env:HOME_CACHE_ENABLED = 'false'
     $env:MANAGEMENT_HEALTH_REDIS_ENABLED = 'false'
+    # 最小本地栈不启动 RabbitMQ；保留应用可用性探活，但不把可选消息中间件缺失判为服务未就绪。
+    $env:MANAGEMENT_HEALTH_RABBIT_ENABLED = 'false'
+    $env:SPRING_RABBITMQ_LISTENER_SIMPLE_AUTO_STARTUP = 'false'
+    $env:SANYE_EVENT_ENABLED = 'false'
 }
 $env:SANYE_ENV = 'local'
 if (-not $env:AUTH_TOKEN_SECRET) { $env:AUTH_TOKEN_SECRET = 'sanye-local-jwt-secret-2026' }

@@ -56,7 +56,7 @@ final class PersonalDataBackup {
                 keys(item, Set.of("id", "title", "url", "coverUrl", "summary", "favorite", "updatedAt", "sourceKey", "sourceContext"));
                 SourceIdentity source = SourceIdentity.parse(item);
                 String url = string(item, "url");
-                if (!SanyeCatalogPlugin.validRecordUrl(url) || !urls.add(url + "\u0000" + source.key)
+                if (!SensitiveDataPolicy.safeRecordUrl(url) || !urls.add(url + "\u0000" + source.key)
                     || !SanyeCatalogPlugin.validLabel(string(item, "title"), 120)
                     || !SanyeCatalogPlugin.validCoverUrl(string(item, "coverUrl"))
                     || !SanyeCatalogPlugin.validOptionalLabel(string(item, "summary"), 500)) fail();
@@ -75,7 +75,7 @@ final class PersonalDataBackup {
                     "positionSeconds", "durationSeconds", "completed", "updatedAt", "sourceKey", "sourceContext"));
                 SourceIdentity source = SourceIdentity.parse(item);
                 String url = string(item, "mediaUrl"), episode = string(item, "episodeId"), line = string(item, "lineId");
-                if (!SanyeCatalogPlugin.validRecordUrl(url)
+                if (!SensitiveDataPolicy.safeRecordUrl(url)
                     || !historyKeys.add(java.util.List.of(url, episode, line, source.key))
                     || !SanyeCatalogPlugin.validLabel(string(item, "title"), 120)
                     || !SanyeCatalogPlugin.validOptionalLabel(episode, 256)

@@ -3,7 +3,10 @@ import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { scheduleApi, type ScheduleDayKey } from '@/api/schedule'
 import { isSupportedAnimeId } from '@/data/animeCatalog'
+import { catalogSnapshotAsOf } from '@/data/bundledCatalog'
+import { buildScheduleCalendar, nextWeeklyStart, type ScheduleCalendarItem } from '@/data/scheduleCalendar'
 import { desktopMode } from '@/desktop'
+import { desktopReminders, desktopRemindersAvailable } from '@/platform/desktop/reminders'
 
 type ScheduleItem = {
   animeId: number
@@ -125,15 +128,16 @@ function todayScheduleKey(): ScheduleDayKey {
 }
 
 const selectedDay = ref<ScheduleDayKey>(todayScheduleKey())
-const markerKey = 'sanye:schedule:watch-marks:v1'
+const markerStorageKey = 'sanye:schedule:watch-marks:v1'
 function readMarkers(): string[] {
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(markerKey) || '[]')
+    const saved: unknown = JSON.parse(localStorage.getItem(markerStorageKey) || '[]')
     return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string').slice(-200) : []
   } catch { return [] }
 }
 const markedItems = ref(readMarkers())
 const markerError = ref(false)
+const calendarNotice = ref('')
 const days = computed<DayMeta[]>(() =>
   DAY_META.map((meta) => ({ ...meta, date: weekDates.value[meta.key] })),
 )
@@ -141,26 +145,114 @@ const scheduleItems = computed(() => scheduleMap.value[selectedDay.value])
 const totalScheduleCount = computed(() =>
   Object.values(scheduleMap.value).reduce((total, items) => total + items.length, 0),
 )
+const markedScheduleItems = computed<ScheduleCalendarItem[]>(() => DAY_META.flatMap((meta, dayIndex) =>
+  (scheduleMap.value[meta.key] || [])
+    .filter(item => hasMarker(item, meta.key))
+    .map(item => ({
+      dayIndex,
+      time: item.time,
+      title: item.title,
+      episode: item.episode,
+      description: item.description,
+    })),
+))
 
-/** 保存本地想看标记，不宣称已发送或安排系统通知。 */
-function toggleMarker(item: ScheduleItem) {
-  const key = `${item.animeId}:${item.episode}`
+/** 旧版只按作品与集数标记；加载排期后迁移为包含星期与时间的稳定提醒身份。 */
+function migrateLegacyMarkers() {
+  const migrated = new Set<string>()
+  for (const stored of markedItems.value) {
+    const parts = stored.split(':')
+    if (parts.length !== 2) { migrated.add(stored); continue }
+    const [animeId, episode] = parts
+    let matched = false
+    for (const meta of DAY_META) {
+      for (const item of scheduleMap.value[meta.key] || []) {
+        if (String(item.animeId) === animeId && item.episode === episode) {
+          migrated.add(markerKey(item, meta.key))
+          matched = true
+        }
+      }
+    }
+    if (!matched) migrated.add(stored)
+  }
+  const next = [...migrated].slice(-200)
+  if (JSON.stringify(next) !== JSON.stringify(markedItems.value)) {
+    markedItems.value = next
+    try { localStorage.setItem(markerStorageKey, JSON.stringify(next)) } catch { markerError.value = true }
+  }
+}
+
+function markerKey(item: ScheduleItem, day = selectedDay.value) {
+  return `${item.animeId}:${item.episode}:${day}:${item.time}`
+}
+
+async function toggleMarker(item: ScheduleItem) {
+  const key = markerKey(item)
   const next = markedItems.value.includes(key)
     ? markedItems.value.filter(entry => entry !== key)
     : [...markedItems.value, key].slice(-200)
   markerError.value = false
+  const removing = !next.includes(key)
+  if (desktopMode && desktopRemindersAvailable()) {
+    try {
+      if (removing) await desktopReminders.cancel(key)
+      else {
+        const dayIndex = DAY_META.findIndex(meta => meta.key === selectedDay.value)
+        const start = nextWeeklyStart(dayIndex, item.time, new Date())
+        if (start) {
+          const supported = (await desktopReminders.capabilities()).supported
+          if (supported) {
+            const accepted = await desktopReminders.schedule({
+              id: key, title: `《${item.title}》即将更新`, body: item.episode, triggerAt: start.getTime() - 15 * 60_000,
+            })
+            calendarNotice.value = accepted
+              ? '已安排本机系统通知，提前 15 分钟提醒；完全退出应用后，请在提醒时间前重新打开。'
+              : '系统通知未安排，可继续导出日历。'
+          }
+        }
+      }
+    } catch {
+      if (removing) {
+        calendarNotice.value = '系统提醒取消失败，标记仍保留，请重试。'
+        return
+      }
+      calendarNotice.value = '系统通知安排失败，可继续导出日历。'
+    }
+  }
   try {
-    localStorage.setItem(markerKey, JSON.stringify(next))
+    localStorage.setItem(markerStorageKey, JSON.stringify(next))
     markedItems.value = next
   } catch { markerError.value = true }
 }
 
-function hasMarker(item: ScheduleItem) {
-  return markedItems.value.includes(`${item.animeId}:${item.episode}`)
+function hasMarker(item: ScheduleItem, day = selectedDay.value) {
+  return markedItems.value.includes(markerKey(item, day))
+}
+
+/** 导出的是本机日历文件，不创建应用后台推送；导入后由系统日历负责提醒。 */
+function exportScheduleCalendar() {
+  try {
+    if (!markedScheduleItems.value.length) {
+      calendarNotice.value = '还没有可导出的已标记场次。'
+      return
+    }
+    const content = buildScheduleCalendar(markedScheduleItems.value)
+    const href = URL.createObjectURL(new Blob([content], { type: 'text/calendar;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = href
+    link.download = `三叶动漫提醒-${new Date().toISOString().slice(0, 10)}.ics`
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(href), 0)
+    calendarNotice.value = `已导出 ${markedScheduleItems.value.length} 个本地日历提醒，可导入系统日历。`
+  } catch (cause) {
+    calendarNotice.value = cause instanceof Error ? cause.message : '提醒日历生成失败，请稍后重试。'
+  }
 }
 
 onMounted(() => {
-  void loadSchedule()
+  void loadSchedule().then(migrateLegacyMarkers)
 })
 </script>
 
@@ -178,9 +270,14 @@ onMounted(() => {
 
     <div v-if="loading" class="schedule-status-hint" aria-live="polite">排期加载中…</div>
     <div v-else-if="apiError" class="schedule-status-hint schedule-status-error" role="status">
-      {{ desktopMode ? '排期加载失败，请稍后重试。' : '加载失败，当前为演示排期' }}
+      {{ desktopMode ? '排期加载失败，请稍后重试。' : `加载失败，当前为随包演示排期 · 目录快照 ${new Date(catalogSnapshotAsOf).toLocaleDateString('zh-CN')} · 非实时` }}
       <button class="schedule-retry" type="button" @click="loadSchedule">重试</button>
     </div>
+    <div v-if="markedScheduleItems.length" class="schedule-reminder-actions">
+      <button class="schedule-reminder" type="button" @click="exportScheduleCalendar">导出提醒日历 · {{ markedScheduleItems.length }}</button>
+      <span>导入系统日历后由设备本地提醒，不依赖账号或云服务。</span>
+    </div>
+    <p v-if="calendarNotice" class="schedule-status-hint" role="status">{{ calendarNotice }}</p>
 
     <div class="schedule-day-tabs" role="tablist" aria-label="排期日期">
       <button v-for="day in days" :key="day.key" class="schedule-day-tab" :class="{ active: selectedDay === day.key }" type="button" role="tab" :aria-selected="selectedDay === day.key" @click="selectedDay = day.key"><strong>{{ day.label }}</strong><span>{{ day.date }}</span></button>

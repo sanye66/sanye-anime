@@ -30,11 +30,13 @@ final class SystemPlaybackController {
         }
     };
 
-    SystemPlaybackController(Context context, String owner, Events events, boolean foreground) {
+    SystemPlaybackController(Context context, String owner, Events events, boolean foreground,
+                             boolean allowBackground) {
         this.context = context;
         this.owner = owner;
         this.events = events;
         policy.setForeground(foreground);
+        policy.setAllowBackground(allowBackground);
         session = new MediaSession(context, "sanye_anime");
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() {
@@ -74,7 +76,14 @@ final class SystemPlaybackController {
 
     void setForeground(boolean value) {
         policy.setForeground(value);
-        if (!value) interrupt();
+        if (!value && !policy.canPlay(false)) interrupt();
+    }
+
+    void setAllowBackground(boolean value) {
+        policy.setAllowBackground(value);
+        if (value && !closed && !playing) {
+            // 设置切换本身不改变当前播放；下一次 WebView 状态同步会恢复系统状态。
+        } else if (!value && !policy.canPlay(false)) interrupt();
     }
 
     boolean update(String title, String episode, double duration, double seconds, boolean requestedPlaying,

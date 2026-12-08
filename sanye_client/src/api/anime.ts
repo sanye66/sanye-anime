@@ -46,8 +46,15 @@ export interface AnimeListParams {
   keyword?: string
   type?: string
   status?: string
+  tag?: string
+  kind?: 'main' | 'special' | 'movie'
+  season?: number
+  language?: string
+  broadcastYear?: number
+  broadcastQuarter?: number
   year?: number
   yearBefore?: number
+  sort?: 'catalog' | 'newest' | 'score' | 'title'
   page?: number
   size?: number
 }

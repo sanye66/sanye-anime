@@ -1,5 +1,7 @@
 package com.sanye.admin.system.service.impl;
 
+import org.apache.commons.lang3.Strings;
+
 import org.springframework.stereotype.Service;
 import com.sanye.admin.common.core.domain.model.LoginUser;
 import com.sanye.admin.common.utils.StringUtils;
@@ -24,7 +26,7 @@ public class SysUserOnlineServiceImpl implements ISysUserOnlineService
     @Override
     public SysUserOnline selectOnlineByIpaddr(String ipaddr, LoginUser user)
     {
-        if (StringUtils.equals(ipaddr, user.getIpaddr()))
+        if (Strings.CS.equals(ipaddr, user.getIpaddr()))
         {
             return loginUserToUserOnline(user);
         }
@@ -41,7 +43,7 @@ public class SysUserOnlineServiceImpl implements ISysUserOnlineService
     @Override
     public SysUserOnline selectOnlineByUserName(String userName, LoginUser user)
     {
-        if (StringUtils.equals(userName, user.getUsername()))
+        if (Strings.CS.equals(userName, user.getUsername()))
         {
             return loginUserToUserOnline(user);
         }
@@ -59,7 +61,7 @@ public class SysUserOnlineServiceImpl implements ISysUserOnlineService
     @Override
     public SysUserOnline selectOnlineByInfo(String ipaddr, String userName, LoginUser user)
     {
-        if (StringUtils.equals(ipaddr, user.getIpaddr()) && StringUtils.equals(userName, user.getUsername()))
+        if (Strings.CS.equals(ipaddr, user.getIpaddr()) && Strings.CS.equals(userName, user.getUsername()))
         {
             return loginUserToUserOnline(user);
         }

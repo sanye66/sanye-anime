@@ -15,6 +15,8 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * 内容管理服务（T-F-03）：管理平台对作品状态的受控写入，业务端单一数据源。
@@ -25,6 +27,7 @@ public class AnimeManageService {
 
     /** 管理端允许流转的作品状态白名单。 */
     private static final Set<String> VALID_STATUSES = Set.of("草稿", "待审核", "已发布", "已下架");
+    private static final Pattern LANGUAGE_PATTERN = Pattern.compile("^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$");
 
     private final AnimeCatalogStore catalogStore;
     private final OutboxRepository outbox;
@@ -73,6 +76,16 @@ public class AnimeManageService {
     public AdminAnimeDetailView create(String title, String originalTitle, String type, Integer year,
                                        String summary, String tags, String updateText,
                                        String sourceUrl, String coverUrl) {
+        return create(title, originalTitle, type, year, summary, tags, updateText,
+                sourceUrl, coverUrl, null, null, null);
+    }
+
+    /** 创建带结构化语言和首播季度的作品。 */
+    @Transactional
+    public AdminAnimeDetailView create(String title, String originalTitle, String type, Integer year,
+                                       String summary, String tags, String updateText,
+                                       String sourceUrl, String coverUrl, String language,
+                                       String broadcastYear, String broadcastQuarter) {
         String safeTitle = requireText(title, "标题", 120);
         String safeType = requireText(type, "类型", 20);
         String safeOriginalTitle = normalize(originalTitle, 120);
@@ -81,9 +94,14 @@ public class AnimeManageService {
         String safeSourceUrl = normalizeSourceUrl(sourceUrl);
         String safeCoverUrl = normalizeCoverUrl(coverUrl);
         int safeYear = safeYear(year);
+        String safeLanguage = normalizeLanguage(language, "");
+        Integer safeBroadcastYear = parseBroadcastYear(broadcastYear, null);
+        Integer safeBroadcastQuarter = parseBroadcastQuarter(broadcastQuarter, null);
+        validateBroadcastQuarter(safeBroadcastYear, safeBroadcastQuarter);
         AnimeMemoryStore.AnimeCard card = catalogStore.addCard(
                 safeTitle, safeOriginalTitle, safeType, safeYear, safeSummary, parseTags(tags),
-                safeUpdateText, "草稿", safeSourceUrl, safeCoverUrl);
+                safeUpdateText, "草稿", safeSourceUrl, safeCoverUrl, safeLanguage,
+                safeBroadcastYear, safeBroadcastQuarter);
         return toDetailView(card, "草稿");
     }
 
@@ -101,6 +119,16 @@ public class AnimeManageService {
     public AdminAnimeDetailView update(long animeId, String title, String originalTitle, String type, Integer year,
                                        String summary, String tags, String updateText,
                                        String sourceUrl, String coverUrl) {
+        return update(animeId, title, originalTitle, type, year, summary, tags, updateText,
+                sourceUrl, coverUrl, null, null, null);
+    }
+
+    /** 更新作品字段，并允许显式清空语言或播出季度。 */
+    @Transactional
+    public AdminAnimeDetailView update(long animeId, String title, String originalTitle, String type, Integer year,
+                                       String summary, String tags, String updateText,
+                                       String sourceUrl, String coverUrl, String language,
+                                       String broadcastYear, String broadcastQuarter) {
         if (outbox != null) outbox.lockAggregate(animeId);
         AnimeMemoryStore.AnimeCard current = catalogStore.cardOf(animeId);
         if (current == null) {
@@ -126,9 +154,13 @@ public class AnimeManageService {
                 ? catalogStore.sourceOf(animeId) : normalizeSourceUrl(sourceUrl);
         String safeCoverUrl = coverUrl == null || coverUrl.isBlank()
                 ? current.coverUrl() : normalizeCoverUrl(coverUrl);
+        String safeLanguage = normalizeLanguage(language, current.language());
+        Integer safeBroadcastYear = parseBroadcastYear(broadcastYear, current.broadcastYear());
+        Integer safeBroadcastQuarter = parseBroadcastQuarter(broadcastQuarter, current.broadcastQuarter());
+        validateBroadcastQuarter(safeBroadcastYear, safeBroadcastQuarter);
         AnimeMemoryStore.AnimeCard replaced = catalogStore.replaceCard(
                 animeId, safeTitle, safeOriginalTitle, safeType, safeYear, safeSummary, tagList, safeUpdateText,
-                safeSourceUrl, safeCoverUrl);
+                safeSourceUrl, safeCoverUrl, safeLanguage, safeBroadcastYear, safeBroadcastQuarter);
         if (replaced == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
@@ -162,6 +194,8 @@ public class AnimeManageService {
         snapshot.put("year", card.year()); snapshot.put("score", card.score()); snapshot.put("status", status);
         snapshot.put("coverUrl", card.coverUrl()); snapshot.put("tags", card.tags());
         snapshot.put("updateText", card.updateText()); snapshot.put("summary", catalogStore.summaryOf(animeId));
+        snapshot.put("language", card.language()); snapshot.put("broadcastYear", card.broadcastYear());
+        snapshot.put("broadcastQuarter", card.broadcastQuarter());
         DomainEvent event = DomainEvent.of("anime.status.changed", String.valueOf(animeId), version, snapshot);
         if (outbox != null) outbox.append(event);
     }
@@ -205,7 +239,8 @@ public class AnimeManageService {
         return new AdminAnimeDetailView(card.id(), card.title(), card.originalTitle(), card.type(), card.year(),
                 catalogStore.summaryOf(card.id()), card.tags(), card.updateText(),
                 card.coverUrl(), catalogStore.sourceOf(card.id()),
-                "已发布".equals(status) ? "已核验" : "待补充", status, LocalDate.now().toString());
+                "已发布".equals(status) ? "已核验" : "待补充", status, LocalDate.now().toString(),
+                card.language(), card.broadcastYear(), card.broadcastQuarter());
     }
 
     /** 将年份限制在可接受范围内，空值使用当前年份。 */
@@ -215,6 +250,54 @@ public class AnimeManageService {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "年份必须在 1900-2100 之间");
         }
         return safeYear;
+    }
+
+    /** 规范化可选语言；null 保留原值，空串表示显式清除。 */
+    private String normalizeLanguage(String language, String current) {
+        if (language == null) return current == null ? "" : current;
+        String normalized = language.trim().toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty()) return "";
+        if (!LANGUAGE_PATTERN.matcher(normalized).matches()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "语言必须使用 BCP-47 形式");
+        }
+        return normalized;
+    }
+
+    /** 解析可空首播年份；null 保留原值，空串表示显式清除。 */
+    private Integer parseBroadcastYear(String value, Integer current) {
+        if (value == null) return current;
+        if (value.isBlank()) return null;
+        try {
+            int parsed = Integer.parseInt(value.trim());
+            if (parsed < 1900 || parsed > 2100) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "播出年份必须在 1900-2100 之间");
+            }
+            return parsed;
+        } catch (NumberFormatException ex) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "播出年份必须是整数");
+        }
+    }
+
+    /** 解析可空首播季度；null 保留原值，空串表示显式清除。 */
+    private Integer parseBroadcastQuarter(String value, Integer current) {
+        if (value == null) return current;
+        if (value.isBlank()) return null;
+        try {
+            int parsed = Integer.parseInt(value.trim());
+            if (parsed < 1 || parsed > 4) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "播出季度必须在 1-4 之间");
+            }
+            return parsed;
+        } catch (NumberFormatException ex) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "播出季度必须是整数");
+        }
+    }
+
+    /** 季度不能脱离年份单独存在。 */
+    private void validateBroadcastQuarter(Integer broadcastYear, Integer broadcastQuarter) {
+        if (broadcastQuarter != null && broadcastYear == null) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "播出季度必须同时提供播出年份");
+        }
     }
 
     /** 校验必填文本并统一去除首尾空白。 */

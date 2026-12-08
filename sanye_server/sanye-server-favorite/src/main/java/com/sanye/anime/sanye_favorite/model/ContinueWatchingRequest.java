@@ -9,5 +9,10 @@ public record ContinueWatchingRequest(
         @JsonAlias("title") String episodeTitle,
         Long positionSeconds,
         Long durationSeconds,
-        Boolean completed) {
+        Boolean completed,
+        Long revision) {
+    public ContinueWatchingRequest(Long animeId, Long episodeId, String episodeTitle,
+                                   Long positionSeconds, Long durationSeconds, Boolean completed) {
+        this(animeId, episodeId, episodeTitle, positionSeconds, durationSeconds, completed, null);
+    }
 }

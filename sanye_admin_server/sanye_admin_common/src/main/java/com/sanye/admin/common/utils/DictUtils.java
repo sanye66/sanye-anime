@@ -1,5 +1,7 @@
 package com.sanye.admin.common.utils;
 
+import org.apache.commons.lang3.Strings;
+
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -97,7 +99,7 @@ public class DictUtils
             return StringUtils.EMPTY;
         }
         Map<String, String> dictMap = datas.stream().collect(HashMap::new, (map, dict) -> map.put(dict.getDictValue(), dict.getDictLabel()), Map::putAll);
-        if (!StringUtils.contains(dictValue, separator))
+        if (!Strings.CS.contains(dictValue, separator))
         {
             return dictMap.getOrDefault(dictValue, StringUtils.EMPTY);
         }
@@ -109,7 +111,7 @@ public class DictUtils
                 labelBuilder.append(dictMap.get(seperatedValue)).append(separator);
             }
         }
-        return StringUtils.removeEnd(labelBuilder.toString(), separator);
+        return Strings.CS.removeEnd(labelBuilder.toString(), separator);
     }
 
     /**
@@ -128,7 +130,7 @@ public class DictUtils
             return StringUtils.EMPTY;
         }
         Map<String, String> dictMap = datas.stream().collect(HashMap::new, (map, dict) -> map.put(dict.getDictLabel(), dict.getDictValue()), Map::putAll);
-        if (!StringUtils.contains(dictLabel, separator))
+        if (!Strings.CS.contains(dictLabel, separator))
         {
             return dictMap.getOrDefault(dictLabel, StringUtils.EMPTY);
         }
@@ -140,7 +142,7 @@ public class DictUtils
                 valueBuilder.append(dictMap.get(seperatedValue)).append(separator);
             }
         }
-        return StringUtils.removeEnd(valueBuilder.toString(), separator);
+        return Strings.CS.removeEnd(valueBuilder.toString(), separator);
     }
 
     /**

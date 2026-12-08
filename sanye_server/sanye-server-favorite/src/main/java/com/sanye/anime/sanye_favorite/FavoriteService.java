@@ -17,7 +17,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
-import java.time.Instant;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 
 /**
  * 收藏与历史服务（T-F-02，设备级过渡）：owner_key 维度增删查，作品信息经
@@ -108,16 +109,22 @@ public class FavoriteService {
     public List<ContinueWatchingItem> continueWatching(String ownerKey, int limit) {
         int safeLimit = Math.min(Math.max(limit, 1), 100);
         return jdbc.query("select anime_id, episode_id, episode_title, position_seconds, duration_seconds, "
-                        + "completed, updated_at from " + continueWatchingTable()
+                        + "completed, updated_at, revision from " + continueWatchingTable()
                         + " where owner_key = ? order by updated_at desc limit ?",
-                (rs, rowNum) -> new ContinueWatchingItem(
-                        rs.getLong("anime_id"), rs.getLong("episode_id"), rs.getString("episode_title"),
-                        rs.getLong("position_seconds"), rs.getLong("duration_seconds"),
-                        rs.getBoolean("completed"), rs.getTimestamp("updated_at").toInstant().toString()),
+                (rs, rowNum) -> mapProgress(rs),
                 ownerKey, safeLimit);
     }
 
-    /** 保存单集观看进度；同一归属人与作品/集号重复提交时幂等更新。 */
+    public ContinueWatchingItem continueWatchingEpisode(String ownerKey, long animeId, long episodeId) {
+        requirePositive(animeId);
+        requirePositive(episodeId);
+        List<ContinueWatchingItem> items = jdbc.query("select * from " + continueWatchingTable()
+                        + " where owner_key = ? and anime_id = ? and episode_id = ?",
+                (rs, rowNum) -> mapProgress(rs), ownerKey, animeId, episodeId);
+        return items.isEmpty() ? null : items.getFirst();
+    }
+
+    /** 以版本号原子保存单集观看进度；省略版本号仅允许首次创建。 */
     public ContinueWatchingItem saveContinueWatching(String ownerKey, ContinueWatchingRequest request) {
         if (request == null || request.animeId() == null || request.episodeId() == null
                 || request.positionSeconds() == null || request.durationSeconds() == null) {
@@ -127,6 +134,8 @@ public class FavoriteService {
         requirePositive(request.episodeId());
         requireNonNegative(request.positionSeconds(), "positionSeconds");
         requireNonNegative(request.durationSeconds(), "durationSeconds");
+        long revision = request.revision() == null ? 0 : request.revision();
+        requireNonNegative(revision, "revision");
         if (request.episodeTitle() != null && request.episodeTitle().length() > 255) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "episodeTitle 长度不能超过 255");
         }
@@ -134,14 +143,30 @@ public class FavoriteService {
         long position = request.positionSeconds();
         long duration = request.durationSeconds();
         boolean completed = Boolean.TRUE.equals(request.completed());
-        jdbc.update("insert into " + continueWatchingTable()
-                        + " (owner_key, anime_id, episode_id, episode_title, position_seconds, duration_seconds, completed, updated_at) "
-                        + " values (?, ?, ?, ?, ?, ?, ?, now()) on conflict (owner_key, anime_id, episode_id) do update set "
-                        + "episode_title = excluded.episode_title, position_seconds = excluded.position_seconds, "
-                        + "duration_seconds = excluded.duration_seconds, completed = excluded.completed, updated_at = now()",
-                ownerKey, request.animeId(), request.episodeId(), request.episodeTitle(), position, duration, completed);
-        return new ContinueWatchingItem(request.animeId(), request.episodeId(), request.episodeTitle(),
-                position, duration, completed, Instant.now().toString());
+        List<ContinueWatchingItem> saved;
+        if (revision == 0) {
+            saved = jdbc.query("insert into " + continueWatchingTable()
+                            + " (owner_key, anime_id, episode_id, episode_title, position_seconds, duration_seconds, completed) "
+                            + "values (?, ?, ?, ?, ?, ?, ?) on conflict (owner_key, anime_id, episode_id) do nothing returning *",
+                    (rs, rowNum) -> mapProgress(rs), ownerKey, request.animeId(), request.episodeId(),
+                    request.episodeTitle(), position, duration, completed);
+        } else {
+            saved = jdbc.query("update " + continueWatchingTable() + " set "
+                            + "episode_title = ?, position_seconds = ?, duration_seconds = ?, completed = ?, "
+                            + "updated_at = now(), revision = revision + 1 "
+                            + "where owner_key = ? and anime_id = ? and episode_id = ? and revision = ? returning *",
+                    (rs, rowNum) -> mapProgress(rs), request.episodeTitle(), position, duration, completed,
+                    ownerKey, request.animeId(), request.episodeId(), revision);
+        }
+        if (saved.isEmpty()) throw new ProgressConflictException();
+        return saved.getFirst();
+    }
+
+    private ContinueWatchingItem mapProgress(ResultSet result) throws SQLException {
+        return new ContinueWatchingItem(result.getLong("anime_id"), result.getLong("episode_id"),
+                result.getString("episode_title"), result.getLong("position_seconds"), result.getLong("duration_seconds"),
+                result.getBoolean("completed"), result.getTimestamp("updated_at").toInstant().toString(),
+                result.getLong("revision"));
     }
 
     /** 调用动画服务确认作品可见，远程失败统一转为资源不存在。 */

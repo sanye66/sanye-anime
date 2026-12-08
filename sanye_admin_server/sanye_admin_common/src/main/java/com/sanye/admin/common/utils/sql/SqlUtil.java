@@ -1,5 +1,7 @@
 package com.sanye.admin.common.utils.sql;
 
+import org.apache.commons.lang3.Strings;
+
 import com.sanye.admin.common.exception.UtilException;
 import com.sanye.admin.common.utils.StringUtils;
 
@@ -62,7 +64,7 @@ public class SqlUtil
         String[] sqlKeywords = StringUtils.split(SQL_REGEX, "\\|");
         for (String sqlKeyword : sqlKeywords)
         {
-            if (StringUtils.indexOfIgnoreCase(normalizedValue, sqlKeyword) > -1)
+            if (Strings.CI.indexOf(normalizedValue, sqlKeyword) > -1)
             {
                 throw new UtilException("请求参数包含敏感关键词'" + sqlKeyword + "'，可能存在安全风险");
             }

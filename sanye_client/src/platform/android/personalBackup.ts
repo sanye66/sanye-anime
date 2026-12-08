@@ -14,10 +14,56 @@ export interface AndroidPersonalBackup {
 }
 export const backupFiles = registerPlugin<{
   save(options: { content: string; name: string }): Promise<{ cancelled: boolean }>
+  saveCalendar(options: { content: string; name: string }): Promise<{ cancelled: boolean }>
   pick(): Promise<{ cancelled: boolean; content?: string }>
 }>('SanyeBackupFiles')
 
+export async function saveCalendarFile(content: string, name: string) {
+  if (!name.match(/^[a-zA-Z0-9_-]+\.ics$/) || new TextEncoder().encode(content).byteLength > maxBackupBytes) {
+    throw new Error('提醒日历格式无效或超过 10 MiB。')
+  }
+  return backupFiles.saveCalendar({ content, name })
+}
+
 function fail(): never { throw new Error('备份格式、版本或来源关联无效，原有数据未更改。') }
+const sensitiveKeyPattern = /(^|[-_.])(authorization|cookie|set[-_]?cookie|token|access[-_]?token|refresh[-_]?token|password|passwd|secret|api[-_]?key|session|signature|sig|credential)s?($|[-_.])/i
+const sensitiveHeaderPattern = /(^|\n)\s*(authorization|cookie|set-cookie|proxy-authorization)\s*:/i
+function sensitiveKey(value: string) { return sensitiveKeyPattern.test(value) }
+function sensitiveUrl(value: unknown) {
+  if (typeof value !== 'string' || !value.includes('://')) return false
+  try {
+    const url = new URL(value)
+    return !!url.username || !!url.password || !!url.hash
+      || [...url.searchParams.keys()].some(key => sensitiveKey(key))
+  } catch { return true }
+}
+function containsSensitiveData(value: unknown, depth = 0): boolean {
+  if (depth > 20) return true
+  if (Array.isArray(value)) return value.some(item => containsSensitiveData(item, depth + 1))
+  if (value && typeof value === 'object') {
+    return Object.entries(value as Record<string, unknown>)
+      .some(([key, nested]) => sensitiveKey(key) || containsSensitiveData(nested, depth + 1))
+  }
+  if (typeof value !== 'string') return false
+  return sensitiveHeaderPattern.test(value) || sensitiveUrl(value)
+}
+function safeBackupRecordUrl(value: unknown) {
+  if (typeof value !== 'string' || value.length > 2048 || /[\u0000-\u001f\u007f]/.test(value)) fail()
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || !url.hostname.includes('.') || url.username || url.password || url.hash
+      || /^(localhost|127\.|0\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(url.hostname)
+      || url.hostname.endsWith('.local') || url.hostname.endsWith('.localhost') || url.hostname.endsWith('.internal')
+      || [...url.searchParams.keys()].some(key => sensitiveKey(key))) fail()
+    return url.href
+  } catch { return fail() }
+}
+function parseSafeSourceContent(content: string) {
+  let parsed: unknown
+  try { parsed = JSON.parse(content) } catch { fail() }
+  if (containsSensitiveData(parsed)) fail()
+  return parseSubscription(content)
+}
 function object(value: unknown, allowed: string[], required = allowed): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail()
   const data = value as Record<string, unknown>
@@ -38,7 +84,7 @@ function sourceIdentity(item: Record<string, unknown>) {
     if (context.sourceIndex !== undefined || item.sourceKey) fail()
     return ''
   }
-  const sources = parseSubscription(context.content)
+  const sources = parseSafeSourceContent(context.content)
   if (context.sourceIndex !== undefined && (!integer(context.sourceIndex) || (context.sourceIndex as number) >= sources.length)) fail()
   return JSON.stringify([context.content, context.sourceIndex ?? null])
 }
@@ -56,18 +102,18 @@ export function parsePersonalBackup(content: string): AndroidPersonalBackup {
   if (personal.format !== 'sanye-personal-data' || personal.version !== 1 && personal.version !== 2 || !integer(personal.exportedAt)
     || !Array.isArray(personal.savedMedia) || !Array.isArray(personal.watchHistory)
     || personal.savedMedia.length > 10000 || personal.watchHistory.length > 10000) fail()
-  object(personal.settings, ['theme', 'autoPlay', 'playbackRate', 'qualityProfile', 'frameTarget', 'volume'], [])
+  object(personal.settings, ['theme', 'autoPlay', 'backgroundPlayback', 'playbackRate', 'qualityProfile', 'frameTarget', 'volume'], [])
   const savedIds = new Set<number>(), urls = new Set<string>(), histories = new Set<string>()
   for (const entry of personal.savedMedia) {
     const item = object(entry, ['id', 'title', 'url', 'coverUrl', 'summary', 'favorite', 'updatedAt', 'sourceKey', 'sourceContext'], ['id', 'title', 'url', 'coverUrl', 'summary', 'favorite', 'updatedAt'])
     const identity = JSON.stringify([item.url, sourceIdentity(item)])
-    if (!integer(item.id) || item.id === 0 || savedIds.has(item.id as number) || typeof item.url !== 'string'
+    if (!integer(item.id) || item.id === 0 || savedIds.has(item.id as number) || !safeBackupRecordUrl(item.url)
       || urls.has(identity) || !integer(item.updatedAt)) fail()
     savedIds.add(item.id as number); urls.add(identity)
   }
   for (const entry of personal.watchHistory) {
     const item = object(entry, ['mediaUrl', 'title', 'episodeId', 'episodeTitle', 'lineId', 'coverUrl', 'positionSeconds', 'durationSeconds', 'completed', 'updatedAt', 'sourceKey', 'sourceContext'], ['mediaUrl', 'title', 'episodeId', 'episodeTitle', 'lineId', 'coverUrl', 'positionSeconds', 'durationSeconds', 'completed', 'updatedAt'])
-    if (typeof item.mediaUrl !== 'string' || typeof item.episodeId !== 'string' || typeof item.lineId !== 'string' || !integer(item.updatedAt)) fail()
+    if (!safeBackupRecordUrl(item.mediaUrl) || typeof item.episodeId !== 'string' || typeof item.lineId !== 'string' || !integer(item.updatedAt)) fail()
     const key = JSON.stringify([item.mediaUrl, item.episodeId, item.lineId, sourceIdentity(item)])
     if (histories.has(key)) fail()
     histories.add(key)
@@ -78,11 +124,12 @@ export function parsePersonalBackup(content: string): AndroidPersonalBackup {
   for (const entry of root.subscriptions) {
     const item = object(entry, ['url', 'name', 'content', 'updatedAt'], ['url', 'name'])
     if (!label(item.name, 80) || typeof item.url !== 'string' || subscriptionUrl(item.url) !== item.url
+      || sensitiveUrl(item.url)
       || subscriptionUrls.has(item.url) || item.updatedAt !== undefined && !integer(item.updatedAt)) fail()
     subscriptionUrls.add(item.url)
     if (item.content !== undefined) {
       if (typeof item.content !== 'string' || !integer(item.updatedAt)) fail()
-      parseSubscription(item.content)
+      parseSafeSourceContent(item.content)
     } else if (item.updatedAt !== undefined) fail()
   }
   const backup = root as unknown as AndroidPersonalBackup
@@ -94,7 +141,7 @@ export function parsePersonalBackup(content: string): AndroidPersonalBackup {
       || context.sourceIndex !== undefined && !integer(context.sourceIndex)) fail()
     seen.add(item.key)
     if (context.content) {
-      const sources = parseSubscription(context.content)
+      const sources = parseSafeSourceContent(context.content)
       if (context.sourceIndex !== undefined && (context.sourceIndex as number) >= sources.length) fail()
     } else if (context.sourceIndex !== undefined) fail()
   }

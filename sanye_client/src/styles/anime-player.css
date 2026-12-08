@@ -1,0 +1,83 @@
+.anime-player-heading-actions { display: flex; flex-flow: row wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.player-buffering-overlay {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 58px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid rgba(234, 242, 196, .32);
+  border-radius: 999px;
+  background: rgba(4, 12, 24, .82);
+  color: #eef4dc;
+  font-size: 11px;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+.player-buffering-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sanye-sun); animation: player-buffer-pulse 900ms ease-in-out infinite alternate; }
+.anime-player-ended {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 14px;
+  padding: 24px;
+  background: linear-gradient(180deg, rgba(3, 9, 18, .46), rgba(3, 9, 18, .88));
+  color: #f7f4e7;
+  text-align: center;
+  pointer-events: none;
+}
+.anime-player-ended strong { font-family: Georgia, "Times New Roman", serif; font-size: 22px; font-weight: 500; }
+.anime-player-ended > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; pointer-events: auto; }
+.anime-player-ended .primary-button,
+.anime-player-ended .secondary-button { min-width: 92px; }
+@keyframes player-buffer-pulse {
+  from { opacity: .35; transform: scale(.78); }
+  to { opacity: 1; transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .player-buffering-dot { animation: none; }
+}
+.sanye-danmaku-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+  contain: layout paint;
+}
+.sanye-danmaku-item {
+  position: absolute;
+  left: 0;
+  max-width: min(78%, 42rem);
+  padding: 0.12em 0.35em;
+  border-radius: 0.2em;
+  background: rgb(0 0 0 / 48%);
+  color: #fff;
+  font-size: clamp(13px, 2.1vw, 24px);
+  font-weight: 650;
+  line-height: 1.35;
+  text-shadow: 0 1px 2px #000, 0 0 3px #000;
+  white-space: nowrap;
+}
+.sanye-danmaku-item.is-top,
+.sanye-danmaku-item.is-bottom {
+  left: 50%;
+  transform: translateX(-50%);
+}
+.sanye-danmaku-item.is-bottom { top: auto !important; bottom: 9%; }
+.anime-danmaku-panel { margin-block: 10px; padding: 10px 12px; border: 1px solid var(--sanye-line); border-radius: 10px; }
+.anime-danmaku-panel summary { cursor: pointer; font-weight: 650; }
+.anime-danmaku-panel summary small { color: var(--sanye-muted); font-weight: 400; }
+.anime-danmaku-panel form { display: grid; gap: 10px; margin-top: 12px; }
+.anime-danmaku-panel label { display: grid; gap: 6px; }
+.anime-danmaku-panel input { min-height: 40px; padding: 8px 10px; border: 1px solid var(--sanye-line); border-radius: 8px; background: transparent; color: inherit; }
+.anime-danmaku-panel form > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.anime-danmaku-panel p { margin: 8px 0 0; color: var(--sanye-muted); font-size: 13px; }
+@media (prefers-reduced-motion: reduce) {
+  .sanye-danmaku-item { animation-duration: 1ms !important; }
+}

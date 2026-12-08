@@ -131,12 +131,125 @@ test('来源不可用时静默重试一次并提示暂不可用，而不是显�
     await page.locator('.android-top-search').click()
     await page.getByLabel('作品关键词').fill('无职转生')
     await page.getByRole('button', { name: '搜索来源' }).click()
-    await page.getByText('搜索失败，请检查网络后重试。', { exact: true }).waitFor({ timeout: 5_000 })
+    await page.getByText('在线来源暂不可用，随包线路仍可查看。', { exact: true }).waitFor({ timeout: 5_000 })
     // 原生报错才会触发这一次静默重试：失败即报错，重试才真正生效。
     assert.equal(await page.evaluate(() => window.__searchCalls), 2, '来源不可用时应静默重试一次')
+    assert.ok(await page.locator('.android-bundled-search-results li').count() >= 1, '在线来源失败不能带走站内已核验线路')
     assert.equal(await page.getByText('没有找到匹配作品').count(), 0, '来源不可用不得显示成“没有找到匹配作品”')
   } finally {
     await browser.close()
     await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('安卓搜索输入后先显示随包线路，外部来源稍后补充', async () => {
+  const server = createServer(async (request, response) => {
+    const target = path.resolve(root, '.' + decodeURI(request.url || '/'))
+    if (target !== root && !target.startsWith(root + path.sep)) { response.writeHead(403).end(); return }
+    const file = target === root ? path.join(root, 'index.html') : target
+    try {
+      const data = await readFile(file)
+      response.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html')
+      response.end(data)
+    } catch { response.writeHead(404).end() }
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: 'dark' })
+    await page.addInitScript(() => {
+      const settings = { theme: 'system', autoPlay: false, playbackRate: 1 }
+      const names = (methodNames) => methodNames.map((name) => ({ name, rtype: 'promise' }))
+      window.__searchCalls = 0
+      window.Capacitor = {
+        getPlatform: () => 'android',
+        PluginHeaders: [
+          { name: 'SanyeCatalog', methods: names(['list', 'listHistory', 'getSettings', 'recordProgress']) },
+          { name: 'SanyeSource', methods: names(['search', 'preview']) },
+        ],
+        nativePromise: async (_, method, options) => {
+          if (method === 'search') {
+            window.__searchCalls += 1
+            return new Promise(() => {})
+          }
+          if (method === 'preview') return { title: '', sourceUrl: options.sourceUrl, coverUrl: '', summary: '', episodes: [] }
+          if (method === 'list' || method === 'listHistory') return { items: [] }
+          if (method === 'getSettings') return { settings: { ...settings } }
+          if (method === 'recordProgress') return { item: options }
+          return {}
+        },
+      }
+    })
+    await page.goto(`http://127.0.0.1:${server.address().port}/`)
+    await page.locator('.android-top-search').click()
+    await page.getByLabel('作品关键词').fill('你的名字')
+    const local = page.locator('.android-bundled-search-results li').first()
+    await local.waitFor({ timeout: 500 })
+    assert.match(await local.innerText(), /你的名字/)
+    assert.match(await local.innerText(), /2 集收录/)
+    assert.equal(await page.evaluate(() => window.__searchCalls), 0, '站内结果不能等待 280ms 外部来源防抖')
+    await page.waitForTimeout(350)
+    assert.equal(await page.evaluate(() => window.__searchCalls), 1)
+    assert.equal(await page.getByRole('button', { name: '站内观看 你的名字' }).count(), 1)
+    assert.equal(await page.getByText('没有找到匹配作品').count(), 0)
+  } finally {
+    await browser.close()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test('安卓成功搜索结果在应用页面重载后复用两分钟本地缓存', async () => {
+  const server = createServer(async (request, response) => {
+    const target = path.resolve(root, '.' + decodeURI(request.url || '/'))
+    if (target !== root && !target.startsWith(root + path.sep)) { response.writeHead(403).end(); return }
+    const file = target === root ? path.join(root, 'index.html') : target
+    try {
+      const data = await readFile(file)
+      response.setHeader('Content-Type', file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html')
+      response.end(data)
+    } catch { response.writeHead(404).end() }
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: 'dark' })
+    await page.addInitScript(() => {
+      const settings = { theme: 'system', autoPlay: false, playbackRate: 1 }
+      const names = methodNames => methodNames.map(name => ({ name, rtype: 'promise' }))
+      window.__searchCalls = 0
+      window.Capacitor = {
+        getPlatform: () => 'android',
+        PluginHeaders: [
+          { name: 'SanyeCatalog', methods: names(['list', 'listHistory', 'getSettings', 'recordProgress']) },
+          { name: 'SanyeSource', methods: names(['search', 'preview']) },
+        ],
+        nativePromise: async (_, method, options) => {
+          if (method === 'search') {
+            window.__searchCalls += 1
+            return { hits: [{ title: '持久来源作品', sourceUrl: 'https://example.org/persistent', coverUrl: '', summary: '' }] }
+          }
+          if (method === 'preview') return { title: '持久来源作品', sourceUrl: options.sourceUrl, coverUrl: '', summary: '', episodes: [] }
+          if (method === 'list' || method === 'listHistory') return { items: [] }
+          if (method === 'getSettings') return { settings: { ...settings } }
+          if (method === 'recordProgress') return { item: options }
+          return {}
+        },
+      }
+    })
+    const url = `http://127.0.0.1:${server.address().port}/`
+    await page.goto(url)
+    await page.locator('.android-top-search').click()
+    await page.getByLabel('作品关键词').fill('持久来源作品')
+    await page.getByText('持久来源作品', { exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => window.__searchCalls), 1)
+
+    await page.reload()
+    await page.locator('.android-top-search').click()
+    await page.getByLabel('作品关键词').fill('持久来源作品')
+    await page.getByText('持久来源作品', { exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => window.__searchCalls), 0, '页面重载后两分钟缓存内不得再次请求来源')
+  } finally {
+    await browser.close()
+    await new Promise(resolve => server.close(resolve))
   }
 })

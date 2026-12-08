@@ -171,7 +171,8 @@ test('live worker interpolation reports actual cadence, pauses, resets and relea
       let session
       try {
         await video.play()
-        session = await startRealtimeInterpolation(video, { enhance: true, profile: 'sharp', targetFps: 120, onStats: value => stats.push(value), onError: value => errors.push(value) })
+        session = await startRealtimeInterpolation(video, { enhance: true, profile: 'sharp', targetFps: 120,
+          flowBackend: 'webgpu', onStats: value => stats.push(value), onError: value => errors.push(value) })
         await new Promise(resolve => setTimeout(resolve, 4500))
         const active = player.classList.contains('sanye-realtime-interpolation-active')
         video.pause()
@@ -205,6 +206,8 @@ test('live worker interpolation reports actual cadence, pauses, resets and relea
     assert.deepEqual(report.dimensions, [1920, 1080])
     for (const key of ['active', 'paused', 'resumed', 'seeking', 'removed', 'restarted', 'recovered']) assert.equal(report[key], true, key)
     assert.ok(report.stats.some(value => value.interpolatedFrames > 0 && value.outputFps > 30))
+    assert.ok(report.stats.some(value => value.flowBackend === 'webgpu' || value.flowBackend === 'jsfeat'),
+      '请求 WebGPU 时必须有硬件路径或明确回退到 CPU')
     assert.ok(report.stats.length >= 3 && report.stats.slice(-2).every(value => value.outputFps >= 118),
       '1080p enhancement must sustain approximately 120 generated frames/sec after warm-up')
     assert.ok(report.stats.slice(-2).every(value => value.frameIntervalP95Ms < 13),
@@ -226,12 +229,21 @@ test('player applies interpolation by default and quality enhancement does not d
     const page = await browser.newPage({ viewport: { width: 1280, height: 840 } })
     await page.addInitScript(() => {
       const NativeWorker = window.Worker
+      window.__enhancementWorker = { renderers: 0, configs: 0 }
       window.Worker = class extends NativeWorker {
         constructor(...args) {
           super(...args)
-          if (String(args[0]).includes('interpolationRenderer')) this.addEventListener('message', ({ data }) => {
-            if (data.type === 'stats') window.__qualityStats = data.stats
-          })
+          if (String(args[0]).includes('interpolationRenderer')) {
+            window.__enhancementWorker.renderers++
+            const postMessage = this.postMessage.bind(this)
+            this.postMessage = (message, ...rest) => {
+              if (message?.type === 'config') window.__enhancementWorker.configs++
+              return postMessage(message, ...rest)
+            }
+            this.addEventListener('message', ({ data }) => {
+              if (data.type === 'stats') window.__qualityStats = data.stats
+            })
+          }
         }
       }
     })
@@ -275,6 +287,9 @@ test('player applies interpolation by default and quality enhancement does not d
       assert.equal(await page.locator('.realtime-interpolation-canvas').count(), 1)
       assert.equal(await page.locator('.anime4k-canvas').count(), 0, 'enhancement must use the interpolation worker pipeline')
     }
+    const inPlaceSwitch = await page.evaluate(() => window.__enhancementWorker)
+    assert.equal(inPlaceSwitch.renderers, 1, `画质档切换不得重建渲染 Worker：${JSON.stringify(inPlaceSwitch)}`)
+    assert.ok(inPlaceSwitch.configs >= 6, `画质档必须在现有 Worker 内完成原地重配置：${JSON.stringify(inPlaceSwitch)}`)
     await page.evaluate(() => { window.__qualityStats = null })
     await choose('超分 2×')
     await page.waitForFunction(() => window.__qualityStats?.requestedProfile === 'upscale')

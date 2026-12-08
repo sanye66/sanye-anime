@@ -1,12 +1,16 @@
 # sanye_anime 数据库设计
 
+更新记录：2026-11-05，v1.14，动漫目录新增 V14：`sanye_anime` 增加 `language varchar(16) NOT NULL DEFAULT ''`、可空 `broadcast_year smallint` 与可空 `broadcast_quarter smallint`，增加季度 1–4 约束及 `(language, broadcast_year, broadcast_quarter)` 索引。六部正式作品回填已确认的语言和首播季度；第三季季度未确认时保持空值，不把标题推导结果写回数据库。临时 PostgreSQL 18.4 已实际执行 V1、V3、V14：六条回填结果正确、索引存在，季度 5 被约束拒绝；正式目标库迁移仍按发布门禁单独执行。
+
+更新记录：2026-10-29，v1.13，收藏模块新增 `V4__continue_watching_revision.sql`，为 `sanye_user_continue_watching` 增加 `revision BIGINT NOT NULL DEFAULT 1 CHECK(revision>0)`，已有 V3 记录迁移为 1。插入通过唯一键冲突拒绝重复创建，更新通过归属、作品、集数及已读版本共同匹配并原子递增；零匹配返回冲突，不能采用最大进度代替版本，因为主动回退和归零必须有效。回退客户端前先保留数据库备份；旧客户端不带版本只能创建而不能更新现有记录，禁止以关闭并发检查作为回滚替代。独立本地 PostgreSQL 已执行 V3→V4 旧记录迁移、真实并发新建／更新、回退／归零和归属隔离，日志 `.runtime/progress-revision-database-maven.log`；生产迁移和部署尚未执行。
+
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.12 |
+| 文档版本 | v1.14 |
 | 文档状态 | 基线（数据唯一基准） |
 | 唯一基准 | 是（表、字段、约束、索引、迁移） |
 | 关联文档 | [接口契约](./api-contract.md)、[环境配置](./environment-config.md)、[安全设计](./security-design.md)、[监控方案](./monitoring-design.md) |
-| 更新时间 | 2026-10-12 |
+| 更新时间 | 2026-11-05 |
 
 ## 安卓设备端本地片库（2026-10-09）
 
@@ -36,7 +40,7 @@ v7 只建索引、不改数据，用于把两处全表开销消掉：`saved_medi
 
 ## 当前核对（2026-09-10）
 
-当前迁移不止历史 V1 至 V4：动漫已到 V13、搜索到 V3，各服务版本独立。T-R-04 最终恢复演练使用八个业务 schema 的真实 Flyway 初始化/校验/重复迁移并保留迁移历史，详见[任务清单](./development-tasks.md)。本次普通单元测试未重跑数据库升级或恢复，不能把旧库验证推广到目标数据库。
+当前迁移不止历史 V1 至 V4：动漫已到 V14、搜索到 V3，各服务版本独立。T-R-04 最终恢复演练使用八个业务 schema 的真实 Flyway 初始化/校验/重复迁移并保留迁移历史，详见[任务清单](./development-tasks.md)。本次普通单元测试未重跑数据库升级或恢复，不能把旧库验证推广到目标数据库。
 
 更新记录：2026-09-10，v1.6，按当前代码与进度校正本文事实或证据范围；依据上述源码、任务与审计引用。
 
@@ -78,6 +82,9 @@ Outbox 的 `PENDING`、`SENT`、`DEAD` 对应等待投递、确认投递和重�
 | original_title | varchar(120) | | 别名/原名 |
 | type | varchar(20) | NOT NULL | 类型（原创动画/电视动画/剧场版/网络动画） |
 | year | int | | 年份 |
+| language | varchar(16) | NOT NULL DEFAULT '' | BCP-47 原始语言；未知为空串 |
+| broadcast_year | smallint | | 正式首播年份；未知为空 |
+| broadcast_quarter | smallint | CHECK 1–4 或空 | 正式首播季度；未知为空 |
 | summary | text | | 简介 |
 | cover_file_id | bigint | | 封面文件 ID（文件服务接入后） |
 | cover_url | varchar(1000) | | 管理端上传后生成的站内封面路径，缺失时使用静态占位封面 |
@@ -93,9 +100,9 @@ Outbox 的 `PENDING`、`SENT`、`DEAD` 对应等待投递、确认投递和重�
 | created_at / updated_at | timestamptz | NOT NULL DEFAULT now() | 时间戳 |
 | deleted_at | timestamptz | | 软删除 |
 
-索引：`idx_sanye_anime_status (status, published_at desc)`；V9 增加活动记录的部分索引 `idx_sanye_anime_source_active (source) where deleted_at is null and source is not null` 与 `idx_sanye_anime_title_active (title) where deleted_at is null`，供导入幂等单条查询使用。
+索引：`idx_sanye_anime_status (status, published_at desc)`；V9 增加活动记录的部分索引 `idx_sanye_anime_source_active (source) where deleted_at is null and source is not null` 与 `idx_sanye_anime_title_active (title) where deleted_at is null`，供导入幂等单条查询使用；V14 增加 `idx_sanye_anime_language_broadcast (language, broadcast_year, broadcast_quarter)`。
 
-正式运行数据：保留《你的名字》127 和无职转生 128/133/135/136/137 六部独立作品。V7 迁移清理历史演示和测试记录，V8 补齐正式作品的评分、标签、排期和 OAD 封面；测试数据清理脚本见 [`cleanup-anime-test-data.ps1`](../sanye_deploy/cleanup-anime-test-data.ps1)。
+正式运行数据：保留《你的名字》127 和无职转生 128/133/135/136/137 六部独立作品。V7 迁移清理历史演示和测试记录，V8 补齐正式作品的评分、标签、排期和 OAD 封面，V14 补齐结构化原始语言、正式年份和已确认的首播季度；测试数据清理脚本见 [`cleanup-anime-test-data.ps1`](../sanye_deploy/cleanup-anime-test-data.ps1)。
 
 ### 2.2 sanye_anime 扩展表（V1 预留，暂未启用）
 
@@ -242,7 +249,7 @@ PG 适配要点：残留 MySQL `key` 子句修复、Quartz 布尔列改为 boole
 
 | 服务 | 迁移 |
 | --- | --- |
-| anime | V1 init、V2 legal_document、V3 catalog_persistence（列+种子+序列）、V4 fix_anime_id_seq、V5 anime_episode、V6 anime_source_cover、V7 remove_demo_test_catalog、V8 normalize_official_catalog_metadata、V9 import_lookup_indexes |
+| anime | V1 init、V2 legal_document、V3 catalog_persistence（列+种子+序列）、V4 fix_anime_id_seq、V5 anime_episode、V6 anime_source_cover、V7 remove_demo_test_catalog、V8 normalize_official_catalog_metadata、V9 import_lookup_indexes、V10 episode_playback_options、V11 reliable_event_outbox、V12 reliable_event_outbox_sequence、V13 event_outbox_identity、V14 catalog_language_broadcast_quarter |
 | ai-chat | V1 init、V2 memory、V3 role_width、V4 conversation_persistence、V5 role_width、V6 client_key_nullable、V7 ai_preference |
 | favorite | V1 init、V2 device_owner_transition |
 | feedback | V1 init、V2 feedback_device_and_seq |

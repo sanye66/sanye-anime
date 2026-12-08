@@ -3,8 +3,10 @@ package com.sanye.admin.common.core.domain.model;
 import com.alibaba.fastjson2.annotation.JSONField;
 import com.sanye.admin.common.core.domain.entity.SysUser;
 import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 import java.util.Collection;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -259,8 +261,13 @@ public class LoginUser implements UserDetails
     }
 
     @Override
+    @JSONField(serialize = false)
     public Collection<? extends GrantedAuthority> getAuthorities()
     {
-        return null;
+        if (permissions == null || permissions.isEmpty())
+        {
+            return List.of();
+        }
+        return permissions.stream().map(SimpleGrantedAuthority::new).toList();
     }
 }

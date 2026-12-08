@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionManager;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
@@ -28,7 +29,11 @@ class SearchEventConsumerTest {
 
     @BeforeEach
     void unlockedVersion() {
-        when(jdbc.query(anyString(), any(ResultSetExtractor.class), eq(42L))).thenReturn(0L);
+        when(jdbc.query(anyString(), anyExtractor(Long.class), eq(42L))).thenReturn(0L);
+    }
+
+    private static <T> ResultSetExtractor<T> anyExtractor(Class<T> ignored) {
+        return any();
     }
 
     private ObjectNode event(long version, String status) {
@@ -51,7 +56,7 @@ class SearchEventConsumerTest {
         consume(event(1, "已发布"));
         var order = inOrder(jdbc, index);
         order.verify(jdbc).update(startsWith("insert into sanye_search."), eq(42L), eq(0L), eq("initial"));
-        order.verify(jdbc).query(contains("for update"), any(ResultSetExtractor.class), eq(42L));
+        order.verify(jdbc).query(contains("for update"), anyExtractor(Long.class), eq(42L));
         order.verify(index).upsert(argThat(doc -> doc.id() == 42 && "title".equals(doc.title())));
         order.verify(jdbc).update(startsWith("update sanye_search."), eq(1L), eq("event-1"), eq(42L));
     }
@@ -66,7 +71,7 @@ class SearchEventConsumerTest {
 
     @Test
     void duplicateAndOlderVersionsDoNotRestoreDeletedDocument() throws Exception {
-        when(jdbc.query(anyString(), any(ResultSetExtractor.class), eq(42L))).thenReturn(3_000_000_000L);
+        when(jdbc.query(anyString(), anyExtractor(Long.class), eq(42L))).thenReturn(3_000_000_000L);
         consume(event(3_000_000_000L, "已发布"));
         consume(event(2_999_999_999L, "已发布"));
         verifyNoInteractions(index);
@@ -90,7 +95,8 @@ class SearchEventConsumerTest {
         when(transactions.getTransaction(any())).thenReturn(transaction);
         ProxyFactory factory = new ProxyFactory(consumer);
         factory.setProxyTargetClass(true);
-        factory.addAdvice(new TransactionInterceptor(transactions, new AnnotationTransactionAttributeSource()));
+        TransactionManager transactionManager = transactions;
+        factory.addAdvice(new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
         SearchEventConsumer proxy = (SearchEventConsumer) factory.getProxy();
         doThrow(new IOException("ES unavailable")).when(index).delete(42);
         assertThrows(IOException.class, () -> proxy.consume(mapper.writeValueAsBytes(event(4, "已下架"))));

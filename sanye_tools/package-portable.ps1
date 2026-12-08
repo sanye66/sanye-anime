@@ -1,47 +1,59 @@
-param([string]$OutputDirectory, [switch]$NoOpen, [switch]$PublishDesktop)
+param([string]$OutputDirectory, [switch]$NoOpen, [switch]$PublishDesktop, [switch]$Check)
 $ErrorActionPreference = 'Stop'
 $null = Add-Type -AssemblyName System.IO.Compression
 $null = Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'packaging-support.ps1')
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $repo 'sanye_desktop/dist/portable-packages' }
 $output = [IO.Path]::GetFullPath($OutputDirectory)
 $buildId = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $work = Join-Path $repo "sanye_desktop/dist/portable-$buildId"
 $logRoot = Join-Path $repo 'sanye_deploy/.local/tool-logs'
+$logPath = Join-Path $logRoot "portable-$buildId.log"
 New-Item -ItemType Directory -Path $output, $logRoot -Force | Out-Null
 $lock = $null
 $transcript = $false
 $previousSeed = $env:SANYE_DESKTOP_SEED_BUNDLE
 $previousNodeMode = $env:ELECTRON_RUN_AS_NODE
+Write-PackagingBanner 'Windows 免安装包' "输出目录：$output"
 function Invoke-Step([string]$Command, [string[]]$Arguments) {
     & $Command @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Command failed with exit code $LASTEXITCODE" }
+    if ($LASTEXITCODE -ne 0) { throw "$Command 执行失败，退出码 $LASTEXITCODE" }
+}
+if ($Check) {
+    Initialize-PackagingEnvironment $repo
+    $pg = Resolve-PackagingPostgresHome $repo
+    if (-not (Test-Path -LiteralPath (Join-Path $repo 'sanye_desktop/runtime/seed-manifest.json'))) {
+        throw '缺少 sanye_desktop/runtime/seed-manifest.json，无法确认免安装包固定种子。'
+    }
+    Write-Host "PostgreSQL：$pg" -ForegroundColor Green
+    Write-Host 'Windows 免安装包环境检查通过。' -ForegroundColor Green
+    return
 }
 Push-Location -LiteralPath $repo
 try {
-    $lock = [IO.File]::Open((Join-Path $logRoot 'portable-build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    Start-Transcript -Path (Join-Path $logRoot "portable-$buildId.log") | Out-Null
+    $lock = Enter-PackagingLock (Join-Path $logRoot 'portable-build.lock') 'Windows 免安装包任务'
+    Start-PackagingLog $logPath
     $transcript = $true
-    . (Join-Path $repo 'sanye_deploy/use-local-toolchain.ps1')
-    foreach ($command in @('node', 'pnpm', 'mvn')) { Get-Command $command -ErrorAction Stop | Out-Null }
-    $pg = if ($env:SANYE_DESKTOP_PG_HOME) { $env:SANYE_DESKTOP_PG_HOME } else { 'C:/Program Files/PostgreSQL/18' }
-    if (-not (Test-Path -LiteralPath (Join-Path $pg 'bin/postgres.exe'))) { throw 'PostgreSQL runtime missing; set SANYE_DESKTOP_PG_HOME' }
-    Write-Host '[1/8] Verify dependencies and fixed seed resources'
+    Initialize-PackagingEnvironment $repo
+    $pg = Resolve-PackagingPostgresHome $repo
+    Write-Host "PostgreSQL：$pg" -ForegroundColor DarkGray
+    Write-PackagingStep 1 8 '检查依赖并准备固定种子资源'
     Invoke-Step 'pnpm' @('install', '--frozen-lockfile')
     $seed = Join-Path $repo "sanye_deploy/.local/portable-seed-$buildId"
     Invoke-Step 'node' @('sanye_tools/prepare-seed.mjs', $seed)
     $env:SANYE_DESKTOP_SEED_BUNDLE = $seed
-    Write-Host '[2/8] Typecheck and build desktop frontend'
+    Write-PackagingStep 2 8 '类型检查并构建桌面前端'
     Invoke-Step 'pnpm' @('typecheck')
     Invoke-Step 'pnpm' @('--dir', 'sanye_client', 'build:desktop')
     Invoke-Step 'pnpm' @('--dir', 'sanye_pet', 'build:runner')
-    Write-Host '[3/8] Build Java services'
+    Write-PackagingStep 3 8 '打包三个本地 Java 服务'
     Invoke-Step 'mvn' @('-B', '-ntp', '-f', 'sanye_server/pom.xml', '-pl', 'sanye-server-anime,sanye-server-search,sanye-server-favorite', '-am', 'package', '-DskipTests')
-    Write-Host '[4/8] Prepare bundled runtime'
+    Write-PackagingStep 4 8 '准备 Java、PostgreSQL 和固定数据运行时'
     Invoke-Step 'pnpm' @('desktop:prepare')
-    Write-Host '[5/8] Desktop regression tests'
+    Write-PackagingStep 5 8 '运行桌面回归测试'
     Invoke-Step 'pnpm' @('test:desktop')
-    Write-Host '[6/8] Build and verify application icon'
+    Write-PackagingStep 6 8 '生成应用并校验运行闭包与启动'
     Invoke-Step 'node' @('sanye_desktop/build-portable.cjs', $work)
     $source = Join-Path $work 'win-unpacked'
     $exe = Join-Path $source '三叶动漫.exe'
@@ -57,7 +69,7 @@ try {
         throw 'Portable executable was modified; it must stay byte-identical to the official Electron binary'
     }
     Copy-Item -LiteralPath (Join-Path $repo 'sanye_desktop/assets/icon.ico') -Destination (Join-Path $source 'icon.ico')
-    Write-Host 'Verify the packaged runtime does not borrow libraries from this build machine'
+    Write-Host '校验运行时没有借用构建机上的 Java、PostgreSQL 或 VC++ 库……'
     Invoke-Step 'node' @('sanye_desktop/verify-runtime-closure.cjs', $source)
     Invoke-Step 'node' @('sanye_tools/verify-icon.cjs', $exe)
     $env:ELECTRON_RUN_AS_NODE = '1'
@@ -79,7 +91,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '免安装使用说明.txt') -Destination $source
     Copy-Item -LiteralPath (Join-Path $repo 'sanye_desktop/启动三叶动漫.cmd') -Destination $source
     Invoke-Step 'node' @('sanye_desktop/artifact-manifest.mjs', $source)
-    Write-Host '[7/8] Compress and verify every archived file'
+    Write-PackagingStep 7 8 '压缩并逐文件校验'
     $name = "三叶动漫_免安装版_$buildId"
     $zip = Join-Path $output "$name.zip"
     $partial = "$zip.incomplete"
@@ -129,14 +141,25 @@ try {
     if ($exeProbe -eq 'blocked-by-policy') {
         $report.runtimeAcceptance = 'passed via same-version Electron loader (package EXE blocked by this machine''s application control policy)'
     }
-    [IO.File]::WriteAllText((Join-Path $output "$name.report.json"), ($report | ConvertTo-Json))
-    Write-Host "[8/8] Completed: $zip" -ForegroundColor Green
+    Write-PackagingJson (Join-Path $output "$name.report.json") $report
+    Write-PackagingStep 8 8 '打包完成'
     if ($PublishDesktop) { & (Join-Path $PSScriptRoot 'publish-desktop.ps1') -PackagePath $zip }
-    if (-not $NoOpen) { Start-Process explorer.exe -ArgumentList "`"$output`"" }
+    $openPath = if ($PublishDesktop) { [Environment]::GetFolderPath('Desktop') } else { $output }
+    Write-Host ''
+    Write-Host "压缩包：$zip" -ForegroundColor Green
+    Write-Host "SHA-256：$hash" -ForegroundColor Green
+    Write-Host "构建报告：$(Join-Path $output "$name.report.json")"
+    Write-Host "构建日志：$logPath"
+    if (-not $NoOpen) { Open-PackagingLocation $openPath }
+} catch {
+    Write-Host ''
+    Write-Host "Windows 免安装包打包失败：$($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "日志：$logPath" -ForegroundColor Yellow
+    throw
 } finally {
     $env:SANYE_DESKTOP_SEED_BUNDLE = $previousSeed
     $env:ELECTRON_RUN_AS_NODE = $previousNodeMode
-    if ($transcript) { Stop-Transcript | Out-Null }
+    if ($transcript) { Stop-PackagingLog }
     if ($lock) { $lock.Dispose() }
     Pop-Location
 }

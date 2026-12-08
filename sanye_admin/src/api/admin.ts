@@ -12,6 +12,9 @@ export interface AdminAnime {
   source: string
   status: AnimeStatus
   updated: string
+  language?: string
+  broadcastYear?: number
+  broadcastQuarter?: number
 }
 
 export interface AdminAnimeDetail {
@@ -28,6 +31,9 @@ export interface AdminAnimeDetail {
   source: string
   status: AnimeStatus
   updated: string
+  language?: string
+  broadcastYear?: number
+  broadcastQuarter?: number
 }
 
 export interface AnimeDraftBody {
@@ -40,6 +46,9 @@ export interface AnimeDraftBody {
   updateText?: string
   sourceUrl?: string
   coverUrl?: string
+  language?: string
+  broadcastYear?: string
+  broadcastQuarter?: string
 }
 
 export interface AnimeUrlImportResult {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import SubscriptionManager from '../components/subscriptionManager.vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { favoriteApi, type ContinueWatchingItem, type FavoriteItem, type HistoryItem } from '@/api/favorite'
 import { resolveAssetUrl } from '@/api/http'
@@ -8,6 +8,14 @@ import { useAuthStore } from '@/stores/auth'
 import { animeCatalogMap, isSupportedAnimeId } from '@/data/animeCatalog'
 import { bundledCover, handleCoverFallback, placeholderCover } from '@/data/coverFallback'
 import { desktopMode } from '@/desktop'
+import { readExternalWatchHistory, externalWatchLocation, removeExternalWatchHistory, exportExternalWatchHistory, importExternalWatchHistory } from '@/video/externalWatchHistory'
+import {
+  continueWatchingLabel,
+  continueWatchingPath,
+  continueWatchingPercent,
+  continueWatchingRemaining,
+  continueWatchingTitle,
+} from '@/video/continueWatching'
 
 interface ShelfEntry {
   id: string
@@ -25,6 +33,48 @@ const auth = useAuthStore()
 const favorites = ref<ShelfEntry[]>([])
 const history = ref<ShelfEntry[]>([])
 const continueWatching = ref<ContinueWatchingItem[]>([])
+const externalHistory = ref(readExternalWatchHistory())
+const externalHistoryError = ref('')
+const externalHistoryNotice = ref('')
+const historyMutationPending = ref(false)
+const historyBackupInput = ref<HTMLInputElement | null>(null)
+function reloadExternalHistory() { externalHistory.value = readExternalWatchHistory() }
+window.addEventListener('storage', reloadExternalHistory)
+onBeforeUnmount(() => window.removeEventListener('storage', reloadExternalHistory))
+function downloadHistoryBackup() {
+  externalHistoryError.value = ''
+  try {
+    const url = URL.createObjectURL(new Blob([exportExternalWatchHistory()], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url; link.download = 'sanye_external_history.json'; link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    externalHistoryNotice.value = '已导出本机观看记录及来源地址，请妥善保管备份。'
+  } catch (error) { externalHistoryError.value = error instanceof Error ? error.message : '备份导出失败，请检查浏览器下载权限。' }
+}
+async function importHistoryBackup(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  if (historyMutationPending.value) { input.value = ''; return }
+  historyMutationPending.value = true
+  externalHistoryError.value = ''; externalHistoryNotice.value = ''
+  try {
+    if (file.size > 512 * 1024) throw new Error('备份文件不得超过 512 KiB')
+    const count = await importExternalWatchHistory(await file.text())
+    reloadExternalHistory()
+    externalHistoryNotice.value = `已合并 ${count} 条较新的观看记录。`
+  } catch (error) { externalHistoryError.value = error instanceof Error ? error.message : '备份导入失败，原记录未改变。' }
+  finally { input.value = ''; historyMutationPending.value = false }
+}
+async function deleteExternalHistory(key?: string) {
+  if (historyMutationPending.value) return
+  if (key === undefined && !window.confirm('清空本机全部外部观看记录？此操作不会删除来源订阅。')) return
+  historyMutationPending.value = true
+  try {
+    externalHistoryError.value = await removeExternalWatchHistory(key) ? '' : '记录未能删除，请检查浏览器存储权限后重试。'
+    externalHistory.value = readExternalWatchHistory()
+  } finally { historyMutationPending.value = false }
+}
 const loadingFavorites = ref(false)
 const loadingHistory = ref(false)
 const loadingContinueWatching = ref(true)
@@ -35,7 +85,6 @@ const historyExpanded = ref(false)
 const favoritesExpanded = ref(false)
 const favoritesRail = ref<HTMLElement | null>(null)
 const historyRail = ref<HTMLElement | null>(null)
-const continueRail = ref<HTMLElement | null>(null)
 
 /** 横向货架的左右滑动按钮：按当前可见宽度推进一屏，保留最后一屏的完整卡片。 */
 function scrollRail(rail: HTMLElement | null, direction: number): void {
@@ -107,7 +156,8 @@ async function loadContinueWatching() {
   try {
     // 接口结构异常（例如成功响应里没有数组）时不能把页面渲染带崩，按“没有进度”处理。
     const items = await favoriteApi.continueWatching(20)
-    continueWatching.value = Array.isArray(items) ? items : []
+    continueWatching.value = items.filter(item =>
+      Number.isFinite(item.animeId) && Number.isFinite(item.episodeId) && item.animeId > 0 && item.episodeId > 0)
   }
   catch { continueWatchingFailed.value = true; continueWatching.value = [] }
   finally { loadingContinueWatching.value = false }
@@ -136,25 +186,7 @@ const showHistoryAllAction = computed(() => history.value.length > 0)
 /** 收藏同样提供「查看全部 / 收起」。 */
 const showFavoritesAllAction = computed(() => favorites.value.length > 0)
 
-function progressLabel(item: ContinueWatchingItem) {
-  if (item.completed) return '已看完，可重新观看'
-  const percent = item.durationSeconds > 0 ? Math.min(100, Math.round(item.positionSeconds / item.durationSeconds * 100)) : 0
-  const episode = item.episodeTitle?.trim() || '上次观看'
-  return `${episode} · 已观看 ${percent}%`
-}
-
-function continueTitle(item: ContinueWatchingItem) {
-  return animeCatalogMap[String(item.animeId)]?.title ?? `作品 ${item.animeId}`
-}
-
-/**
- * 「继续观看」直达带播放器的作品详情页，并把已保存的进度交给播放器续播：
- * `episode` 选中原选集，`resume` + `t` 让播放器从记录的秒数继续播放。
- */
-function continueWatchingPath(item: ContinueWatchingItem): string {
-  const seconds = item.completed ? 0 : Math.max(0, Math.floor(item.positionSeconds))
-  return `/anime/${item.animeId}?episode=${item.episodeId}&resume=1&t=${seconds}`
-}
+const continueTitle = continueWatchingTitle
 
 onMounted(() => {
   void loadFavorites()
@@ -174,11 +206,31 @@ onMounted(() => {
       </div>
       <button v-if="!desktopMode && !auth.loggedIn" class="primary-button" type="button" @click="auth.loginRedirect()">登录</button>
     </section>
-    <section v-if="libraryEmpty" class="mine-library-panel">
+    <section v-if="loadingContinueWatching || continueWatchingFailed || continueWatching.length" class="mine-library-panel continue-watching-panel">
+      <div class="mine-library-heading">
+        <div><span class="eyebrow">接着上次的进度</span><h3>继续观看</h3></div>
+        <span class="mine-library-count">{{ continueWatching.length }} 条</span>
+      </div>
+      <div v-if="loadingContinueWatching" class="feed-skeleton"><span></span><span></span></div>
+      <div v-else-if="continueWatchingFailed" class="mine-library-empty"><p>观看进度加载失败，请重试。</p><button class="text-button" type="button" @click="void loadContinueWatching()">重试</button></div>
+      <div v-else class="mine-continue-grid">
+        <RouterLink v-for="item in continueWatching" :key="`${item.animeId}:${item.episodeId}`" class="mine-rail-card mine-continue-card" :to="continueWatchingPath(item)">
+          <img :src="continueCover(item.animeId)" :data-bundled-cover="bundledCover(continueTitle(item))" :alt="`${continueTitle(item)} 封面`" loading="lazy" decoding="async" @error="handleCoverFallback" />
+          <div class="mine-rail-copy">
+            <strong>{{ continueTitle(item) }}</strong>
+            <small>{{ continueWatchingLabel(item) }}</small>
+            <span class="mine-continue-remaining">{{ continueWatchingRemaining(item) }}</span>
+            <progress :value="item.positionSeconds" :max="Math.max(item.durationSeconds, 1)"></progress>
+            <span class="mine-continue-action">{{ item.completed ? '重新播放' : `继续播放 · ${continueWatchingPercent(item)}%` }} <b aria-hidden="true">→</b></span>
+          </div>
+        </RouterLink>
+      </div>
+    </section>
+    <section v-if="libraryEmpty && !externalHistory.length" class="mine-library-panel">
       <div class="mine-library-heading"><h3>收藏与观看记录</h3></div>
       <div class="mine-library-empty"><p>还没有收藏或观看记录。发现喜欢的作品后，可以收藏，也可以从这里接着上次的进度观看。</p><RouterLink class="text-button" to="/">去发现动漫</RouterLink></div>
     </section>
-    <div v-else class="mine-library-grid">
+    <div v-else-if="!libraryEmpty" class="mine-library-grid">
       <section class="mine-library-panel">
         <div class="mine-library-heading">
           <div><span class="eyebrow">已保存的作品</span><h3>收藏</h3></div>
@@ -232,30 +284,37 @@ onMounted(() => {
         <div v-else class="mine-library-empty"><span class="mine-library-icon" aria-hidden="true">◷</span><p>看过的动漫和作品详情会记录在这里。</p><RouterLink class="text-button" to="/">开始浏览 →</RouterLink></div>
       </section>
     </div>
-    <section v-if="!libraryEmpty" class="mine-library-panel continue-watching-panel">
+    <section v-if="externalHistory.length" class="mine-library-panel" aria-label="外部观看记录">
       <div class="mine-library-heading">
-        <div><span class="eyebrow">接着上次的进度</span><h3>继续观看</h3></div>
-        <div class="mine-rail-actions">
-          <span class="mine-library-count">{{ continueWatching.length }} 条</span>
-          <div v-if="continueWatching.length" class="mine-rail-nav">
-            <button type="button" aria-label="向左滑动继续观看" title="向左滑动" @click="scrollRail(continueRail, -1)">←</button>
-            <button type="button" aria-label="向右滑动继续观看" title="向右滑动" @click="scrollRail(continueRail, 1)">→</button>
-          </div>
-        </div>
+        <div><span class="eyebrow">仅保存在本机</span><h3>外部观看记录</h3></div>
+        <span class="mine-library-count">{{ externalHistory.length }} 条</span>
+        <button class="secondary-button" type="button" :disabled="historyMutationPending" @click="deleteExternalHistory()">清空外部记录</button>
       </div>
-      <div v-if="loadingContinueWatching" class="feed-skeleton"><span></span><span></span></div>
-      <div v-else-if="continueWatchingFailed" class="mine-library-empty"><p>观看进度加载失败，请重试。</p><button class="text-button" type="button" @click="void loadContinueWatching()">重试</button></div>
-      <div v-else-if="continueWatching.length" ref="continueRail" class="mine-rail mine-rail-continue">
-        <RouterLink v-for="item in continueWatching" :key="`${item.animeId}:${item.episodeId}`" class="mine-rail-card mine-continue-card" :to="continueWatchingPath(item)">
-          <img :src="continueCover(item.animeId)" :data-bundled-cover="bundledCover(continueTitle(item))" :alt="`${continueTitle(item)} 封面`" loading="lazy" decoding="async" @error="handleCoverFallback" />
+      <div class="mine-rail mine-rail-continue">
+        <div v-for="item in externalHistory" :key="item.key" class="mine-rail-card mine-continue-card">
+        <RouterLink :to="externalWatchLocation(item)">
+          <img :src="item.coverUrl || placeholderCover" :alt="`${item.title} 封面`" loading="lazy" decoding="async" @error="handleCoverFallback" />
           <div class="mine-rail-copy">
-            <strong>{{ continueTitle(item) }}</strong>
-            <small>{{ progressLabel(item) }}</small>
+            <strong>{{ item.title }}</strong>
+            <small>{{ item.episodeTitle }} · {{ item.completed ? '已看完' : `已观看 ${Math.floor(item.positionSeconds / 60)} 分钟` }}</small>
             <progress :value="item.positionSeconds" :max="Math.max(item.durationSeconds, 1)"></progress>
           </div>
         </RouterLink>
+        <button class="secondary-button" type="button" :disabled="historyMutationPending" :aria-label="`删除 ${item.title} 的外部观看记录`" @click="deleteExternalHistory(item.key)">删除记录</button>
+        </div>
       </div>
-      <div v-else class="mine-library-empty"><span class="mine-library-icon" aria-hidden="true">▶</span><p>开始播放后，会在这里保留你的观看进度。</p></div>
+    </section>
+    <section class="mine-library-panel" aria-label="外部观看记录备份">
+      <div class="mine-library-heading"><h3>观看记录备份</h3></div>
+      <p>备份与恢复本机外部观看记录，不包含订阅规则。较旧的记录不会覆盖较新的进度。</p>
+      <div class="mine-rail-actions">
+        <button class="secondary-button" type="button" :disabled="!externalHistory.length" @click="downloadHistoryBackup">导出观看记录</button>
+        <button class="secondary-button" type="button" :disabled="historyMutationPending" @click="historyBackupInput?.click()">导入观看记录</button>
+        <input ref="historyBackupInput" type="file" accept=".json,application/json" aria-label="观看记录备份文件" hidden @change="importHistoryBackup" />
+      </div>
+      <p v-if="externalHistoryNotice" role="status">{{ externalHistoryNotice }}</p>
+      <p v-if="historyMutationPending" role="status">正在保存观看记录变更…</p>
+      <p v-if="externalHistoryError" role="alert">{{ externalHistoryError }}</p>
     </section>
     <section aria-label="个人设置">
       <div class="section-heading"><h3>设置</h3></div>

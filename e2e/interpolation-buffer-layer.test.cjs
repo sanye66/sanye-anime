@@ -14,6 +14,8 @@ const path = require('node:path')
 
 const origin = process.env.SANYE_FRONTEND_URL || 'http://127.0.0.1:5173'
 const output = path.resolve(__dirname, '../sanye_deploy/.local/interpolation-buffer-layer')
+/** 外部预览按现行安全策略必须使用 HTTPS；用 route 在测试内提供本地夹具。 */
+const mediaOrigin = 'https://quality.sanye.test'
 const fixturePath = path.join(output, 'source.mp4')
 const hlsDirectory = path.join(output, 'hls')
 const masterPath = path.join(hlsDirectory, 'master.m3u8')
@@ -74,13 +76,20 @@ test('a brief buffer gap keeps the interpolated layer instead of revealing the s
         return route.fulfill({ json: { code: 0, message: 'ok', data: {
           title: '缓冲层观测', originalTitle: '', type: '电影', tags: [],
           episodes: [{ id: 902, episodeNo: 1, title: '测试片段',
-            playbackUrl: `${origin}/buffer-fixture/source.mp4`, mimeType: 'video/mp4' }],
+            playbackUrl: `${mediaOrigin}/buffer-fixture/high.m3u8`, mimeType: 'application/vnd.apple.mpegurl' }],
         } } })
       }
       return route.fulfill({ status: 503, body: '' })
     })
-    await page.route('**/buffer-fixture/*', route => route.fulfill({ path: fixturePath, contentType: 'video/mp4' }))
-    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${origin}/buffer-fixture/source.mp4`)}`)
+    await page.route(`${mediaOrigin}/buffer-fixture/*`, route => {
+      const name = path.basename(new URL(route.request().url()).pathname)
+      return route.fulfill({
+        path: path.join(hlsDirectory, name),
+        contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
+        headers: { 'Cache-Control': 'no-store' },
+      })
+    })
+    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${mediaOrigin}/buffer-fixture/high.m3u8`)}`)
     await page.waitForFunction(() => {
       const video = document.querySelector('video')
       return video && video.readyState >= 3 && video.currentTime > 0.4
@@ -163,18 +172,18 @@ test('a quality-level switch keeps the interpolated layer instead of resetting i
         return route.fulfill({ json: { code: 0, message: 'ok', data: {
           title: '清晰度切换观测', originalTitle: '', type: '电影', tags: [],
           episodes: [{ id: 903, episodeNo: 1, title: '测试片段',
-            playbackUrl: `${origin}/level-fixture/master.m3u8`, mimeType: 'application/vnd.apple.mpegurl' }],
+            playbackUrl: `${mediaOrigin}/level-fixture/master.m3u8`, mimeType: 'application/vnd.apple.mpegurl' }],
         } } })
       }
       return route.fulfill({ status: 503, body: '' })
     })
-    await page.route('**/level-fixture/*', route => {
+    await page.route(`${mediaOrigin}/level-fixture/*`, route => {
       const name = path.basename(new URL(route.request().url()).pathname)
       return route.fulfill({ path: path.join(hlsDirectory, name),
         contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
         headers: { 'Cache-Control': 'no-store' } })
     })
-    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${origin}/level-fixture/master.m3u8`)}`)
+    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${mediaOrigin}/level-fixture/master.m3u8`)}`)
     await page.waitForFunction(() => {
       const video = document.querySelector('video')
       return video && video.readyState >= 3 && video.currentTime > 0.4

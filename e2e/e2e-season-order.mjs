@@ -2,6 +2,7 @@ import { chromium } from 'playwright'
 
 const BASE = process.env.BASE ?? 'http://localhost:5173'
 const expectedTitles = [
+  '你的名字',
   '无职转生 · 第一季',
   '无职转生 · 第二季',
   '无职转生 · 第二季 Part.2',
@@ -33,12 +34,12 @@ async function assertOrder(page, route, selector, label) {
   await page.goto(`${BASE}${route}`, { waitUntil: 'domcontentloaded', timeout: 20_000 })
   await page.locator(selector).first().waitFor({ timeout: 10_000 })
   const titles = (await page.locator(selector).allTextContents()).map((title) => title.trim())
-  const actual = titles.join(',')
+  const actual = titles.slice(0, expectedTitles.length).join(',')
   const expected = expectedTitles.join(',')
   if (actual !== expected) {
     throw new Error(`${label}季度顺序错误：${actual}`)
   }
-  console.log(`PASS ${label}季度顺序：${titles.join(' -> ')}`)
+  console.log(`PASS ${label}季度顺序：${titles.slice(0, expectedTitles.length).join(' -> ')}`)
 }
 
 const browser = await chromium.launch()
