@@ -42,8 +42,8 @@ function toShelfCard(card: AnimeCard, index: number): ShelfCard {
     slug: String(card.id),
     title: local?.title ?? card.title,
     meta: card.updateText ?? card.type,
-    // 缺封面时用通用占位图，不能借用其他作品的封面冒充。
-    cover: resolveAssetUrl(local?.cover) ?? resolveAssetUrl(card.coverUrl && !card.coverUrl.includes('anime-placeholder') ? card.coverUrl : undefined) ?? placeholderCover,
+    // 随包封面由前端提供，只有服务端返回的封面地址需要网关解析。
+    cover: local?.cover ?? resolveAssetUrl(card.coverUrl && !card.coverUrl.includes('anime-placeholder') ? card.coverUrl : undefined) ?? placeholderCover,
     tone: tones[index % tones.length],
     episode: card.status,
     tag: card.score !== undefined ? `★ ${card.score}` : undefined,
