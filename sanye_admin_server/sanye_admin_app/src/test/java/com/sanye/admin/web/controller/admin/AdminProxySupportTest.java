@@ -11,12 +11,13 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 
 class AdminProxySupportTest {
 
     @Test
-    void downstreamMapsAreCopiedWithoutLeakingNonStringJsonKeys() {
+    void downstreamMapsKeepStringKeysAndRejectNonObjects() {
         AdminDashboardController controller = new AdminDashboardController(
                 "http://anime", "http://feedback", "http://ai", "token", mock(JdbcTemplate.class));
         Map<Object, Object> source = new LinkedHashMap<>();
@@ -26,7 +27,8 @@ class AdminProxySupportTest {
         Map<String, Object> copied = ReflectionTestUtils.invokeMethod(controller, "objectMap", source);
 
         assertEquals(Map.of("status", "已发布"), copied);
-        assertEquals(Map.of(), ReflectionTestUtils.invokeMethod(controller, "objectMap", "invalid"));
+        assertThrows(IllegalStateException.class,
+                () -> ReflectionTestUtils.invokeMethod(controller, "objectMap", "invalid"));
     }
 
     @Test

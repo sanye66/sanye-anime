@@ -1,0 +1,21 @@
+route:
+  receiver: unclassified
+  group_by: ['alertname', 'job', 'instance']
+  group_wait: 15s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - receiver: critical
+      matchers:
+        - severity="critical"
+      group_wait: 5s
+      repeat_interval: 1h
+    - receiver: warning
+      matchers:
+        - severity="warning"
+
+# 隔离配置只验证分组和路由。接收器在受控配置中单独配置通知目标。
+receivers:
+  - name: critical
+  - name: warning
+  - name: unclassified

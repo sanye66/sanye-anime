@@ -1,16 +1,34 @@
 -- sanye_anime Quartz PostgreSQL 初始化脚本。
 -- 来源：RuoYi-Vue Quartz 表结构，已完成 PostgreSQL 方言和 sanye_ 前缀适配。
-DROP TABLE IF EXISTS sanye_qrtz_fired_triggers;
-DROP TABLE IF EXISTS sanye_qrtz_paused_trigger_grps;
-DROP TABLE IF EXISTS sanye_qrtz_scheduler_state;
-DROP TABLE IF EXISTS sanye_qrtz_locks;
-DROP TABLE IF EXISTS sanye_qrtz_simple_triggers;
-DROP TABLE IF EXISTS sanye_qrtz_simprop_triggers;
-DROP TABLE IF EXISTS sanye_qrtz_cron_triggers;
-DROP TABLE IF EXISTS sanye_qrtz_blob_triggers;
-DROP TABLE IF EXISTS sanye_qrtz_triggers;
-DROP TABLE IF EXISTS sanye_qrtz_job_details;
-DROP TABLE IF EXISTS sanye_qrtz_calendars;
+
+-- 仅初始化尚未建表的组件。非空残缺结构需单独修复，避免覆盖已有数据。
+do $bootstrap$
+declare
+    expected_tables text[] := array[
+        'sanye_qrtz_fired_triggers', 'sanye_qrtz_paused_trigger_grps', 'sanye_qrtz_scheduler_state',
+        'sanye_qrtz_locks', 'sanye_qrtz_simple_triggers', 'sanye_qrtz_simprop_triggers',
+        'sanye_qrtz_cron_triggers', 'sanye_qrtz_blob_triggers', 'sanye_qrtz_triggers',
+        'sanye_qrtz_job_details', 'sanye_qrtz_calendars'
+    ];
+    missing_tables text[];
+begin
+    perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('sanye_admin_bootstrap'));
+    perform pg_catalog.set_config('search_path', 'pg_catalog,public', true);
+    if exists (
+        select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public' and c.relname = any(expected_tables) and c.relkind not in ('r', 'p')
+    ) then
+        raise exception 'Quartz 初始化遇到同名非表对象，请检查 public schema';
+    end if;
+    select array(select name from unnest(expected_tables) as name
+                 where to_regclass('public.' || name) is null) into missing_tables;
+    if cardinality(missing_tables) = 0 then
+        return;
+    end if;
+    if cardinality(missing_tables) <> cardinality(expected_tables) then
+        raise exception 'Quartz 表结构不完整，缺少 %，请按缺表情况进行恢复', array_to_string(missing_tables, ', ');
+    end if;
+    perform pg_catalog.set_config('search_path', 'public', true);
 
 -- ----------------------------
 -- 1、存储每一个已配置的 jobDetail 的详细信息
@@ -172,5 +190,5 @@ create table sanye_qrtz_simprop_triggers (
     primary key (sched_name, trigger_name, trigger_group),
     foreign key (sched_name, trigger_name, trigger_group) references sanye_qrtz_triggers(sched_name, trigger_name, trigger_group)
 );
-
-commit;
+end;
+$bootstrap$;

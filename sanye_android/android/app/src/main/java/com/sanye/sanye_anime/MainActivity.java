@@ -15,6 +15,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SanyeBackupFilesPlugin.class);
         registerPlugin(SanyeDownloadPlugin.class);
         registerPlugin(SanyeCoverPlugin.class);
+        registerPlugin(SanyeFeedbackPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

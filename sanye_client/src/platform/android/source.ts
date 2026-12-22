@@ -367,10 +367,11 @@ export const androidSource = {
     return preview
     } catch (cause) { completeMeasure('failed'); throw cause }
   },
-  async resolve(sourceUrl: string, context?: SourceContext) {
+  async resolve(sourceUrl: string, context?: SourceContext, { refresh = false } = {}) {
     const content = context?.content ?? sourceContent(sourceUrl)
     if (!content) return null
     const key = `${scopeGeneration}\u0000${sourceCacheKey(sourceUrl, { ...context, content })}`
+    if (refresh) resolvedEpisodes.delete(key)
     const cached = resolvedEpisodes.get(key)
     if (cached && cached.expires > Date.now()) return cached.result
     const existing = pendingResolves.get(key)

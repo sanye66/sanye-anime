@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { searchApi, searchAllSavedSubscriptions, type ExternalSearchHit, type AggregateSourceStatus } from '@/api/search'
-import { animeApi } from '@/api/anime'
 import { requestExternalPreview } from '@/api/externalPreview'
 import { isAbortError, resolveAssetUrl } from '@/api/http'
 import { animeCatalogMap } from '@/data/animeCatalog'
@@ -19,14 +18,13 @@ const keyword = ref(String(route.query.keyword ?? ''))
 const chips = ['全部', '原创动画', '电视动画', '剧场版', '网络动画'] as const
 const chip = computed(() => !activeSubscription() && chips.includes(route.query.type as typeof chips[number]) ? String(route.query.type) : '全部')
 const externalResults = ref<ExternalSearchHit[]>([])
+const resultsPanel = ref<HTMLElement | null>(null)
 const aggregate = computed(() => route.query.scope === 'saved')
 const sourceStatuses = ref<AggregateSourceStatus[]>([])
 const externalLoading = ref(false)
 const externalSupplementLoading = ref(false)
 const externalError = ref(false)
 const externalNotice = ref('')
-const importingUrl = ref('')
-const importError = ref('')
 let externalController: AbortController | null = null
 let previewPrefetchController: AbortController | null = null
 let previewPrefetchIdle: number | null = null
@@ -266,13 +264,16 @@ async function loadExternal(queryText: string): Promise<void> {
       return result
     }),
     completeRequest.then((result) => {
-      if (externalController === controller && !controller.signal.aborted && result.value) {
-        // 较慢的完整搜索没有结果时，不清掉已找到的优先来源。
-        completeDisplayed = result.value.length > 0
-        if (completeDisplayed) {
-          externalResults.value = result.value
-          warmExternalPreviews(result.value)
-        }
+      // 空响应要等优先来源结束，避免先显示无结果并允许重复提交。
+      if (externalController === controller && !controller.signal.aborted && result.value?.length) {
+        completeDisplayed = true
+        const focused = document.activeElement
+        const focusedResult = resultsPanel.value?.contains(focused) && focused?.closest('.external-result-row')
+        externalResults.value = result.value
+        if (focusedResult) void nextTick(() => {
+          if (!focused?.isConnected && document.activeElement === document.body) resultsPanel.value?.focus()
+        })
+        warmExternalPreviews(result.value)
         externalLoading.value = false
         externalSupplementLoading.value = false
       }
@@ -384,21 +385,6 @@ function handleCoverError(event: Event): void {
   degradeCover(image)
 }
 
-/** 将外部候选导入系统后跳转到作品详情页播放。 */
-async function importAndOpen(hit: ExternalSearchHit): Promise<void> {
-  if (importingUrl.value) return
-  importingUrl.value = hit.sourceUrl
-  importError.value = ''
-  try {
-    const result = await animeApi.importUrlFallback(hit.sourceUrl)
-    await router.push(`/anime/${result.anime.id}`)
-  } catch (cause) {
-    importError.value = `《${hit.title}》添加失败，请重试。`
-  } finally {
-    importingUrl.value = ''
-  }
-}
-
 onBeforeUnmount(() => {
   externalController?.abort()
   cancelPreviewPrefetchIdle()
@@ -443,7 +429,7 @@ void load()
       </div>
     </section>
 
-    <section class="search-results" :aria-busy="externalLoading">
+    <section ref="resultsPanel" class="search-results" aria-label="搜索结果" tabindex="-1" :aria-busy="externalLoading">
       <div v-if="aggregate" role="status" aria-label="来源搜索状态">
         <p v-if="!sourceStatuses.length && !externalLoading" class="muted">暂无可搜索的已保存来源，请先添加订阅。</p>
         <p v-for="source in sourceStatuses" :key="`${source.subscriptionUrl}:${source.sourceIndex}`" class="muted">{{ source.sourceName }}：{{ ({ queued: '等待搜索', loading: '正在搜索', success: `找到 ${source.count} 条`, empty: '没有匹配', error: '搜索失败，可重试', invalid: '规则或接口契约不兼容', timeout: '搜索超时，可重试', cancelled: '已取消' })[source.status] }}</p>
@@ -502,20 +488,21 @@ void load()
             >
               <option v-for="(source, sourceIndex) in anime.variants" :key="`${source.subscriptionUrl}:${source.sourceIndex}:${source.sourceUrl}`" :value="sourceIndex">{{ source.sourceName || `来源 ${sourceIndex + 1}` }}</option>
             </select>
-            <button
-              v-if="anime.sourceIndex === undefined"
-              class="primary-button"
-              type="button"
-              :disabled="Boolean(importingUrl)"
-              @click="void importAndOpen(anime)"
-            >{{ importingUrl === anime.sourceUrl ? '导入中…' : '导入观看' }}</button>
+            <RouterLink
+              v-if="!desktopMode && anime.kind !== 'resource' && anime.sourceIndex === undefined"
+              class="secondary-button"
+              :to="{ name: 'importRequest', query: { sourceUrl: anime.sourceUrl } }"
+            >申请导入</RouterLink>
           </span>
         </article>
       </div>
 
-      <p v-if="importError" class="search-import-error" role="alert">{{ importError }}</p>
       <p v-if="externalSupplementLoading && !externalLoading && filteredExternalResults.length" class="muted" role="status">正在查找更多来源…</p>
-      <p v-if="externalError && filteredBundledResults.length" class="muted" role="status">在线来源暂不可用，随包线路仍可查看。</p>
+      <div v-if="externalError && filteredBundledResults.length && !aggregate" class="feed-error">
+        <span role="status">在线来源暂不可用，随包线路仍可查看。</span>
+        <RouterLink v-if="subscriptionState.sourceSelectionRequired" class="text-button" to="/mine">选择来源</RouterLink>
+        <button v-else type="button" class="text-button" @click="loadExternal(query)">重试在线来源</button>
+      </div>
 
       <div v-if="externalError && !filteredBundledResults.length" class="empty-state">
         <h3>{{ !aggregate && subscriptionState.sourceSelectionRequired ? '请重新选择来源' : '搜索失败' }}</h3>
@@ -536,5 +523,6 @@ void load()
 .search-scope { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: 12px; margin-top: 16px; color: var(--sanye-muted, #91a0ae); }
 .search-scope select { flex: 1 1 180px; min-width: 0; min-height: 44px; max-width: 100%; padding: 8px 12px; border: 1px solid var(--sanye-line, #334252); border-radius: 8px; background: var(--client-surface, #101923); color: var(--sanye-ink, #edf4fb); font: inherit; }
 .search-scope select:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.search-results:focus-visible { outline: 2px solid #899565; outline-offset: 3px; }
 .source-choice { min-height: 40px; max-width: 150px; padding: 6px 10px; border: 1px solid var(--sanye-line, #334252); border-radius: 8px; background: var(--client-surface, #101923); color: var(--sanye-ink, #edf4fb); font: inherit; }
 </style>

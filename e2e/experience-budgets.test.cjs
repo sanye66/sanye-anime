@@ -53,12 +53,31 @@ test('受控搜索和真实本地媒体的冷热路径记录 P95 与全部样本
       const started = performance.now()
       try {
         await page.goto(`${origin}/anime/999`, { waitUntil: 'domcontentloaded' })
-        await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2, null, { timeout: 5000 })
         const video = page.locator('video')
-        await video.evaluate(element => { element.muted = true; return element.play() })
-        await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0, null, { timeout: 1000 })
-        startup.push(performance.now() - started)
+        await video.evaluate(element => new Promise((resolve, reject) => {
+          element.muted = true
+          // 普通直链只预加载元数据，发起播放后浏览器才保证拉取画面。
+          const timer = setTimeout(() => {
+            element.cancelVideoFrameCallback(frame)
+            reject(new Error('播放后 5 秒内未提交首帧'))
+          }, 5000)
+          const frame = element.requestVideoFrameCallback(() => {
+            clearTimeout(timer)
+            resolve()
+          })
+          element.play().catch(error => {
+            clearTimeout(timer)
+            element.cancelVideoFrameCallback(frame)
+            reject(error)
+          })
+        }), undefined, { timeout: 5000 })
+        const firstFrameMs = performance.now() - started
+        await page.waitForFunction(() => {
+          const video = document.querySelector('video')
+          return video && video.readyState >= 2 && video.currentTime > 0
+        }, null, { timeout: 5000 })
         assert.equal(await video.evaluate(element => element.error), null)
+        startup.push(firstFrameMs)
       } catch (error) { failures.push({ phase: 'startup', sample, error: error.message }); throw error }
     }
     assert.ok(percentile(cold, 0.95) <= 3000, '受控冷搜索 P95 超过3秒')

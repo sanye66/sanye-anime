@@ -1,13 +1,14 @@
-import { readFile, stat } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
 import { resolve } from 'node:path'
 
 const KIB = 1024
-const budgets = [
+const webBudgets = [
   { name: 'client', directory: 'sanye_client/dist', gzipKiB: 75 },
   { name: 'admin', directory: 'sanye_admin/dist', gzipKiB: 220 },
   { name: 'pet', directory: 'sanye_pet/dist/renderer', gzipKiB: 70 },
 ]
+const androidBudget = { name: 'android', directory: 'sanye_client/dist-android', gzipKiB: 135 }
 
 function entryAssets(html) {
   const paths = new Set()
@@ -24,16 +25,18 @@ async function measureEntry(directory) {
   let rawBytes = 0
   let gzipBytes = 0
   const assets = entryAssets(html)
+  if (!assets.length) throw new Error(`未找到入口资源：${absoluteDirectory}`)
   for (const asset of assets) {
     const path = resolve(absoluteDirectory, asset.replace(/^\//, ''))
     const content = await readFile(path)
-    rawBytes += (await stat(path)).size
+    rawBytes += content.byteLength
     gzipBytes += gzipSync(content).byteLength
   }
   return { assets, rawBytes, gzipBytes }
 }
 
 let failed = false
+const budgets = process.argv.includes('--android') ? [androidBudget] : webBudgets
 console.log('Frontend entry bundle budgets:')
 for (const budget of budgets) {
   const result = await measureEntry(budget.directory)

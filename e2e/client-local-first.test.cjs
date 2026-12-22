@@ -1,6 +1,8 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { chromium } = require('playwright')
+const fs = require('node:fs/promises')
+const path = require('node:path')
 
 const origin = process.env.SANYE_FRONTEND_URL || 'http://127.0.0.1:5173'
 
@@ -30,6 +32,58 @@ test('远端接口未返回时首页和片库仍立即显示随包目录', { tim
   }
 })
 
+test('首页重试期间保留键盘焦点与目录，连续失败可重试且恢复后焦点进入目录', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch()
+  let releaseRetry
+  const heldRetry = new Promise(resolve => { releaseRetry = resolve })
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 640 } })
+    let attempts = 0
+    await page.route('**/api/v1/**', async route => {
+      if (new URL(route.request().url()).pathname.endsWith('/home')) {
+        attempts++
+        if (attempts === 2) await heldRetry
+        if (attempts <= 2) return route.fulfill({ status: 503, json: { code: 5002 } })
+        return route.fulfill({ json: { code: 0, data: { sections: [] } } })
+      }
+      return route.fulfill({ json: { code: 0, data: null } })
+    })
+    await page.goto(origin)
+    const recent = page.locator('.recent-section')
+    const retry = recent.getByRole('button', { name: '重试', exact: true })
+    await retry.focus()
+    await page.keyboard.press('Enter')
+    const pending = recent.getByRole('button', { name: '重试中…', exact: true })
+    await pending.waitFor({ timeout: 2000 })
+    assert.equal(await pending.getAttribute('aria-disabled'), 'true')
+    assert.equal(await pending.evaluate(node => node === document.activeElement), true)
+    assert.equal(await recent.locator('.anime-cover-card').count(), 6)
+    const notice = recent.locator('.feed-error')
+    const output = path.resolve(__dirname, '../sanye_deploy/.local/client-page-experience')
+    await fs.mkdir(output, { recursive: true })
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate(theme => { document.documentElement.dataset.sanyeTheme = theme }, theme)
+      assert.ok(await notice.evaluate(node => node.scrollWidth <= node.clientWidth))
+      assert.ok(await pending.evaluate(node => node.getBoundingClientRect().height >= 44))
+      await notice.screenshot({ path: path.join(output, `home-retry-${theme}.png`) })
+    }
+    await page.keyboard.press('Enter')
+    releaseRetry()
+    await retry.waitFor()
+    assert.equal(await retry.evaluate(node => node === document.activeElement), true)
+    assert.equal(attempts, 2)
+    await page.keyboard.press('Enter')
+    await retry.waitFor({ state: 'hidden' })
+    const heading = recent.getByRole('heading', { name: '最近更新' })
+    await page.waitForFunction(() => document.activeElement?.textContent === '最近更新')
+    assert.equal(await heading.evaluate(node => node === document.activeElement), true)
+    assert.equal(attempts, 3)
+  } finally {
+    releaseRetry()
+    await browser.close()
+  }
+})
+
 test('搜索先展示随包作品和线路，外部来源在后台补充', { timeout: 15000 }, async () => {
   const browser = await chromium.launch({ headless: true })
   try {
@@ -49,6 +103,42 @@ test('搜索先展示随包作品和线路，外部来源在后台补充', { tim
   } finally {
     await browser.close()
   }
+})
+
+test('在线搜索断开后保留随包线路，重试期间仍可操作并补齐结果', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch({ headless: true })
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+    let offline = true
+    let retryRequests = 0
+    await page.route('**/api/v1/**', async route => {
+      if (!new URL(route.request().url()).pathname.endsWith('/search/external')) {
+        return route.fulfill({ json: { code: 0, data: [] } })
+      }
+      if (offline) return route.abort('internetdisconnected')
+      retryRequests++
+      await delayed
+      return route.fulfill({ json: { code: 0, data: [{ title: '重新连线的候选', sourceUrl: 'https://example.org/title/1', type: '剧场版' }] } })
+    })
+    await page.goto(`${origin}/search?keyword=${encodeURIComponent('你的名字')}`)
+    const local = page.locator('.bundled-result-row').getByRole('link', { name: /站内观看/ }).first()
+    const retry = page.getByRole('button', { name: '重试在线来源' })
+    await retry.waitFor()
+    await local.waitFor()
+    offline = false
+    const requested = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/search/external'))
+    await retry.click()
+    await requested
+    await page.getByRole('status').filter({ hasText: '站内线路已显示，正在补充在线来源' }).waitFor()
+    assert.equal(await local.getAttribute('href'), '/anime/127')
+    assert.ok(retryRequests > 0)
+    release()
+    await page.getByText('重新连线的候选', { exact: true }).waitFor()
+    assert.equal(await retry.count(), 0)
+    assert.equal(await local.isVisible(), true)
+  } finally { release(); await browser.close() }
 })
 
 test('随包搜索统一阿拉伯数字、中文季和罗马数字季写法', { timeout: 15000 }, async () => {

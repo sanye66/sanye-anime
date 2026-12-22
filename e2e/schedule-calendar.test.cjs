@@ -10,7 +10,20 @@ const compiled = ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../
 }).outputText
 const moduleObject = { exports: {} }
 vm.runInNewContext(compiled, { module: moduleObject, exports: moduleObject.exports, Date, Intl, TextEncoder })
-const { buildScheduleCalendar, nextWeeklyStart } = moduleObject.exports
+const { buildScheduleCalendar, nextWeeklyStart, planSystemReminder } = moduleObject.exports
+
+test('系统提醒保留十五分钟提前量，临近更新时仍有可用的触发时间', () => {
+  const day = 2
+  const normal = new Date(2026, 10, 4, 20, 30, 0)
+  const close = new Date(2026, 10, 4, 20, 50, 0)
+  const tooLate = new Date(2026, 10, 4, 20, 59, 30)
+  assert.equal(planSystemReminder(day, '21:00', normal).triggerAt, new Date(2026, 10, 4, 20, 45).getTime())
+  assert.equal(planSystemReminder(day, '21:00', normal).shortened, false)
+  assert.equal(planSystemReminder(day, '21:00', close).triggerAt, close.getTime() + 35_000)
+  assert.equal(planSystemReminder(day, '21:00', close).shortened, true)
+  assert.equal(planSystemReminder(day, '21:00', tooLate), null)
+  assert.equal(planSystemReminder(day, '未知', normal), null)
+})
 
 test('排期标记生成带本地时区换算和提前提醒的标准日历', () => {
   const now = new Date(2026, 10, 4, 10, 0, 0)

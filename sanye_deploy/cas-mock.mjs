@@ -11,7 +11,7 @@ const USER = process.env.CAS_MOCK_USER ?? 'sanye-user'
 const tickets = new Map() // ticket -> { user, service, used }
 const LOG_FILE = path.join(os.tmpdir(), 'cas-mock-request.log')
 
-// 记录 CAS Mock 请求，便于核对 ticket 一次性校验和 service 参数。
+// 记录一次性校验结果。
 function log(line) {
   fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} ${line}\n`)
 }
@@ -76,12 +76,13 @@ const server = http.createServer((req, res) => {
     const ticket = url.searchParams.get('ticket')
     const service = url.searchParams.get('service')
     const record = ticket ? tickets.get(ticket) : undefined
-    log(`validate ticket=${ticket} service=${service} record=${record ? JSON.stringify(record) : 'none'}`)
     if (!record || record.used || (service && record.service !== service)) {
+      log('validate result=rejected')
       return send(res, 200, 'text/xml; charset=utf-8',
         '<cas:serviceResponse xmlns:cas="http://www.yale.edu/tp/cas"><cas:authenticationFailure code="INVALID_TICKET">ticket 无效或已使用</cas:authenticationFailure></cas:serviceResponse>')
     }
     record.used = true
+    log('validate result=accepted')
     return send(res, 200, 'text/xml; charset=utf-8',
       `<cas:serviceResponse xmlns:cas="http://www.yale.edu/tp/cas"><cas:authenticationSuccess><cas:user>${esc(record.user)}</cas:user></cas:authenticationSuccess></cas:serviceResponse>`)
   }

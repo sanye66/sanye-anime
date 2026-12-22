@@ -28,19 +28,27 @@ async function serveAndroid() {
   return { origin: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve)) }
 }
 
-async function installBridge(page, settings) {
-  await page.addInitScript(value => {
+async function installBridge(page, settings, { slowDownloadResume = false } = {}) {
+  await page.addInitScript(({ value, slowDownloadResume }) => {
     const methodNames = names => names.map(name => ({ name, rtype: 'promise' }))
+    if (slowDownloadResume) window.androidBridge = {}
     window.__settings = { ...value }
     window.Capacitor = {
       getPlatform: () => 'android',
       isNativePlatform: () => true,
-      isPluginAvailable: name => ['SanyeCatalog', 'SanyeSource', 'SanyeCover', 'SanyePlayer'].includes(name),
+      isPluginAvailable: name => ['SanyeCatalog', 'SanyeSource', 'SanyeCover', 'SanyePlayer'].includes(name)
+        || (slowDownloadResume && name === 'SanyeDownload'),
       PluginHeaders: [
         { name: 'SanyeCatalog', methods: methodNames(['list', 'listHistory', 'getSettings', 'setSettings', 'recordProgress', 'clearMediaCache']) },
         { name: 'SanyeSource', methods: methodNames(['search', 'preview']) },
+        ...(slowDownloadResume ? [{ name: 'SanyeDownload', methods: methodNames(['resume']) }] : []),
       ],
-      nativePromise: async (_plugin, method, options) => {
+      nativePromise: async (plugin, method, options) => {
+        if (plugin === 'SanyeDownload' && method === 'resume') {
+          window.__startupMarksAtDownloadResume = performance.getEntriesByType('mark').map(mark => mark.name)
+          await new Promise(resolve => { window.__releaseDownloadResume = resolve })
+          return { items: [], usedBytes: 0, maxStorageBytes: 1, maxFileBytes: 1 }
+        }
         if (method === 'list') return { items: [] }
         if (method === 'listHistory') return { items: [] }
         if (method === 'getSettings') return { settings: { ...window.__settings } }
@@ -54,7 +62,7 @@ async function installBridge(page, settings) {
         return { removed: 0 }
       },
     }
-  }, settings)
+  }, { value: settings, slowDownloadResume })
 }
 
 async function loadedModules(page) {
@@ -86,6 +94,29 @@ test('安卓启动只预热 HLS，默认关闭增强时不加载实时补帧模�
     await enabled.goto(app.origin)
     await enabled.waitForFunction(() => performance.getEntriesByType('resource')
       .some(entry => /\/assets\/realtimeInterpolation-[^/]+\.js(?:\?|$)/.test(entry.name)), null, { timeout: 6000 })
+  } finally {
+    await browser.close()
+    await app.close()
+  }
+})
+
+test('片库、历史和设置先就绪，慢下载队列恢复不挡住首页操作', { timeout: 30000 }, async () => {
+  const app = await serveAndroid()
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+    await installBridge(page, {
+      theme: 'dark', autoPlay: false, playbackRate: 1, qualityProfile: 'off', frameTarget: 'off', volume: 1,
+    }, { slowDownloadResume: true })
+    await page.goto(app.origin)
+    await page.waitForFunction(() => Boolean(window.__releaseDownloadResume), null, { timeout: 6000 })
+    const marks = await page.evaluate(() => window.__startupMarksAtDownloadResume)
+    for (const name of ['catalogSettled', 'historySettled', 'settingsSettled']) {
+      assert.ok(marks.includes(`sanye-android-${name}`), `开始恢复下载时 ${name} 应已结束`)
+    }
+    await page.getByRole('button', { name: '片库', exact: true }).click()
+    assert.equal(await page.getByText('正在读取本机片库…').count(), 0)
+    await page.evaluate(() => window.__releaseDownloadResume())
   } finally {
     await browser.close()
     await app.close()

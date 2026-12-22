@@ -10,6 +10,7 @@ test('local portable builds keep the official Electron executable bytes', () => 
   // Control blocks by hash on machines that enforce it. Leaving it untouched
   // keeps the reputation of the official Electron binary.
   assert.equal(portableConfig.win.signAndEditExecutable, false)
+  assert.equal(portableConfig.disableAsarIntegrity, true)
   assert.equal(portableConfig.forceCodeSigning, false)
   assert.equal(require('./package.json').build.win.icon, 'assets/icon.ico')
 })
@@ -47,6 +48,36 @@ test('portable packaging runs the dependency closure audit before delivery', () 
   assert.match(script, /sanye_desktop\/verify-runtime-closure\.cjs/)
   const workflow = require('node:fs').readFileSync(path.join(__dirname, '../.github/workflows/desktop-check.yml'), 'utf8')
   assert.match(workflow, /pnpm test:desktop/)
+})
+
+test('desktop packaging rejects staged assets and services from a different build', async t => {
+  const fs = require('node:fs/promises')
+  const { verifyPreparedBuild } = require('./verify-prepared-build.cjs')
+  const repo = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'sanye-build-check-'))
+  t.after(() => fs.rm(repo, { recursive: true, force: true }))
+  const runtime = path.join(repo, 'runtime')
+  const pairs = [
+    ['sanye_client/dist-desktop/index.html', 'client/index.html', '<script src="assets/app.js"></script>'],
+    ['sanye_client/dist-desktop/assets/app.js', 'client/assets/app.js', 'new frontend'],
+    ...['anime', 'search', 'favorite'].map(name => [
+      `sanye_server/sanye-server-${name}/target/sanye-server-${name}-0.1.0-SNAPSHOT.jar`,
+      `jars/${name}.jar`,
+      name,
+    ]),
+  ]
+  for (const [source, staged, content] of pairs) {
+    for (const file of [path.join(repo, source), path.join(runtime, staged)]) {
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      await fs.writeFile(file, content)
+    }
+  }
+  assert.equal((await verifyPreparedBuild(runtime, repo)).clientFiles, 2)
+  await fs.writeFile(path.join(runtime, 'client/assets/retired.js'), 'retired frontend chunk')
+  await assert.rejects(verifyPreparedBuild(runtime, repo), /client\/assets\/retired\.js/)
+  await fs.unlink(path.join(runtime, 'client/assets/retired.js'))
+  await fs.writeFile(path.join(runtime, 'client/assets/app.js'), 'old frontend')
+  await fs.writeFile(path.join(runtime, 'jars/search.jar'), 'old search')
+  await assert.rejects(verifyPreparedBuild(runtime, repo), /client\/assets\/app\.js.*jars\/search\.jar/)
 })
 
 test('NSIS copied security directory is cleared only when outside the generated file', () => {

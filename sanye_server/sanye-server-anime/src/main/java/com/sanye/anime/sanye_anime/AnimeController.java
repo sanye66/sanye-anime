@@ -3,18 +3,17 @@ package com.sanye.anime.sanye_anime;
 import com.sanye.anime.sanye_core.web.ApiResponse;
 import com.sanye.anime.sanye_core.web.PageResult;
 import com.sanye.anime.sanye_core.web.RequestIdFilter;
-import com.sanye.anime.sanye_anime.model.AdminAnimeImportResult;
 import com.sanye.anime.sanye_anime.model.AnimeUrlPreviewResult;
+import com.sanye.anime.sanye_core.exception.ErrorCode;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
-import java.util.Map;
 
 /**
  * 动漫内容接口（T-D-02 列表筛选 / T-D-04 详情聚合），路由与前端 anime.ts 对齐。
@@ -64,10 +63,11 @@ public class AnimeController {
                 broadcastYear, broadcastQuarter, year, yearBefore, sort, page, size), requestId());
     }
 
-    /** 客户端降级导入：管理端审核链路不可用时，允许白名单 URL 直接导入并发布。 */
+    /** 给仍调用旧写入入口的客户端返回明确的审核要求。 */
     @PostMapping("/api/v1/anime/import-url")
-    public ApiResponse<AdminAnimeImportResult> fallbackImport(@RequestBody Map<String, String> body) {
-        return ApiResponse.ok(animeUrlImportService.importFrom(body.get("sourceUrl"), true), requestId());
+    public ResponseEntity<ApiResponse<Void>> retiredPublicImport() {
+        return ResponseEntity.status(403).body(ApiResponse.error(ErrorCode.FORBIDDEN.code(),
+                "作品导入须由管理员审核，请提交导入申请。", requestId()));
     }
 
     /** 客户端直接观看预览：只读取白名单来源，不创建作品或写入剧集。 */

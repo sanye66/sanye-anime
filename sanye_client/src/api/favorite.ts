@@ -1,4 +1,4 @@
-import { http } from './http'
+import { ApiError, http } from './http'
 import type { AnimeCard, PageResult } from './types'
 import { getAccessToken, getDeviceId } from '@/auth/session'
 
@@ -23,70 +23,84 @@ export interface ContinueWatchingItem {
   revision?: number
 }
 
-const progressWrites = new Map<string, Promise<ContinueWatchingItem>>()
-const progressRevisions = new Map<string, number>()
-const progressConflicts = new Map<string, unknown>()
-function progressKey(session: string | null, device: string, animeId: number, episodeId: number) {
-  return `${session || device}:${animeId}:${episodeId}`
+export class ProgressSyncUnavailable extends Error {
+  constructor() {
+    super('当前服务版本不支持观看进度同步')
+  }
 }
-function saveContinueWatching(item: Omit<ContinueWatchingItem, 'updatedAt'>) {
-  const session = getAccessToken(), device = getDeviceId()
-  const key = progressKey(session, device, item.animeId, item.episodeId)
-  // 同集较早的请求必须先完成，避免归零／回拖后迟到的旧请求覆盖新位置。
-  const previous = progressWrites.get(key)
-  const operation = (previous ? previous.catch(() => undefined) : Promise.resolve())
-    .then(async () => {
-      if (getAccessToken() !== session || getDeviceId() !== device) throw new DOMException('观看归属已改变，已取消旧进度写入', 'AbortError')
-      if (progressConflicts.has(key)) throw progressConflicts.get(key)
-      if (!progressRevisions.has(key) && item.revision === undefined) {
-        const current = await http.get<ContinueWatchingItem | null>(`/users/me/continue-watching/${item.animeId}/${item.episodeId}`)
-        if (getAccessToken() !== session || getDeviceId() !== device) throw new DOMException('观看归属已改变，已取消旧进度写入', 'AbortError')
-        progressRevisions.set(key, current?.revision ?? 0)
-      }
-      try {
-        const saved = await http.put<ContinueWatchingItem>('/users/me/continue-watching', {
-          ...item, revision: progressRevisions.get(key) ?? item.revision ?? 0,
-        })
-        if (saved.revision !== undefined && getAccessToken() === session && getDeviceId() === device) {
-          progressRevisions.set(key, saved.revision)
+
+export function isProgressConflict(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 409
+}
+
+function checkProgressEndpoint(error: unknown): never {
+  if (error instanceof ApiError && (error.code === 404 || error.code === 405)) throw new ProgressSyncUnavailable()
+  throw error
+}
+
+function requireProgressRevision(item: ContinueWatchingItem | undefined): number {
+  if (typeof item?.revision !== 'number' || !Number.isSafeInteger(item.revision) || item.revision <= 0) {
+    throw new ProgressSyncUnavailable()
+  }
+  return item.revision
+}
+
+/** 每个播放会话单独持有已读取的版本，写入队列只能使用该基线及自己的保存回包。 */
+function openContinueWatching(animeId: number, episodeId: number) {
+  const session = getAccessToken()
+  const device = getDeviceId()
+  const path = `/users/me/continue-watching/${animeId}/${episodeId}`
+  const isCurrentOwner = () => getAccessToken() === session && getDeviceId() === device
+  const requireCurrentOwner = () => {
+    if (!isCurrentOwner()) throw new DOMException('观看归属已改变，已取消旧进度同步', 'AbortError')
+  }
+  let revision: number | undefined
+  let blocked: unknown
+  let pending: Promise<ContinueWatchingItem> | undefined
+
+  return {
+    isCurrentOwner,
+    async read(): Promise<ContinueWatchingItem | null> {
+      await pending?.catch(() => undefined)
+      requireCurrentOwner()
+      const current = await http.get<ContinueWatchingItem | null>(path).catch(checkProgressEndpoint)
+      requireCurrentOwner()
+      revision = current === null ? 0 : requireProgressRevision(current)
+      blocked = undefined
+      return current
+    },
+    save(item: Omit<ContinueWatchingItem, 'animeId' | 'episodeId' | 'updatedAt' | 'revision'>) {
+      // 串行保存，避免迟到的旧请求覆盖新位置（包括回拖到零）。
+      const operation = (pending ? pending.catch(() => undefined) : Promise.resolve()).then(async () => {
+        requireCurrentOwner()
+        if (blocked) throw blocked
+        if (revision === undefined) throw new ProgressSyncUnavailable()
+        try {
+          const saved = await http.put<ContinueWatchingItem>(path, {
+            ...item, animeId, episodeId, revision,
+          }).catch(checkProgressEndpoint)
+          requireCurrentOwner()
+          revision = requireProgressRevision(saved)
+          return saved
+        } catch (error) {
+          if (isProgressConflict(error) || error instanceof ProgressSyncUnavailable) blocked = error
+          throw error
         }
-        return saved
-      } catch (error) {
-        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 409) progressConflicts.set(key, error)
-        throw error
-      }
-    })
-    .finally(() => { if (progressWrites.get(key) === operation) progressWrites.delete(key) })
-  progressWrites.set(key, operation)
-  return operation
+      }).finally(() => {
+        if (pending === operation) pending = undefined
+      })
+      pending = operation
+      return operation
+    },
+  }
 }
 
 async function continueWatching(limit = 20) {
-  const session = getAccessToken(), device = getDeviceId()
   const payload = await http.get<ContinueWatchingItem[] | { items?: ContinueWatchingItem[] } | null>(
     `/users/me/continue-watching?limit=${limit}`,
   )
   // 服务端当前返回数组；兼容网关包装为 { items } 或旧版本无数据时返回 null。
-  const items = Array.isArray(payload) ? payload : Array.isArray(payload?.items) ? payload.items : []
-  if (getAccessToken() === session && getDeviceId() === device) {
-    for (const item of items) {
-      const key = progressKey(session, device, item.animeId, item.episodeId)
-      if (item.revision !== undefined && !progressRevisions.has(key)) progressRevisions.set(key, item.revision)
-    }
-  }
-  return items
-}
-
-async function reloadContinueWatching(animeId: number, episodeId: number): Promise<ContinueWatchingItem | null> {
-  const session = getAccessToken(), device = getDeviceId()
-  const key = progressKey(session, device, animeId, episodeId)
-  await progressWrites.get(key)?.catch(() => undefined)
-  if (getAccessToken() !== session || getDeviceId() !== device) throw new DOMException('观看归属已改变，已取消旧进度读取', 'AbortError')
-  const current = await http.get<ContinueWatchingItem | null>(`/users/me/continue-watching/${animeId}/${episodeId}`)
-  if (getAccessToken() !== session || getDeviceId() !== device) throw new DOMException('观看归属已改变，已取消旧进度读取', 'AbortError')
-  progressRevisions.set(key, current?.revision ?? 0)
-  progressConflicts.delete(key)
-  return current
+  return Array.isArray(payload) ? payload : Array.isArray(payload?.items) ? payload.items : []
 }
 
 export const favoriteApi = {
@@ -106,7 +120,10 @@ export const favoriteApi = {
     http.get<PageResult<HistoryItem>>(`/users/me/history?page=${page}&size=${size}`),
   /** 记录作品观看历史。 */
   recordView: (animeId: string | number) => http.post<void>(`/users/me/history/${animeId}`),
+  /** 删除指定作品的浏览记录。 */
+  removeHistory: (animeId: string | number) => http.delete<void>(`/users/me/history/${animeId}`),
+  /** 清空当前归属人的浏览记录。 */
+  clearHistory: () => http.delete<void>('/users/me/history'),
   continueWatching,
-  reloadContinueWatching,
-  saveContinueWatching,
+  openContinueWatching,
 }

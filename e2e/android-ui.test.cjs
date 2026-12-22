@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { createServer } = require('node:http')
-const { readFile } = require('node:fs/promises')
+const { mkdir, readFile } = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
 const { chromium } = require('playwright')
@@ -154,7 +154,10 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
             window.__reminderCalls.push({ method, options })
             if (method === 'capabilities') return { supported: true, permission: window.__reminderPermission ? 'granted' : 'denied' }
             if (method === 'requestPermission') return { granted: window.__reminderPermission }
-            if (method === 'schedule') return { accepted: true }
+            if (method === 'schedule') {
+              if (window.__holdSchedule) await new Promise(resolve => { window.__releaseSchedule = resolve })
+              return { accepted: true }
+            }
             if (method === 'cancel') {
               if (window.__failReminderCancel) throw new Error('原生取消失败')
               return {}
@@ -227,7 +230,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     })
     await page.goto(`http://127.0.0.1:${server.address().port}/`)
     assert.equal(await page.title(), '三叶动漫')
-    assert.equal(await page.locator('.android-brand strong').textContent(), '三叶动漫')
+    assert.equal(await page.locator('.android-brand').getByRole('heading', { level: 1 }).textContent(), '三叶动漫')
     // 首页只保留推荐内容：用推荐区块本身确认已进入首页。
     await page.locator('.android-home .android-hero').waitFor()
     await page.waitForFunction(() => getComputedStyle(document.querySelector('.android-app')).getPropertyValue('--app-bg').trim() === '#081428')
@@ -246,8 +249,45 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     await page.getByRole('heading', { name: '一周排期' }).waitFor()
     assert.equal(await page.getByText('更新时间：21:00').count(), 1)
     assert.equal(await page.evaluate(() => window.Capacitor.isPluginAvailable('SanyeReminder')), true)
-    await page.getByRole('button', { name: '标记提醒', exact: true }).click()
+    await page.setViewportSize({ width: 320, height: 740 })
+    await page.evaluate(() => { window.__holdSchedule = true })
+    const scheduleActions = page.locator('.android-schedule-actions')
+    const scheduleActionPositions = () => scheduleActions.locator('button').evaluateAll(nodes =>
+      nodes.map(node => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height } }))
+    const idleSchedulePositions = await scheduleActionPositions()
+    assert.equal(idleSchedulePositions.length, 2)
+    assert.equal(idleSchedulePositions[0].width, idleSchedulePositions[1].width)
+    assert.equal(idleSchedulePositions[0].y, idleSchedulePositions[1].y)
+    await page.getByRole('button', { name: '标记提醒', exact: true }).focus()
+    await page.keyboard.press('Enter')
+    const reminderPending = page.getByRole('button', { name: '正在标记…', exact: true })
+    await reminderPending.waitFor({ timeout: 2000 })
+    assert.equal(await reminderPending.getAttribute('aria-disabled'), 'true')
+    assert.equal(await reminderPending.evaluate(node => node === document.activeElement), true)
+    assert.ok((await reminderPending.boundingBox()).height >= 44)
+    assert.deepEqual(await scheduleActionPositions(), idleSchedulePositions)
+    const scheduleRow = reminderPending.locator('xpath=ancestor::li[1]')
+    assert.ok(await scheduleRow.evaluate(node => node.scrollWidth <= node.clientWidth))
+    const evidence = path.resolve(__dirname, '../sanye_deploy/.local/android-schedule-controls')
+    await mkdir(evidence, { recursive: true })
+    await scheduleRow.screenshot({ path: path.join(evidence, 'reminder-pending-320.png') })
+    const scheduleText = scheduleRow.locator('strong, button')
+    await scheduleText.evaluateAll(nodes => {
+      for (const node of nodes) node.style.fontSize = `${parseFloat(getComputedStyle(node).fontSize) * 2}px`
+    })
+    assert.ok(await scheduleRow.evaluate(node => node.scrollWidth <= node.clientWidth))
+    const largeSchedulePositions = await scheduleActionPositions()
+    assert.equal(largeSchedulePositions[0].y, largeSchedulePositions[1].y)
+    assert.ok(largeSchedulePositions.every(box => box.height >= 44 && box.width >= 44))
+    await scheduleRow.screenshot({ path: path.join(evidence, 'reminder-large-text-320.png') })
+    await scheduleText.evaluateAll(nodes => { for (const node of nodes) node.style.removeProperty('font-size') })
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => typeof window.__releaseSchedule === 'function')
+    assert.equal(await page.evaluate(() => window.__reminderCalls.filter(call => call.method === 'schedule').length), 1)
+    await page.evaluate(() => { window.__holdSchedule = false; window.__releaseSchedule() })
     await page.getByRole('button', { name: '已标记', exact: true }).waitFor()
+    assert.equal(await page.getByRole('button', { name: '已标记', exact: true }).evaluate(node => node === document.activeElement), true)
+    await page.setViewportSize({ width: 390, height: 844 })
     await page.waitForTimeout(200)
     const reminderCalls = await page.evaluate(() => window.__reminderCalls)
     assert.ok(reminderCalls.some(call => call.method === 'schedule'),
@@ -267,6 +307,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     await page.evaluate(() => { window.__reminderPermission = false })
     await page.getByRole('button', { name: '标记提醒', exact: true }).click()
     await page.getByText('未获得通知权限，标记已保存但不会发送系统提醒。', { exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => window.__reminderCalls.filter(call => call.method === 'schedule').length), 1, '拒绝通知权限后只保存本地标记')
     assert.equal(await page.getByRole('button', { name: '已标记', exact: true }).getAttribute('aria-pressed'), 'true')
     await page.evaluate(() => { window.__reminderPermission = true })
     await page.getByRole('button', { name: /保存提醒日历/ }).click()
@@ -275,6 +316,33 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     assert.match(calendar.name, /^sanye-reminders-\d{4}-\d{2}-\d{2}\.ics$/)
     assert.match(calendar.content, /BEGIN:VCALENDAR/)
     assert.match(calendar.content, /TRIGGER:-PT15M/)
+    const day = await page.getByText('更新时间：21:00').evaluate(node => node.closest('ul').previousElementSibling.textContent)
+    const weekday = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'].indexOf(day)
+    assert.ok(weekday >= 0)
+    const markedButton = page.getByRole('button', { name: '已标记', exact: true })
+    const markButton = page.getByRole('button', { name: '标记提醒', exact: true })
+    await markedButton.click()
+    await markButton.waitFor()
+    const nearUpdate = new Date(2026, 11, 13 + weekday, 20, 50, 0)
+    const setReminderClock = time => page.evaluate(milliseconds => {
+      window.__reminderRealDate ??= Date
+      window.Date = class extends window.__reminderRealDate {
+        constructor(...args) { super(...(args.length ? args : [milliseconds])) }
+        static now() { return milliseconds }
+      }
+    }, time.getTime())
+    await setReminderClock(nearUpdate)
+    await markButton.click()
+    await page.getByText('临近更新时间，已安排尽快提醒。', { exact: true }).waitFor()
+    const lastReminder = await page.evaluate(() => window.__reminderCalls.filter(call => call.method === 'schedule').at(-1).options)
+    assert.equal(lastReminder.triggerAt, nearUpdate.getTime() + 35_000)
+    await markedButton.click()
+    await markButton.waitFor()
+    await setReminderClock(new Date(2026, 11, 13 + weekday, 20, 59, 30))
+    await markButton.click()
+    await page.getByText('临近更新时间，已保存本地标记。', { exact: true }).waitFor()
+    assert.equal(await page.evaluate(() => window.__reminderCalls.filter(call => call.method === 'schedule').length), 2)
+    await page.evaluate(() => { window.Date = window.__reminderRealDate; delete window.__reminderRealDate })
     await page.locator('.android-top-search').click()
     await page.getByLabel('作品关键词').fill('你的名字')
     // 本地优先：随包作品立即出现，外部来源稍后补充。
@@ -403,9 +471,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     assert.match(await page.locator('.android-player-play').getAttribute('aria-label'), /^(开始播放|暂停播放)$/,
       '控制键应随实际播放状态切换，不把自动起播误判为未播放')
     assert.equal(await page.getByRole('slider', { name: '播放进度' }).getAttribute('aria-disabled'), 'true')
-    assert.equal(await page.locator('.android-player-big-play').count(),
-      (await page.locator('.android-player-play').getAttribute('aria-label')) === '开始播放' ? 1 : 0,
-      '中央播放键仅在未播放时出现')
+    assert.equal(await page.locator('.android-player-big-play').count(), 0, '首帧加载时不显示中央播放键')
     // 触控高度必须明显大于视觉轨道，否则手机上几乎点不中、拖不动。
     assert.equal(await page.getByRole('slider', { name: '播放进度' }).evaluate((element) => getComputedStyle(element).height), '28px')
     // 档位选择统一放在放大后的浮层里（用户要求「我要的是全屏状态下在那选」）：
@@ -416,7 +482,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     assert.equal(await compactControls.getByRole('button', { name: '画质' }).isVisible(), false)
     assert.equal(await compactControls.getByRole('button', { name: '帧率' }).isVisible(), false)
     // 竖屏必须能换集与静音：此前整组 --more 都被隐藏，换集只能先进横屏（VQ-61）。
-    assert.equal(await compactControls.getByRole('button', { name: '选集' }).isVisible(), true)
+    assert.equal(await compactControls.getByRole('button', { name: '选集' }).count(), 0, '单条直链没有可切换的选集')
     assert.equal(await compactControls.getByRole('button', { name: '音量' }).isVisible(), true)
     for (const label of ['弹幕', '投屏', '外部']) {
       assert.equal(await compactControls.getByRole('button', { name: label, exact: true }).count(), 0,
@@ -453,7 +519,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
         const rect = node.getBoundingClientRect(); return { x: rect.x, y: rect.y, right: rect.right, height: rect.height }
       }))
       assert.ok(boxes.every(box => Math.abs(box.y - boxes[0].y) <= 4 && box.right <= width && box.height >= 36), JSON.stringify({ width, boxes }))
-      await compactControls.getByRole('button', { name: '选集' }).click()
+      await compactControls.getByRole('button', { name: '音量' }).click()
       const after = await compactControls.boundingBox()
       assert.ok(Math.abs(before.height - after.height) < 1, '竖屏菜单撑高控制条')
       const menu = await page.locator('.android-player-menu').boundingBox()
@@ -479,7 +545,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     await page.getByRole('button', { name: '横屏放大' }).click()
     await page.locator('.android-player-stage:fullscreen').waitFor()
     const controls = page.locator('.android-player-stage:fullscreen .android-player-controls')
-    assert.equal(await controls.getByRole('button', { name: '选集' }).isVisible(), true)
+    assert.equal(await controls.getByRole('button', { name: '选集' }).count(), 0)
     assert.equal(await controls.getByRole('button', { name: '帧率' }).isVisible(), true)
     assert.equal(await controls.getByRole('button', { name: '画质' }).isVisible(), true)
     // 命中区不得小于 36px，且浮层入口要声明弹出的语义。
@@ -670,13 +736,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     assert.equal(await page.locator('.android-player-menu .android-player-list-item[disabled]').count(), 0, '帧率档不应被禁用')
     assert.equal(await page.locator('.android-player-menu').getByText(/本机上限/).count(), 0, '不应再提示本机帧率')
     await closePlayerMenu(page)
-    await controls.getByRole('button', { name: '选集' }).click()
-    // 片库直链作品的选集里只有这条直链本身，既不出现来源线路，也不再是空态。
-    assert.equal(await page.locator('.android-player-menu').getByText('当前视频没有其他选项').count(), 0)
-    const directEpisodes = page.locator('.android-player-menu .android-player-menu-group button')
-    await directEpisodes.first().waitFor()
-    assert.equal(await directEpisodes.count(), 1)
-    await closePlayerMenu(page)
+    assert.equal(await controls.getByRole('button', { name: '选集' }).count(), 0)
     assert.equal(await page.locator('.android-player-menu').count(), 0)
     // 浮层展开时点画面任意位置都要一次收起：点控制条空白处同理，且两种点法都保持控制条可见，
     // 必须再点一次画面才收控制条（不需要连点触发按钮两次）。
@@ -904,7 +964,7 @@ test('安卓独立入口在隔离桥接样例中显示真实空库、保存和�
     assert.equal(await page.locator('.android-player-controls.is-hidden').count(), 0)
     assert.equal(await page.locator('.android-player-controls').getByRole('button', { name: /^下一集/ }).isVisible(), true)
     await page.locator('.android-player-controls').getByRole('button', { name: '选集' }).click()
-    await page.locator('.android-player-menu').getByRole('button', { name: '播放第2集' }).click()
+    await page.getByRole('dialog', { name: '选集', exact: true }).getByRole('button', { name: '播放第2集' }).click()
     // 首屏不再显示“选集 · 线路”说明文字，改用详情选集列表的选中态确认已切到第 2 集。
     await page.waitForFunction(() => document.querySelector('video')?.src?.includes('second.mp4'))
     assert.equal(await page.locator('.android-player-stage:fullscreen').count(), 1)

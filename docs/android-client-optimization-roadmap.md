@@ -171,4 +171,3 @@ pnpm docs:check
 - HLS/DASH 下载必须继续校验 MIME、HTTPS、公网地址、大小、任务 ID 和文件闭包。
 - 外部播放器不传递凭证头或本地字幕；DLNA 只允许受控公网 HTTPS 媒体和私网 MediaRenderer。
 - 正式包必须使用可信 release 签名；debug/unsigned APK 只能作为本地测试产物。
-

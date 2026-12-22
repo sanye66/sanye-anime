@@ -16,8 +16,11 @@ function bridgeTest(bridge, recordExperience = () => {}) {
   return exports
 }
 test('原生诊断仅导出允许字段，过滤控制字符及无效版本数字', async () => {
-  const api = bridgeTest({ capabilities: async () => ({ supported: true, pictureInPicture: true, appVersion: '5.5\u0000', appBuild: 46, androidSdk: -1,
-    model: 'a'.repeat(200), manufacturer: 'device', engine: 'media3', privateUrl: 'https://private.example/token' }) })
+  const api = bridgeTest({ capabilities: async (options) => {
+    assert.equal(options, undefined)
+    return { supported: true, pictureInPicture: true, appVersion: '5.5\u0000', appBuild: 46, androidSdk: -1,
+      model: 'a'.repeat(200), manufacturer: 'device', engine: 'media3', privateUrl: 'https://private.example/token' }
+  } })
   const report = await api.nativePlaybackDiagnostics()
   assert.equal(report.appVersion, '5.5'); assert.equal(report.appBuild, 46); assert.equal(report.androidSdk, undefined)
   assert.equal(report.model.length, 120); assert.equal(report.pictureInPicture, true)
@@ -62,10 +65,12 @@ test('原生播放传递当前线路防盗链字段，不携带上次会话请�
   const api = bridgeTest({ capabilities: async () => ({ supported: true }), addListener: async () => ({ remove: async () => {} }),
     open: async value => { calls.push(value); return { accepted: true } }, close: async () => {} })
   const headers = { Referer: 'https://source.example.org/play', 'User-Agent': 'Mozilla/5.0' }
-  const first = await api.openNativePlayback({ sessionId: 'with-headers', url: 'https://media.example.org/one.m3u8', requestHeaders: headers }, () => {})
+  const first = await api.openNativePlayback({ sessionId: 'with-headers', url: 'https://media.example.org/one.m3u8', requestHeaders: headers, hasAlternateLine: true }, () => {})
   const second = await api.openNativePlayback({ sessionId: 'without-headers', url: 'https://media.example.org/two.m3u8' }, () => {})
   assert.deepEqual(calls[0].requestHeaders, headers)
   assert.equal(calls[1].requestHeaders, undefined)
+  assert.equal(calls[0].hasAlternateLine, true)
+  assert.equal(calls[1].hasAlternateLine, false)
   first.close(); second.close()
 })
 
@@ -89,9 +94,31 @@ test('启动期间取消不打开原生播放窗口', async () => {
   await assert.rejects(opening, /取消/)
   assert.equal(opens, 0)
 })
+
+test('连续原生播放复用轻量能力探测，诊断调用仍保持独立', async () => {
+  let capabilityCalls = 0
+  const api = bridgeTest({
+    capabilities: async options => {
+      assert.equal(options?.playbackOnly, true)
+      capabilityCalls += 1
+      return { supported: true, inPlaceSwitch: true }
+    },
+    addListener: async (_, callback) => ({ remove: async () => {} }),
+    open: async () => ({ accepted: true }),
+    close: async () => {},
+  })
+  const first = await api.openNativePlayback({ sessionId: 'cached-one' }, () => {})
+  first.close()
+  const second = await api.openNativePlayback({ sessionId: 'cached-two' }, () => {})
+  second.close()
+  assert.equal(capabilityCalls, 1)
+})
 test('留窗切集只移交已知动作，携带替换标识且旧结果不会关闭新窗口', async () => {
   let event, opened, closes = 0, removed = 0
-  const api = bridgeTest({ capabilities: async () => ({ supported: true, inPlaceSwitch: true }),
+  const api = bridgeTest({ capabilities: async options => {
+    assert.equal(options?.playbackOnly, true)
+    return { supported: true, inPlaceSwitch: true }
+  },
     addListener: async (_, callback) => { event = callback; return { remove: async () => removed++ } },
     open: async options => { opened = options; return { accepted: true } }, close: async () => closes++ })
   const session = await api.openNativePlayback({ sessionId: 'old', nextChoiceId: 'ep2', autoNext: true }, () => {})
@@ -198,16 +225,29 @@ test('远程播放使用内嵌视频并隔离旧事件，离线文件使用 Medi
             : { items: [{ id: 'one', title: '本地视频', state: 'completed', bytes: 1024, total: 1024, error: '', createdAt: Date.now() }], usedBytes: 1024, maxStorageBytes: 2147483648, maxFileBytes: 536870912 }
           if (plugin === 'SanyeMedia3') {
             if (method === 'capabilities') return { supported: true, inPlaceSwitch: true }
-            if (method === 'open') { window.__opens.push(options); return { accepted: true } }
+            if (method === 'open') {
+              window.__opens.push(options)
+              if (window.__holdRetryOpen) {
+                const accepted = await new Promise(resolve => { window.__releaseRetryOpen = resolve })
+                return { accepted }
+              }
+              return { accepted: true }
+            }
             if (method === 'close') { window.__nativeCloses.push(options.id); const index = window.__opens.findIndex(request => request.id === options.id); window.__listeners[index]?.({ id: options.id, closed: true, position: 40, duration: 100, rate: 1.5, playing: false, ended: false }); return {} }
             return {}
           }
           if (method === 'list') return { items: [] }
           if (method === 'listHistory') return { items: [{ mediaUrl: source, title: '测试番剧', episodeId: 'ep1', lineId: 'main', episodeTitle: '第1集', positionSeconds: 30, durationSeconds: 100, completed: false, updatedAt: Date.now(), sourceContext: { content, sourceIndex: 0 } }] }
-          if (method === 'getSettings' || method === 'setSettings') return { settings: { theme: 'light', playbackRate: 1.25, volume: 0.8, qualityProfile: 'off', frameTarget: 'off' } }
+          if (method === 'getSettings' || method === 'setSettings') return { settings: { theme: 'light', playbackRate: 1.25, volume: 0.8, qualityProfile: 'off', frameTarget: 'off', backgroundPlayback: localStorage.getItem('test-use-media3') === '1' } }
           if (method === 'recordProgress') { window.__progress.push(options); return { item: options } }
           if (method === 'subscriptionSearch') return { hits: [{ title: '测试番剧', sourceUrl: source, sourceIndex: 0 }] }
           if (method === 'subscriptionPreview') return { title: '测试番剧', sourceUrl: source, episodes: [{ id: 'ep1', title: '第1集', sourceUrl: `${source}/1`, playbackUrl: 'https://cdn.example.org/one.mp4', mimeType: 'video/mp4', lineId: 'main' }, { id: 'ep2', title: '第2集', sourceUrl: `${source}/2`, playbackUrl: 'https://cdn.example.org/two.mp4', mimeType: 'video/mp4', lineId: 'main' }] }
+          if (method === 'subscriptionResolve' && options.sourceUrl === `${source}/1`) {
+            window.__retryResolves = (window.__retryResolves ?? 0) + 1
+            const available = await new Promise(resolve => { window.__releaseRetry = resolve })
+            if (available === false) throw new Error('来源暂时不可用')
+            return { playbackUrl: 'https://cdn.example.org/one-recovered.mp4', mimeType: 'video/mp4' }
+          }
           if (method === 'getInfo') return { version: '测试', build: '1' }
           return {}
         },
@@ -261,6 +301,63 @@ test('远程播放使用内嵌视频并隔离旧事件，离线文件使用 Medi
     assert.equal(await page.evaluate(() => window.__opens[1].url), 'file:///data/user/0/com.sanye.sanye_anime/files/sanye_downloads/one.mp4')
     await page.getByRole('button', { name: '我的', exact: true }).click()
     assert.equal(await page.evaluate(() => window.__progress.some(entry => entry.mediaUrl.includes('localhost'))), false)
+    await page.evaluate(() => localStorage.setItem('test-use-media3', '1'))
+    await page.reload()
+    await page.getByRole('button', { name: '历史', exact: true }).click()
+    await page.getByRole('button', { name: /继续播放/ }).click()
+    await page.waitForFunction(() => window.__opens.length === 1)
+    await page.evaluate(() => window.__listeners[0]({
+      id: window.__opens[0].id, reason: 'transition', action: 'switch', closed: false,
+      position: 35, duration: 100, firstFrame: true, error: '播放已连续停滞 12 秒', errorCode: 'E_FRAME_STALLED',
+    }))
+    await page.getByRole('alert').filter({ hasText: '播放已连续停滞' }).waitFor()
+    const retry = page.getByRole('button', { name: '重试当前线路', exact: true })
+    await retry.waitFor({ timeout: 2000 })
+    await page.setViewportSize({ width: 320, height: 720 })
+    assert.ok((await retry.boundingBox()).height >= 44)
+    await retry.focus()
+    await page.keyboard.press('Enter')
+    const waiting = page.getByRole('button', { name: '正在重试…', exact: true })
+    await waiting.waitFor()
+    assert.equal(await waiting.getAttribute('aria-disabled'), 'true')
+    assert.equal(await waiting.evaluate(node => node === document.activeElement), true)
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => typeof window.__releaseRetry === 'function')
+    assert.equal(await page.evaluate(() => window.__retryResolves), 1)
+    const screenshotPath = path.resolve(__dirname, '../sanye_deploy/.local/android-native-line-retry')
+    await fsp.mkdir(screenshotPath, { recursive: true })
+    await page.locator('.android-detail-playback-error').screenshot({ path: path.join(screenshotPath, 'pending-320.png') })
+    await page.evaluate(() => window.__releaseRetry(false))
+    await retry.waitFor()
+    assert.equal(await retry.evaluate(node => node === document.activeElement), true, '解析失败后应可直接键盘重试')
+    assert.equal(await page.evaluate(() => window.__opens.length), 1)
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => window.__retryResolves === 2)
+    await page.evaluate(() => {
+      window.__holdRetryOpen = true
+      window.__releaseRetry(true)
+    })
+    await page.waitForFunction(() => window.__opens.length === 2)
+    await waiting.waitFor({ timeout: 1500 })
+    assert.equal(await waiting.evaluate(node => node === document.activeElement), true, '原生接管等待期间保留焦点')
+    await page.keyboard.press('Enter')
+    assert.equal(await page.evaluate(() => window.__retryResolves), 2)
+    await page.evaluate(() => window.__releaseRetryOpen(false))
+    await page.getByRole('alert').filter({ hasText: '原生播放器启动失败' }).waitFor()
+    await retry.waitFor()
+    assert.equal(await retry.evaluate(node => node === document.activeElement), true, '原生启动失败后应可再次重试')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => window.__retryResolves === 3)
+    await page.evaluate(() => {
+      window.__holdRetryOpen = false
+      window.__releaseRetry(true)
+    })
+    await page.waitForFunction(() => window.__opens.length === 3)
+    await retry.waitFor({ state: 'hidden' })
+    const retried = await page.evaluate(() => window.__opens[2])
+    assert.equal(retried.url, 'https://cdn.example.org/one-recovered.mp4')
+    assert.equal(retried.episode, '第1集')
+    assert.equal(retried.position, 35)
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
 })
 
@@ -273,7 +370,8 @@ test('原生竖屏播放器使用全高黑色舞台并为自定义按钮栏避�
   assert.match(resize, /layout\.height = 0/)
   assert.match(resize, /layout\.weight = 1/)
   assert.match(resize, /image\.width = -1; image\.height = -1; image\.gravity = Gravity\.CENTER/)
-  assert.match(resize, /controls\.setPadding\(0, fullscreen \? dp\(48\) : 0, 0, fullscreen \? 0 : dp\(48\)\)/)
+  assert.match(resize, /int height = pictureInPicture \? 0 : actionBar\.getHeight\(\)/)
+  assert.match(resize, /controls\.setPadding\(0, top, 0, bottom\)/)
   assert.match(source, /setBackBuffer\(memoryBudget\.backBufferMs\(\), true\)/)
   assert.match(source, /Media3MemoryPolicy\.select\(/)
   assert.match(source, /setEnableDecoderFallback\(true\)/)

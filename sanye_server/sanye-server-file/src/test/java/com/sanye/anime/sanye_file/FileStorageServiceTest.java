@@ -6,6 +6,7 @@ import com.sanye.anime.sanye_file.model.FileMetaView;
 import com.sanye.anime.sanye_file.model.UploadView;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.mock.web.MockMultipartFile;
@@ -13,6 +14,8 @@ import org.springframework.mock.web.MockMultipartFile;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -22,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -83,7 +87,48 @@ class FileStorageServiceTest {
         } catch (Exception ex) {
             throw new AssertionError(ex);
         }
-        verify(jdbc).queryForObject(anyString(), eq(Long.class), any(), any(), any(), any(), any(), any(), any());
+        verify(jdbc).queryForObject(contains("'PENDING'"), eq(Long.class), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void uploadRejectsDisguisedContentAndXmlWithDoctype(@TempDir Path tmp) {
+        for (String content : List.of("<html/>", """
+                <!DOCTYPE svg [<!ENTITY extra SYSTEM "file:///not-allowed">]>
+                <svg xmlns="http://www.w3.org/2000/svg">&extra;</svg>
+                """)) {
+            var file = new MockMultipartFile("file", "cover.svg", "image/svg+xml",
+                    content.getBytes(StandardCharsets.UTF_8));
+            BusinessException error = assertThrows(BusinessException.class, () -> service(tmp).upload(file, "anime"));
+            assertEquals(ErrorCode.PARAM_INVALID, error.errorCode());
+        }
+        assertFalse(Files.exists(tmp.resolve("anime")));
+    }
+
+    @Test
+    void uploadRemovesDiskFileWhenMetadataWriteFails(@TempDir Path tmp) throws Exception {
+        when(jdbc.queryForObject(anyString(), eq(Long.class), any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new DataAccessResourceFailureException("database unavailable"));
+        assertThrows(DataAccessResourceFailureException.class, () -> service(tmp).upload(svg(), "anime", 42L));
+        try (Stream<Path> files = Files.list(tmp.resolve("anime"))) {
+            assertEquals(0, files.count());
+        }
+    }
+
+    @Test
+    void ownerCanReadPendingFileUntilItsContentChanges(@TempDir Path tmp) throws Exception {
+        byte[] bytes = svg().getBytes();
+        Path file = Files.createDirectories(tmp.resolve("anime")).resolve("stored.svg");
+        Files.write(file, bytes);
+        String checksum = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        var meta = new FileMetaView(1, "anime", "stored.svg", "a.svg", "image/svg+xml",
+                bytes.length, checksum, "PENDING", "t");
+        when(jdbc.query(anyString(), org.mockito.ArgumentMatchers.<RowMapper<FileMetaView>>any(), eq(1L), eq(42L)))
+                .thenReturn(List.of(meta));
+
+        assertEquals(bytes.length, service(tmp).readForOwner(1L, 42L).bytes().length);
+        Files.writeString(file, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        assertEquals(ErrorCode.BAD_STATE,
+                assertThrows(BusinessException.class, () -> service(tmp).readForOwner(1L, 42L)).errorCode());
     }
 
     @Test

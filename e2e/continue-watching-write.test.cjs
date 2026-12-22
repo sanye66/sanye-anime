@@ -5,73 +5,55 @@ const path = require('node:path')
 const vm = require('node:vm')
 const ts = require('../sanye_client/node_modules/typescript')
 
-function fixture(read = async () => null) {
+const progressPath = '/users/me/continue-watching/133/101'
+const item = positionSeconds => ({ animeId: 133, episodeId: 101, positionSeconds, durationSeconds: 1200, completed: false })
+const tick = () => new Promise(resolve => setImmediate(resolve))
+class ApiError extends Error {
+  constructor(code) {
+    super(String(code))
+    this.code = code
+  }
+}
+const fixture = (read = async () => null) => {
   let token = 'account-a'
   const calls = []
   const compiled = ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../sanye_client/src/api/favorite.ts'), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS },
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
   const scope = { exports: {}, DOMException, require(name) {
     if (name === '@/auth/session') return { getAccessToken: () => token, getDeviceId: () => 'device' }
-    if (name === './http') return { http: { get: read, put: (url, item) => new Promise((resolve, reject) => { calls.push({ item, resolve, reject }) }) } }
-    throw Error(`未知依赖 ${name}`)
+    if (name === './http') return { ApiError, http: {
+      get: read,
+      put: (url, item) => new Promise((resolve, reject) => { calls.push({ url, item, resolve, reject }) }),
+    } }
+    throw Error('未知依赖 ' + name)
   } }
   vm.runInNewContext(compiled, scope)
-  return { api: scope.exports.favoriteApi, calls, changeAccount: value => { token = value } }
+  return {
+    api: scope.exports.favoriteApi,
+    ProgressSyncUnavailable: scope.exports.ProgressSyncUnavailable,
+    calls,
+    changeAccount: value => { token = value },
+  }
 }
-const item = positionSeconds => ({ animeId: 133, episodeId: 101, positionSeconds, durationSeconds: 1200, completed: false })
-const tick = () => new Promise(resolve => setImmediate(resolve))
 
 test('继续观看列表兼容空响应和 items 包装', async () => {
-  const empty = fixture(async () => null)
-  assert.equal((await empty.api.continueWatching()).length, 0)
-
+  assert.equal((await fixture().api.continueWatching()).length, 0)
   const wrapped = fixture(async () => ({ items: [{ ...item(90), revision: 3 }] }))
   const items = await wrapped.api.continueWatching()
   assert.equal(items.length, 1)
   assert.equal(items[0].revision, 3)
 })
 
-test('同集旧写入完成后才发送归零，前次失败不阻塞后续更新', async () => {
-  const { api, calls } = fixture()
-  const first = api.saveContinueWatching(item(180)).catch(() => {})
-  const zero = api.saveContinueWatching(item(0))
+test('回拖归零在同集请求队列中使用上一份成功回包的版本', async () => {
+  const { api, calls } = fixture(async () => ({ ...item(300), revision: 8 }))
+  const session = api.openContinueWatching(133, 101)
+  assert.equal((await session.read()).positionSeconds, 300)
+  const first = session.save(item(180))
+  const zero = session.save(item(0))
   await tick()
   assert.equal(calls.length, 1)
-  calls[0].reject(Error('临时网络失败'))
-  await first
-  await tick()
-  assert.equal(calls.length, 2)
-  assert.equal(calls[1].item.positionSeconds, 0)
-  calls[1].resolve(item(0))
-  await zero
-})
-
-test('切换账号后排队旧进度被取消，不写入新账号', async () => {
-  const { api, calls, changeAccount } = fixture()
-  const first = api.saveContinueWatching(item(180))
-  const queued = api.saveContinueWatching(item(0))
-  const cancelled = assert.rejects(queued, error => error.name === 'AbortError')
-  await tick()
-  changeAccount('account-b')
-  calls[0].resolve(item(180))
-  await first
-  await cancelled
-  assert.equal(calls.length, 1)
-  const current = api.saveContinueWatching(item(5))
-  await tick()
-  assert.equal(calls.length, 2)
-  calls[1].resolve(item(5))
-  await current
-})
-
-test('首读已有版本，成功回包版本用于下一次前进、回退和归零', async () => {
-  const reads = []
-  const { api, calls } = fixture(async url => { reads.push(url); return { ...item(300), revision: 8 } })
-  const first = api.saveContinueWatching(item(180))
-  const zero = api.saveContinueWatching(item(0))
-  await tick()
-  assert.deepEqual(reads, ['/users/me/continue-watching/133/101'])
+  assert.equal(calls[0].url, progressPath)
   assert.equal(calls[0].item.revision, 8)
   calls[0].resolve({ ...item(180), revision: 9 })
   await first
@@ -82,61 +64,92 @@ test('首读已有版本，成功回包版本用于下一次前进、回退和�
   await zero
 })
 
-test('不存在的单集以版本零创建，列表读到的版本直接作为基线', async () => {
-  const { api, calls } = fixture(async url => url.includes('?') ? [{ ...item(300), revision: 4 }] : null)
-  await api.continueWatching()
-  const existing = api.saveContinueWatching(item(10))
+test('切换账号后排队旧进度被取消，不写入新账号', async () => {
+  const { api, calls, changeAccount } = fixture()
+  const session = api.openContinueWatching(133, 101)
+  await session.read()
+  const first = session.save(item(180))
+  const queued = session.save(item(0))
+  const cancelled = [first, queued].map(request => assert.rejects(request, error => error.name === 'AbortError'))
   await tick()
-  assert.equal(calls[0].item.revision, 4)
-  calls[0].resolve({ ...item(10), revision: 5 })
-  await existing
-  const created = api.saveContinueWatching({ ...item(0), episodeId: 102 })
+  changeAccount('account-b')
+  calls[0].resolve({ ...item(180), revision: 1 })
+  await Promise.all(cancelled)
+  assert.equal(calls.length, 1)
+  const current = api.openContinueWatching(133, 101)
+  await current.read()
+  const saved = current.save(item(5))
   await tick()
   assert.equal(calls[1].item.revision, 0)
-  calls[1].resolve({ ...item(0), episodeId: 102, revision: 1 })
-  await created
+  calls[1].resolve({ ...item(5), revision: 1 })
+  await saved
 })
 
-test('冲突后排队和后续旧页面写入均被阻止，不自动读取新版本覆盖', async () => {
+test('不同播放会话各自保留已读基线，冲突后队列必须等显式重新读取', async () => {
+  let revision = 4
   let reads = 0
-  const { api, calls } = fixture(async () => { reads++; return { ...item(10), revision: 1 } })
-  const first = api.saveContinueWatching(item(180))
-  const rejectedFirst = assert.rejects(first, error => error.code === 409)
-  const queued = api.saveContinueWatching(item(0))
-  const rejectedQueued = assert.rejects(queued, error => error.code === 409)
+  const { api, calls } = fixture(async url => {
+    assert.equal(url, progressPath)
+    reads++
+    return { ...item(10), revision }
+  })
+  const stale = api.openContinueWatching(133, 101)
+  assert.equal((await stale.read()).revision, 4)
+  revision = 5
+  const newer = api.openContinueWatching(133, 101)
+  assert.equal((await newer.read()).revision, 5)
+  const first = stale.save(item(180))
+  const queued = stale.save(item(0))
+  const blocked = [first, queued].map(request => assert.rejects(request, error => error.code === 409))
   await tick()
-  calls[0].reject(Object.assign(Error('版本冲突'), { code: 409 }))
-  await Promise.all([rejectedFirst, rejectedQueued])
-  await assert.rejects(api.saveContinueWatching(item(30)), error => error.code === 409)
+  assert.equal(calls[0].item.revision, 4)
+  calls[0].reject(new ApiError(409))
+  await Promise.all(blocked)
+  await assert.rejects(stale.save(item(30)), error => error.code === 409)
   assert.equal(calls.length, 1)
-  assert.equal(reads, 1)
+  assert.equal(reads, 2)
+  const current = await stale.read()
+  assert.equal(current.revision, 5)
+  const recovered = stale.save(item(0))
+  await tick()
+  assert.equal(calls[1].item.revision, 5)
+  calls[1].resolve({ ...item(0), revision: 6 })
+  await recovered
 })
 
-test('首读未完成时切换账号，旧位置不会使用新账号发出', async () => {
+test('首读未完成时切换账号，取消旧归属的读取和写入', async () => {
   let completeRead
   const { api, calls, changeAccount } = fixture(() => new Promise(resolve => { completeRead = resolve }))
-  const pending = api.saveContinueWatching(item(180))
-  const rejected = assert.rejects(pending, error => error.name === 'AbortError')
+  const session = api.openContinueWatching(133, 101)
+  const rejected = assert.rejects(session.read(), error => error.name === 'AbortError')
   await tick()
   changeAccount('account-b')
   completeRead({ ...item(50), revision: 7 })
   await rejected
+  await assert.rejects(session.save(item(180)), error => error.name === 'AbortError')
   assert.equal(calls.length, 0)
 })
 
-test('显式重新读取后解除冲突，并以返回的新基线恢复写入', async () => {
-  let reads = 0
-  const { api, calls } = fixture(async () => ({ ...item(50), revision: ++reads }))
-  const first = api.saveContinueWatching(item(180))
-  const rejected = assert.rejects(first, error => error.code === 409)
+test('旧服务缺少单集接口或版本字段时禁止写入，不调用旧的集合写入', async () => {
+  for (const read of [async () => { throw new ApiError(404) }, async () => item(300)]) {
+    const { api, calls, ProgressSyncUnavailable } = fixture(read)
+    const session = api.openContinueWatching(133, 101)
+    await assert.rejects(session.read(), ProgressSyncUnavailable)
+    await assert.rejects(session.save(item(10)), ProgressSyncUnavailable)
+    assert.equal(calls.length, 0)
+  }
+})
+
+test('从新版节点完成读取后遇到旧节点，单集写入失败后仍禁止降级覆盖', async () => {
+  const { api, calls, ProgressSyncUnavailable } = fixture()
+  const session = api.openContinueWatching(133, 101)
+  await session.read()
+  const pending = session.save(item(10))
+  const rejected = assert.rejects(pending, ProgressSyncUnavailable)
   await tick()
-  calls[0].reject(Object.assign(Error('版本冲突'), { code: 409 }))
+  assert.equal(calls[0].url, progressPath)
+  calls[0].reject(new ApiError(404))
   await rejected
-  const current = await api.reloadContinueWatching(133, 101)
-  assert.equal(current.revision, 2)
-  const recovered = api.saveContinueWatching(item(0))
-  await tick()
-  assert.equal(calls[1].item.revision, 2)
-  calls[1].resolve({ ...item(0), revision: 3 })
-  await recovered
+  await assert.rejects(session.save(item(20)), ProgressSyncUnavailable)
+  assert.equal(calls.length, 1)
 })

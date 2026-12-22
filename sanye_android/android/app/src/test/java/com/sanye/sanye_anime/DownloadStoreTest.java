@@ -143,7 +143,11 @@ public class DownloadStoreTest {
         assertNull(store.next());
         assertThrows(IOException.class, () -> store.addStream("https://cdn.sanye.org/video.mp4",
                 "错误格式", "video/mp4"));
-        hls.state = "downloading";
+        store.streamDownloading(hls, 20, 0, true);
+        DownloadStore.Item pending = new DownloadStore(store.root).get(hls.id);
+        assertEquals("queued", pending.state);
+        assertEquals(20, pending.bytes);
+        assertEquals(0, pending.total);
         store.streamDownloading(hls, 40, 100, true);
         store.completeStream(hls, 100, 100);
         store.recordProgress(hls.id, 9.5, 24);

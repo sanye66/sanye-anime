@@ -15,6 +15,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.security.MessageDigest;
@@ -22,7 +23,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.ContentDisposition;
 
@@ -37,10 +38,9 @@ public class FileStorageService {
     private static final Logger log = LoggerFactory.getLogger(FileStorageService.class);
 
     public static final long MAX_SIZE_BYTES = 5 * 1024 * 1024;
-    private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of(
-            "image/png", "image/jpeg", "image/webp", "image/svg+xml", "image/gif");
-    private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
-            "png", "jpg", "jpeg", "webp", "svg", "gif");
+    private static final Map<String, String> IMAGE_TYPES = Map.of(
+            "png", "image/png", "jpg", "image/jpeg", "jpeg", "image/jpeg",
+            "webp", "image/webp", "svg", "image/svg+xml", "gif", "image/gif");
 
     private final JdbcTemplate jdbc;
     private final String schema;
@@ -60,7 +60,7 @@ public class FileStorageService {
         return upload(file, bucket, null);
     }
 
-    /** 校验图片白名单、写入磁盘和元数据，并返回文件访问地址。 */
+    /** 校验图片类型、写入磁盘和待审核元数据，并返回文件地址。 */
     public UploadView upload(MultipartFile file, String bucket, Long ownerUserId) {
         if (file == null || file.isEmpty()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "文件不能为空");
@@ -70,10 +70,11 @@ public class FileStorageService {
         }
         String originalName = StringUtils.cleanPath(file.getOriginalFilename() == null ? "" : file.getOriginalFilename());
         String extension = extensionOf(originalName);
-        if (!allowedExtension(extension)) {
+        String contentType = IMAGE_TYPES.get(extension);
+        if (contentType == null) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "仅支持图片文件（png/jpg/jpeg/webp/svg/gif）");
         }
-        if (!allowedContentType(file.getContentType())) {
+        if (!contentType.equals(file.getContentType())) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "不支持的文件类型");
         }
 
@@ -82,19 +83,35 @@ public class FileStorageService {
         Path target = resolveTarget(safeBucket, objectKey);
         byte[] bytes;
         try {
-            bytes = file.getBytes();
-            Files.createDirectories(target.getParent());
-            Files.write(target, bytes);
+            try (var input = file.getInputStream()) {
+                bytes = input.readNBytes((int) MAX_SIZE_BYTES + 1);
+            }
         } catch (IOException ex) {
-            log.error("文件写入失败 key={} error={}", objectKey, ex.getMessage());
+            log.error("无法读取上传文件 key={}", objectKey, ex);
             throw new BusinessException(ErrorCode.INTERNAL_ERROR, "文件保存失败");
         }
-
-        Long id = jdbc.queryForObject(
-                "insert into " + table()
-                        + " (bucket, object_key, original_name, content_type, size_bytes, sha256, scan_status, owner_user_id, status) "
-                        + "values (?, ?, ?, ?, ?, ?, 'PASS', ?, 'ACTIVE') returning id",
-                Long.class, safeBucket, objectKey, originalName, file.getContentType(), bytes.length, sha256(bytes), ownerUserId);
+        if (bytes.length == 0 || bytes.length > MAX_SIZE_BYTES) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "文件不能为空且不能超过 5MB");
+        }
+        if (!ImageFileType.matches(bytes, contentType)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "文件内容与图片类型不符");
+        }
+        String checksum = sha256(bytes);
+        writeFile(target, bytes);
+        Long id;
+        try {
+            id = jdbc.queryForObject(
+                    "insert into " + table()
+                            + " (bucket, object_key, original_name, content_type, size_bytes, sha256, scan_status, owner_user_id, status) "
+                            + "values (?, ?, ?, ?, ?, ?, 'PENDING', ?, 'ACTIVE') returning id",
+                    Long.class, safeBucket, objectKey, originalName, contentType, bytes.length, checksum, ownerUserId);
+            if (id == null) {
+                throw new BusinessException(ErrorCode.INTERNAL_ERROR, "文件元数据保存失败");
+            }
+        } catch (RuntimeException ex) {
+            removeFailedWrite(target, ex);
+            throw ex;
+        }
         log.info("文件上传成功 id={} bucket={} key={} size={}", id, safeBucket, objectKey, bytes.length);
         return new UploadView(id, "/api/v1/files/" + id);
     }
@@ -127,17 +144,7 @@ public class FileStorageService {
 
     /** 读取文件元数据并从规范化路径加载内容。 */
     public StoredFile read(long id) {
-        FileMetaView meta = getMeta(id);
-        Path target = resolveTarget(meta.bucket(), meta.objectKey());
-        if (!Files.exists(target)) {
-            throw new BusinessException(ErrorCode.NOT_FOUND);
-        }
-        try {
-            return new StoredFile(Files.readAllBytes(target), meta.contentType(), meta.originalName());
-        } catch (IOException ex) {
-            log.error("文件读取失败 id={} error={}", id, ex.getMessage());
-            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "文件读取失败");
-        }
+        return read(getMeta(id));
     }
 
     /** 先完成所有者校验，再读取文件内容。 */
@@ -148,15 +155,49 @@ public class FileStorageService {
 
     /** 根据已校验元数据读取磁盘文件，并统一处理 IO 异常。 */
     private StoredFile read(FileMetaView meta) {
-        Path target = resolveTarget(meta.bucket(), meta.objectKey());
-        if (!Files.exists(target)) {
-            throw new BusinessException(ErrorCode.NOT_FOUND);
+        boolean pending = "PENDING".equals(meta.scanStatus());
+        if (!pending && !"PASS".equals(meta.scanStatus()) && !"CLEAN".equals(meta.scanStatus())) {
+            throw new BusinessException(ErrorCode.BAD_STATE, "文件因扫描状态不可下载");
         }
-        try {
-            return new StoredFile(Files.readAllBytes(target), meta.contentType(), meta.originalName());
+        Path target = resolveTarget(meta.bucket(), meta.objectKey());
+        try (var input = Files.newInputStream(target)) {
+            byte[] bytes = input.readNBytes((int) MAX_SIZE_BYTES + 1);
+            if (bytes.length == 0 || bytes.length > MAX_SIZE_BYTES
+                    || (pending && (!sha256(bytes).equals(meta.sha256())
+                    || !ImageFileType.matches(bytes, meta.contentType())))) {
+                throw new BusinessException(ErrorCode.BAD_STATE, "文件保存内容异常");
+            }
+            return new StoredFile(bytes, meta.contentType(), meta.originalName());
+        } catch (NoSuchFileException ex) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
         } catch (IOException ex) {
             log.error("文件读取失败 id={} error={}", meta.id(), ex.getMessage());
             throw new BusinessException(ErrorCode.INTERNAL_ERROR, "文件读取失败");
+        }
+    }
+
+    private void writeFile(Path target, byte[] bytes) {
+        Path stagedFile = null;
+        try {
+            Files.createDirectories(target.getParent());
+            stagedFile = Files.createTempFile(target.getParent(), ".upload-", ".tmp");
+            Files.write(stagedFile, bytes);
+            Files.move(stagedFile, target);
+        } catch (IOException ex) {
+            if (stagedFile != null) {
+                removeFailedWrite(stagedFile, ex);
+            }
+            log.error("文件写入失败 key={}", target.getFileName(), ex);
+            throw new BusinessException(ErrorCode.INTERNAL_ERROR, "文件保存失败");
+        }
+    }
+
+    private void removeFailedWrite(Path target, Exception cause) {
+        try {
+            Files.deleteIfExists(target);
+        } catch (IOException | SecurityException ex) {
+            cause.addSuppressed(ex);
+            log.error("未能清理失败上传留下的文件 key={}", target.getFileName(), ex);
         }
     }
 
@@ -187,16 +228,6 @@ public class FileStorageService {
         int dot = originalName.lastIndexOf('.');
         return dot < 0 || dot == originalName.length() - 1
                 ? "" : originalName.substring(dot + 1).toLowerCase(Locale.ROOT);
-    }
-
-    /** 判断文件扩展名是否在图片白名单中。 */
-    private boolean allowedExtension(String extension) {
-        return extension != null && ALLOWED_EXTENSIONS.contains(extension);
-    }
-
-    /** 判断客户端声明的 MIME 类型是否在图片白名单中。 */
-    private boolean allowedContentType(String contentType) {
-        return contentType != null && ALLOWED_CONTENT_TYPES.contains(contentType);
     }
 
     /** 计算文件摘要，供完整性校验和后续对象存储迁移使用。 */

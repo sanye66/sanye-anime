@@ -11,6 +11,7 @@ import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URI;
 import java.time.LocalDate;
@@ -45,7 +46,8 @@ public class AnimeUrlImportService {
     }
 
     /** 导入或按标题更新作品，并把同一来源页中的视频资源导入到该作品。 */
-    public AdminAnimeImportResult importFrom(String sourceUrl, boolean publish) {
+    @Transactional
+    public AdminAnimeImportResult importFrom(String sourceUrl) {
         URI uri = mediaImportService.validateSourceUrl(sourceUrl);
         URI metadataUri = metadataPage(uri);
         String rootHtml = pageFetcher.fetch(uri);
@@ -67,6 +69,12 @@ public class AnimeUrlImportService {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "来源页面未解析出作品标题");
         }
 
+        var episodes = mediaImportService.parseEpisodes(uri.toString(), rootHtml);
+        if (episodes.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "来源未提供可用的剧集，未导入作品。");
+        }
+
+        animeManageService.lockImportTitle(metadata.title());
         AdminAnimeDetailView anime = animeManageService.findBySourceUrl(uri.toString());
         if (anime == null) {
             anime = animeManageService.findByTitle(metadata.title());
@@ -76,17 +84,23 @@ public class AnimeUrlImportService {
                     metadata.summary(), String.join(",", metadata.tags()), metadata.updateText(),
                     uri.toString(), metadata.coverUrl());
         } else {
+            animeManageService.requireDraftForImport(anime.id());
             anime = animeManageService.update(anime.id(), metadata.title(), metadata.originalTitle(), metadata.type(),
                     metadata.year(), metadata.summary(), String.join(",", metadata.tags()), metadata.updateText(),
                     uri.toString(), metadata.coverUrl());
         }
-        if (publish && !"已发布".equals(anime.status())) {
-            animeManageService.updateStatus(anime.id(), "已发布");
-            anime = animeManageService.get(anime.id());
-        }
-        int episodesImported = mediaImportService.importFrom(anime.id(), uri.toString(), rootHtml).size();
+        mediaImportService.saveImportedEpisodes(anime.id(), episodes);
         homeAggregationService.invalidateAll();
-        return new AdminAnimeImportResult(anime, episodesImported);
+        return new AdminAnimeImportResult(anime, episodes.size());
+    }
+
+    @Transactional
+    public List<AnimeMemoryStore.AnimeEpisode> importEpisodes(long animeId, String sourceUrl) {
+        animeManageService.get(animeId);
+        var episodes = mediaImportService.parseEpisodes(sourceUrl, null);
+        animeManageService.requireDraftForImport(animeId);
+        mediaImportService.saveImportedEpisodes(animeId, episodes);
+        return episodes;
     }
 
     /** 读取外部作品的公开元数据和播放地址，供客户端使用站内播放器直接观看。 */

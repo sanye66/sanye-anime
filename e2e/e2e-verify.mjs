@@ -179,27 +179,9 @@ try {
   // 当前正式片库固定为 6 条，E2E 临时草稿不计入正式内容基线。
   ok('管理端仪表盘真实统计', Number.parseInt(metricValue, 10) >= 6, metricValue)
 
-  // 8b. 管理端内容管理：真实数据 + 状态流转（先复位再下架/恢复）
-    await page.request.patch('http://localhost:8082/api/v1/manage/anime/127/status', {
-    headers: { 'X-Caller-Name': 'sanye-admin-server', 'Content-Type': 'application/json' },
-    data: { status: '已发布' },
-  })
+  // 8b. 管理端内容管理：查看真实目录，使用本次创建的草稿验证状态流转。
   await page.goto(`${ADMIN_BASE}/content`, { waitUntil: 'domcontentloaded', timeout: 20000 })
   await page.getByText('你的名字', { exact: false }).first().waitFor({ timeout: 15000 })
-  const downBtn = page.locator('.el-table__row').first().getByRole('button', { name: '下架' })
-  if ((await downBtn.count()) > 0) {
-    await downBtn.click()
-    await page.waitForTimeout(1000)
-  }
-  const afterDown = await page.locator('.el-table__row').first().innerText()
-  ok('管理端内容状态流转', afterDown.includes('已下架'), '下架操作生效')
-  const repubBtn = page.locator('.el-table__row').first().getByRole('button', { name: '重新发布' })
-  if ((await repubBtn.count()) > 0) {
-    await repubBtn.click()
-    await page.waitForTimeout(1000)
-  }
-  const afterRestore = await page.locator('.el-table__row').first().innerText()
-  ok('管理端恢复发布', afterRestore.includes('已发布'), '重新发布生效')
 
   // 8b2. 内容管理：新建草稿 + 编辑（T-F-03 深化）
   const crudTitle = `E2E 新建测试番 ${Date.now()}`
@@ -219,6 +201,18 @@ try {
   await page.getByText(/作品已更新/).waitFor({ timeout: 10000 })
   const editedRow = page.locator('.el-table__row').filter({ hasText: crudTitle })
   ok('管理端编辑作品', (await editedRow.innerText()).includes('草稿'), '编辑后仍为草稿（不改变发布状态）')
+  const submitReview = editedRow.getByRole('button', { name: '提交审核', exact: true })
+  const publish = editedRow.getByRole('button', { name: '通过并发布', exact: true })
+  const unpublish = editedRow.getByRole('button', { name: '下架', exact: true })
+  for (const restored of [false, true]) {
+    await submitReview.click()
+    await editedRow.getByText('待审核', { exact: true }).waitFor()
+    await publish.click()
+    await editedRow.getByText('已发布', { exact: true }).waitFor()
+    await unpublish.click()
+    await editedRow.getByText('已下架', { exact: true }).waitFor()
+    ok(restored ? '管理端重新审核后恢复发布' : '管理端内容状态流转', true, '提交审核、通过并发布、下架均生效')
+  }
 
   // 8c. 客户端反馈提交 + 管理端处理闭环
   await page.goto(`${BASE}/mine/feedback`, { waitUntil: 'domcontentloaded', timeout: 20000 })

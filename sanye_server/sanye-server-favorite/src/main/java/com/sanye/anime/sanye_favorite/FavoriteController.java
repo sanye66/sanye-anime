@@ -1,6 +1,8 @@
 package com.sanye.anime.sanye_favorite;
 
 import com.sanye.anime.sanye_core.auth.AuthContext;
+import com.sanye.anime.sanye_core.exception.BusinessException;
+import com.sanye.anime.sanye_core.exception.ErrorCode;
 import com.sanye.anime.sanye_core.web.ApiResponse;
 import com.sanye.anime.sanye_core.web.PageResult;
 import com.sanye.anime.sanye_core.web.RequestIdFilter;
@@ -23,6 +25,7 @@ import org.springframework.http.ResponseEntity;
 
 import java.util.Map;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * 收藏与历史接口（T-F-02），路由与前端 favorite.ts 对齐。
@@ -83,6 +86,20 @@ public class FavoriteController {
         return ApiResponse.ok(null, requestId());
     }
 
+    /** 删除当前归属人的指定作品浏览记录。 */
+    @DeleteMapping("/history/{animeId}")
+    public ApiResponse<Void> removeHistory(@PathVariable long animeId) {
+        favoriteService.removeHistory(ownerKey(), animeId);
+        return ApiResponse.ok(null, requestId());
+    }
+
+    /** 清空当前归属人的作品浏览记录。 */
+    @DeleteMapping("/history")
+    public ApiResponse<Void> clearHistory() {
+        favoriteService.clearHistory(ownerKey());
+        return ApiResponse.ok(null, requestId());
+    }
+
     /** 查询当前用户最近保存的继续观看进度。 */
     @GetMapping("/continue-watching")
     public ApiResponse<List<ContinueWatchingItem>> continueWatching(
@@ -107,6 +124,16 @@ public class FavoriteController {
     @GetMapping("/continue-watching/{animeId}/{episodeId}")
     public ApiResponse<ContinueWatchingItem> continueWatchingEpisode(@PathVariable long animeId, @PathVariable long episodeId) {
         return ApiResponse.ok(favoriteService.continueWatchingEpisode(ownerKey(), animeId, episodeId), requestId());
+    }
+
+    /** 单集条件写入单独使用此路径，旧版服务不会将其当作集合上的无条件写入。 */
+    @PutMapping("/continue-watching/{animeId}/{episodeId}")
+    public ApiResponse<ContinueWatchingItem> saveContinueWatchingEpisode(
+            @PathVariable long animeId, @PathVariable long episodeId, @RequestBody ContinueWatchingRequest body) {
+        if (body.revision() == null || !Objects.equals(body.animeId(), animeId) || !Objects.equals(body.episodeId(), episodeId)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "请提供版本号，且作品和剧集编号须与请求路径一致");
+        }
+        return ApiResponse.ok(favoriteService.saveContinueWatching(ownerKey(), body), requestId());
     }
 
     @ExceptionHandler(ProgressConflictException.class)

@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { scheduleApi, type ScheduleDayKey } from '@/api/schedule'
 import { isSupportedAnimeId } from '@/data/animeCatalog'
 import { catalogSnapshotAsOf } from '@/data/bundledCatalog'
-import { buildScheduleCalendar, nextWeeklyStart, type ScheduleCalendarItem } from '@/data/scheduleCalendar'
+import { buildScheduleCalendar, planSystemReminder, type ScheduleCalendarItem } from '@/data/scheduleCalendar'
 import { desktopMode } from '@/desktop'
 import { desktopReminders, desktopRemindersAvailable } from '@/platform/desktop/reminders'
 
@@ -81,6 +81,7 @@ function weekDatesFrom(iso: string): Record<ScheduleDayKey, string> {
 
 const loading = ref(true)
 const apiError = ref(false)
+const dayTabs = ref<HTMLDivElement>()
 const scheduleMap = ref<Record<ScheduleDayKey, ScheduleItem[]>>(desktopMode ? emptySchedule() : copyLocalSchedule())
 const weekDates = ref<Record<ScheduleDayKey, string>>(weekDatesFrom(new Date().toISOString()))
 
@@ -91,7 +92,6 @@ function emptySchedule(): Record<ScheduleDayKey, ScheduleItem[]> {
 /** 加载服务端周排期；网页模式失败时展示演示排期，桌面模式展示错误。 */
 async function loadSchedule() {
   loading.value = true
-  apiError.value = false
   try {
     const data = await scheduleApi.week()
     const next = emptySchedule()
@@ -109,12 +109,23 @@ async function loadSchedule() {
     }
     scheduleMap.value = next
     weekDates.value = weekDatesFrom(data.generatedAt)
+    apiError.value = false
   } catch {
     apiError.value = true
     scheduleMap.value = desktopMode ? emptySchedule() : copyLocalSchedule()
     weekDates.value = weekDatesFrom(new Date().toISOString())
   } finally {
     loading.value = false
+  }
+}
+
+async function retrySchedule(event: MouseEvent) {
+  if (loading.value) return
+  const wasFocused = event.currentTarget === document.activeElement
+  await loadSchedule()
+  await nextTick()
+  if (wasFocused && document.activeElement === document.body) {
+    dayTabs.value?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus({ preventScroll: true })
   }
 }
 
@@ -128,6 +139,27 @@ function todayScheduleKey(): ScheduleDayKey {
 }
 
 const selectedDay = ref<ScheduleDayKey>(todayScheduleKey())
+
+async function navigateDays(event: KeyboardEvent) {
+  if (!(event.target instanceof HTMLButtonElement) || event.altKey || event.ctrlKey || event.metaKey) return
+  const current = DAY_META.findIndex(day => day.key === selectedDay.value)
+  const last = DAY_META.length - 1
+  let index: number
+  switch (event.key) {
+    case 'ArrowLeft': index = current === 0 ? last : current - 1; break
+    case 'ArrowRight': index = current === last ? 0 : current + 1; break
+    case 'Home': index = 0; break
+    case 'End': index = last; break
+    default: return
+  }
+  event.preventDefault()
+  selectedDay.value = DAY_META[index].key
+  await nextTick()
+  const tab = dayTabs.value?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+  tab?.focus({ preventScroll: true })
+  tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
 const markerStorageKey = 'sanye:schedule:watch-marks:v1'
 function readMarkers(): string[] {
   try {
@@ -136,6 +168,7 @@ function readMarkers(): string[] {
   } catch { return [] }
 }
 const markedItems = ref(readMarkers())
+const pendingMarkers = ref(new Set<string>())
 const markerError = ref(false)
 const calendarNotice = ref('')
 const days = computed<DayMeta[]>(() =>
@@ -187,42 +220,46 @@ function markerKey(item: ScheduleItem, day = selectedDay.value) {
 }
 
 async function toggleMarker(item: ScheduleItem) {
-  const key = markerKey(item)
-  const next = markedItems.value.includes(key)
-    ? markedItems.value.filter(entry => entry !== key)
-    : [...markedItems.value, key].slice(-200)
+  const day = selectedDay.value
+  const key = markerKey(item, day)
+  if (pendingMarkers.value.has(key)) return
+  pendingMarkers.value.add(key)
   markerError.value = false
-  const removing = !next.includes(key)
-  if (desktopMode && desktopRemindersAvailable()) {
-    try {
-      if (removing) await desktopReminders.cancel(key)
-      else {
-        const dayIndex = DAY_META.findIndex(meta => meta.key === selectedDay.value)
-        const start = nextWeeklyStart(dayIndex, item.time, new Date())
-        if (start) {
-          const supported = (await desktopReminders.capabilities()).supported
-          if (supported) {
+  calendarNotice.value = ''
+  const removing = markedItems.value.includes(key)
+  try {
+    if (desktopMode && desktopRemindersAvailable()) {
+      try {
+        if (removing) await desktopReminders.cancel(key)
+        else if ((await desktopReminders.capabilities()).supported) {
+          const plan = planSystemReminder(DAY_META.findIndex(meta => meta.key === day), item.time)
+          if (!plan) calendarNotice.value = '临近更新时间，已保存本地标记。'
+          else {
             const accepted = await desktopReminders.schedule({
-              id: key, title: `《${item.title}》即将更新`, body: item.episode, triggerAt: start.getTime() - 15 * 60_000,
+              id: key, title: `《${item.title}》即将更新`, body: item.episode, triggerAt: plan.triggerAt,
             })
             calendarNotice.value = accepted
-              ? '已安排本机系统通知，提前 15 分钟提醒；完全退出应用后，请在提醒时间前重新打开。'
+              ? plan.shortened
+                ? '临近更新时间，已安排尽快提醒，请保持应用运行。'
+                : '已安排本机系统通知，提前 15 分钟提醒；完全退出应用后，请在提醒时间前重新打开。'
               : '系统通知未安排，可继续导出日历。'
           }
         }
+      } catch {
+        if (removing) {
+          calendarNotice.value = '系统提醒取消失败，标记仍保留，请重试。'
+          return
+        }
+        calendarNotice.value = '系统通知安排失败，可继续导出日历。'
       }
-    } catch {
-      if (removing) {
-        calendarNotice.value = '系统提醒取消失败，标记仍保留，请重试。'
-        return
-      }
-      calendarNotice.value = '系统通知安排失败，可继续导出日历。'
     }
-  }
-  try {
+    const next = removing
+      ? markedItems.value.filter(entry => entry !== key)
+      : [...markedItems.value, key].slice(-200)
     localStorage.setItem(markerStorageKey, JSON.stringify(next))
     markedItems.value = next
-  } catch { markerError.value = true }
+  } catch { markerError.value = true; calendarNotice.value = '' }
+  finally { pendingMarkers.value.delete(key) }
 }
 
 function hasMarker(item: ScheduleItem, day = selectedDay.value) {
@@ -268,28 +305,37 @@ onMounted(() => {
       <div class="schedule-summary"><strong>{{ totalScheduleCount }}</strong><span>本周场次</span></div>
     </div>
 
-    <div v-if="loading" class="schedule-status-hint" aria-live="polite">排期加载中…</div>
-    <div v-else-if="apiError" class="schedule-status-hint schedule-status-error" role="status">
-      {{ desktopMode ? '排期加载失败，请稍后重试。' : `加载失败，当前为随包演示排期 · 目录快照 ${new Date(catalogSnapshotAsOf).toLocaleDateString('zh-CN')} · 非实时` }}
-      <button class="schedule-retry" type="button" @click="loadSchedule">重试</button>
+    <div v-if="apiError" class="feed-error feed-retry schedule-status-error">
+      <span role="status">{{ loading ? '正在重新读取排期。' : desktopMode ? '排期加载失败，请稍后重试。' : `加载失败，当前为随包演示排期 · 目录快照 ${new Date(catalogSnapshotAsOf).toLocaleDateString('zh-CN')} · 非实时` }}</span>
+      <button class="text-button" type="button" :aria-disabled="loading || undefined" @click="retrySchedule">{{ loading ? '重试中…' : '重试' }}</button>
     </div>
+    <div v-else-if="loading" class="schedule-status-hint" aria-live="polite">排期加载中…</div>
     <div v-if="markedScheduleItems.length" class="schedule-reminder-actions">
       <button class="schedule-reminder" type="button" @click="exportScheduleCalendar">导出提醒日历 · {{ markedScheduleItems.length }}</button>
       <span>导入系统日历后由设备本地提醒，不依赖账号或云服务。</span>
     </div>
     <p v-if="calendarNotice" class="schedule-status-hint" role="status">{{ calendarNotice }}</p>
 
-    <div class="schedule-day-tabs" role="tablist" aria-label="排期日期">
-      <button v-for="day in days" :key="day.key" class="schedule-day-tab" :class="{ active: selectedDay === day.key }" type="button" role="tab" :aria-selected="selectedDay === day.key" @click="selectedDay = day.key"><strong>{{ day.label }}</strong><span>{{ day.date }}</span></button>
+    <div ref="dayTabs" class="schedule-day-tabs" role="tablist" aria-label="排期日期" @keydown="navigateDays">
+      <button v-for="day in days" :id="`schedule-tab-${day.key}`" :key="day.key" class="schedule-day-tab" :class="{ active: selectedDay === day.key }"
+        type="button" role="tab" aria-controls="weekly-schedule-panel" :aria-selected="selectedDay === day.key"
+        :tabindex="selectedDay === day.key ? 0 : -1" @click="selectedDay = day.key"><strong>{{ day.label }}</strong><span>{{ day.date }}</span></button>
     </div>
     <p v-if="markerError" class="schedule-status-hint schedule-status-error" role="alert">标记保存失败，请重试。</p>
 
-    <section class="schedule-list-panel" aria-label="排期列表">
+    <section id="weekly-schedule-panel" class="schedule-list-panel" role="tabpanel" :aria-labelledby="`schedule-tab-${selectedDay}`"
+      :tabindex="scheduleItems.length ? undefined : 0" :aria-busy="loading">
       <article v-for="item in scheduleItems" :key="`${selectedDay}-${item.title}-${item.episode}`" class="schedule-detail-row" :class="`detail-${item.tone}`">
         <div class="schedule-detail-time"><strong>{{ item.time }}</strong><span>{{ item.state }}</span></div>
         <div class="schedule-detail-pin" aria-hidden="true"></div>
         <div class="schedule-detail-copy"><strong>{{ item.title }} <em>· {{ item.episode }}</em></strong><p>{{ item.description }}</p></div>
-        <div class="schedule-detail-actions"><RouterLink class="text-button" :to="`/anime/${item.animeId}`">查看作品</RouterLink><button class="schedule-reminder" type="button" :aria-pressed="hasMarker(item)" @click="toggleMarker(item)">{{ hasMarker(item) ? '已标记' : '标记想看' }}</button></div>
+        <div class="schedule-detail-actions">
+          <RouterLink class="text-button" :to="`/anime/${item.animeId}`">查看作品</RouterLink>
+          <button class="schedule-reminder" type="button" :aria-pressed="hasMarker(item)"
+            :aria-disabled="pendingMarkers.has(markerKey(item)) || undefined" @click="toggleMarker(item)">
+            {{ pendingMarkers.has(markerKey(item)) ? (hasMarker(item) ? '正在取消…' : '正在标记…') : (hasMarker(item) ? '已标记' : '标记想看') }}
+          </button>
+        </div>
       </article>
       <div v-if="!loading && !scheduleItems.length && !apiError" class="repository-empty" role="status">当天暂无排期</div>
     </section>

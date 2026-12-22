@@ -24,3 +24,33 @@ test('已完成分片销毁不再发取消，重复中止只取消一次原生�
   other.load({url:value.url,responseType:'arraybuffer'},{timeout:1000},{onSuccess:assert.fail});other.abort();other.abort();other.destroy();
   resolve(value);await tick();assert.equal(pending.cancel.length,1);
 });
+
+test('换线取消旧清单的真实原生请求，且不会中断另一个播放器的读取消费者', async () => {
+  const finish = []
+  const fixture = setup(() => new Promise(resolve => finish.push(resolve)))
+  const headers = { Referer: 'https://example.org/' }
+  const warming = fixture.prewarm(value.url, headers)
+  const first = new fixture.Loader()
+  const second = new fixture.Loader()
+  const context = { url: value.url, responseType: 'text' }
+  const callbacks = { onSuccess: assert.fail }
+  first.load(context, { timeout: 1000 }, callbacks)
+  second.load(context, { timeout: 1000 }, callbacks)
+  assert.equal(fixture.calls.length, 1)
+  first.abort()
+  assert.equal(fixture.cancel.length, 0)
+  second.abort()
+  assert.deepEqual(fixture.cancel.map(call => call.id), [fixture.calls[0].id])
+  const next = new fixture.Loader()
+  let received
+  next.load(context, { timeout: 1000 }, { onSuccess: response => { received = response } })
+  assert.equal(fixture.calls.length, 2)
+  finish[0](value)
+  await warming
+  assert.equal(received, undefined)
+  finish[1](value)
+  await tick()
+  assert.equal(received.data, '#EXTM3U')
+  next.destroy()
+  assert.equal(fixture.cancel.length, 1)
+})

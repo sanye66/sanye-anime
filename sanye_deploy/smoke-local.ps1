@@ -256,6 +256,8 @@ $userAuthorization = New-UserAuthorization
 $uploadResp = & curl.exe -s -X POST "$Gateway/api/v1/files" -H "X-Device-Id: $DeviceId" -H "Authorization: $userAuthorization" -F "file=@$uploadFile;type=image/svg+xml" -F 'bucket=anime' | ConvertFrom-Json
 Assert-True ($uploadResp.code -eq 0 -and $uploadResp.data.id -gt 0) 'POST /api/v1/files 上传图片'
 $fileId = $uploadResp.data.id
+$fileMeta = Invoke-RestMethod -Uri "$Gateway/api/v1/files/$fileId/meta" -Headers @{ 'X-Device-Id' = $DeviceId; Authorization = $userAuthorization } -TimeoutSec 15
+Assert-True ($fileMeta.code -eq 0 -and $fileMeta.data.scanStatus -eq 'PENDING') '未接入扫描的上传文件标记为 PENDING'
 $downloadStatus = & curl.exe -s -o NUL -w "%{http_code}" "$Gateway/api/v1/files/$fileId" -H "X-Device-Id: $DeviceId" -H "Authorization: $userAuthorization"
 Assert-True ($downloadStatus -eq '200') 'GET /api/v1/files/{id} 下载文件'
 $exeFile = Join-Path $env:TEMP "sanye-smoke-$DeviceId.exe"
@@ -293,6 +295,8 @@ $statusPatch = Invoke-RestMethod -Uri "$Gateway/api/v1/admin/anime/127/status" -
 Assert-True ($statusPatch.code -eq 200 -and $statusPatch.data.status -eq '已下架') '管理端状态更新生效'
 $hidden = Get-Api '/api/v1/anime/127'
 Assert-True ($hidden.code -eq 2003) '下架作品对客户端不可见'
+$submitRestorePatch = Invoke-RestMethod -Uri "$Gateway/api/v1/admin/anime/127/status" -Method Patch -ContentType 'application/json' -Headers @{ 'X-Device-Id' = $DeviceId; Authorization = "Bearer $($adminLogin.token)" } -Body '{"status":"待审核"}' -TimeoutSec 15
+Assert-True ($submitRestorePatch.code -eq 200 -and $submitRestorePatch.data.status -eq '待审核') '下架作品重新提交审核成功'
 $restorePatch = Invoke-RestMethod -Uri "$Gateway/api/v1/admin/anime/127/status" -Method Patch -ContentType 'application/json' -Headers @{ 'X-Device-Id' = $DeviceId; Authorization = "Bearer $($adminLogin.token)" } -Body '{"status":"已发布"}' -TimeoutSec 15
 Assert-True ($restorePatch.code -eq 200 -and $restorePatch.data.status -eq '已发布') '恢复发布成功'
 $adminApiH = @{ 'X-Device-Id' = $DeviceId; Authorization = "Bearer $($adminLogin.token)"; 'Content-Type' = 'application/json' }

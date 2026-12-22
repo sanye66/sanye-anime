@@ -5,6 +5,15 @@ import static com.sanye.sanye_anime.Media3PlaybackWatchdog.Failure.*;
 import org.junit.Test;
 
 public class Media3PlaybackWatchdogTest {
+    @Test public void seekRetryRequiresAnInteractivePlayerStillBufferingAtEightSeconds() {
+        assertFalse(Media3PlaybackWatchdog.offerSeekRetry(7999, true, true));
+        assertFalse(Media3PlaybackWatchdog.offerSeekRetry(8000, false, true));
+        assertFalse(Media3PlaybackWatchdog.offerSeekRetry(8000, true, false));
+        assertTrue(Media3PlaybackWatchdog.offerSeekRetry(8000, true, true));
+        assertTrue(Media3PlaybackWatchdog.allowSeekRecoveryWindow(19999, true, true));
+        assertFalse(Media3PlaybackWatchdog.allowSeekRecoveryWindow(20000, true, true));
+        assertFalse(Media3PlaybackWatchdog.allowSeekRecoveryWindow(12000, false, true));
+    }
     @Test public void enforcesBothSettledFirstFrameBudgets() {
         for (long budget : new long[]{20000, 30000}) {
             Media3PlaybackWatchdog guard = new Media3PlaybackWatchdog(0, budget);

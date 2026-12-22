@@ -33,6 +33,7 @@ function progressFixture() {
     downloadedPlaybackUrl: '', seekMax: { value: 1200 }, seekDragging: { value: false }, seekingPlayback: { value: false }, playbackSeconds: { value: 10 },
     playbackEnded: { value: false }, pendingSeekTarget: null, motionGuardResumeAt: 0, performance: { now: () => 0 }, motionStability: { reset() {} },
     cancelAutoNext() {}, syncPlaybackDuration() {}, scheduleChromeHide() {}, enhancementSession: null,
+    clearSeekRetry() {}, hls: null,
     clearPlaybackStallWatchdog() {}, armPlaybackStallWatchdog() {}, progressQueue: Promise.resolve(),
     section: { value: 'detail' }, displayText: value => value, safeCoverUrl: value => value, withNativeTimeout: promise => promise,
     androidCatalog: { recordProgress: async entry => { writes.push(entry); return { item: { ...entry, updatedAt: 2 + writes.length } } } },
@@ -40,6 +41,32 @@ function progressFixture() {
   }, ['persistProgress', 'safeLabel', 'sameHistorySource', 'bestHistoryRecord', 'commitSeekTo', 'onSeekSettled'])
   return { scope, writes, record, item }
 }
+test('安卓 HLS 定位重试只重启目标分片，旧会话计时器不能显示按钮', () => {
+  const calls = []
+  let fire
+  const element = { seeking: true, paused: true }
+  const scope = loadFunctions({
+    video: { value: element }, seekDragging: { value: false }, seekRetryAvailable: { value: false },
+    seekRetryTimer: undefined, playbackGeneration: 1, playbackSeconds: { value: 37 },
+    hls: { stopLoad: () => calls.push('stop'), startLoad: position => calls.push(position) },
+    window: { setTimeout(callback, delay) { assert.equal(delay, 8000); fire = callback; return 1 }, clearTimeout() {} },
+    document: { activeElement: null }, seekBar: { value: null },
+  }, ['clearSeekRetry', 'armSeekRetry', 'retryHlsSeek'])
+  scope.armSeekRetry(element)
+  scope.playbackGeneration++
+  fire()
+  assert.equal(scope.seekRetryAvailable.value, false)
+  scope.armSeekRetry(element)
+  fire()
+  assert.equal(scope.seekRetryAvailable.value, true)
+  scope.retryHlsSeek({ currentTarget: {} })
+  scope.retryHlsSeek({ currentTarget: {} })
+  assert.deepEqual(calls, ['stop', 37])
+  assert.equal(element.paused, true)
+  element.seeking = false
+  fire()
+  assert.equal(scope.seekRetryAvailable.value, false)
+})
 test('异常回退仍受保护，明确回拖保存并覆盖跨线路旧进度，下一次异常回退继续受保护', async () => {
   const { scope, writes, record, item } = progressFixture()
   await scope.persistProgress()
@@ -108,6 +135,7 @@ test('重复选集标识按线路取请求头，带请求头的 MP4 与 HLS 交�
       disposePlayer() {}, retainedNativeId: '', nativePlaybackAvailable: () => true, playbackGeneration: 1,
       downloadedPlaybackUrl: '', downloadedPlaybackId: '', offlineResumePosition: 0, activeEpisodeId: { value: '' }, activeEpisodeTitle: { value: '' }, activeLineId: { value: '' },
       playerError: { value: '' }, lastSavedAt: 0, nativePlaybackActive: { value: false }, settings: { value: { autoPlay: true } },
+      nativeLineFailure: { value: undefined },
       loadHlsModule: async () => ({}), inlineMediaAvailable: () => false, prewarmInlineManifest() {}, prefetchHlsManifest() {},
       startMedia3Playback: async (...args) => calls.push(args),
     }, ['watch'])

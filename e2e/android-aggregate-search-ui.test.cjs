@@ -6,7 +6,7 @@ const path = require('node:path')
 const { chromium } = require('playwright')
 const os = require('node:os')
 
-async function fixture(run) {
+async function fixture(run, sourceSelectionRequired = false) {
   const root = path.resolve(__dirname, '../sanye_client/dist-android')
   const server = createServer(async (request, response) => {
     try {
@@ -21,12 +21,12 @@ async function fixture(run) {
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
     page.setDefaultTimeout(6000)
-    await page.addInitScript(() => {
+    await page.addInitScript(sourceSelectionRequired => {
       window.androidBridge = {}
       const rule = names => JSON.stringify({ exportedMediaSourceDataList: { mediaSources: names.map(name => ({ factoryId: 'web-selector', version: 2, arguments: { name } })) } })
       const first = rule(['当前站']), second = rule(['已退役', '快站', '慢站', '坏站'])
       localStorage.setItem('sanye:subscriptions:site-presets:v1', '1')
-      localStorage.setItem('sanye:subscriptions:v1', JSON.stringify({ active: 'https://first.example/sub', activeSourceIndex: 0, items: [
+      localStorage.setItem('sanye:subscriptions:v1', JSON.stringify({ active: 'https://first.example/sub', activeSourceIndex: 0, sourceSelectionRequired, items: [
         { url: 'https://first.example/sub', content: first, updatedAt: Date.now() },
         { url: 'https://second.example/sub', content: second, updatedAt: Date.now() },
       ] }))
@@ -51,7 +51,7 @@ async function fixture(run) {
           if (method === 'recordProgress') { window.__history.push(options); return { item: options } }
           if (method === 'subscriptionSearch') {
             const name = JSON.parse(options.content).exportedMediaSourceDataList.mediaSources[options.sourceIndex].arguments.name
-            if (name === '坏站') throw new Error('来源断开')
+            if (name === '坏站' || window.__offline) throw new Error('来源断开')
             if (name === '慢站' || window.__slow) await new Promise(resolve => window.__pending.push(resolve))
             if (name !== '快站') return { hits: [] }
             return { hits: [2, 1].map(season => ({ title: options.keyword + ' 第' + season + '季', sourceUrl: 'https://shared.example/work/' + season, coverUrl: '', summary: '', sourceIndex: options.sourceIndex })) }
@@ -61,12 +61,29 @@ async function fixture(run) {
           return {}
         },
       }
-    })
+    }, sourceSelectionRequired)
     await page.goto('http://127.0.0.1:' + server.address().port + '/')
     await page.locator('.android-top-search').click()
     await run(page)
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
 }
+
+test('来源身份变化时直接打开选择器，保留搜索词与随包线路', { timeout: 15000 }, async () => fixture(async page => {
+  const input = page.getByLabel('作品关键词')
+  await input.fill('你的名字')
+  const choose = page.getByRole('button', { name: '选择来源', exact: true })
+  await choose.waitFor()
+  assert.equal(await page.getByRole('button', { name: '重新搜索', exact: true }).count(), 0)
+  assert.equal(await page.getByRole('button', { name: '站内观看 你的名字' }).isEnabled(), true)
+  assert.equal(await page.evaluate(() => window.__calls.filter(call => call.method === 'subscriptionSearch').length), 0)
+  await choose.click()
+  const dialog = page.getByRole('dialog', { name: '选择订阅' })
+  await dialog.getByRole('button', { name: /当前站/ }).click()
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(await input.inputValue(), '你的名字')
+  await page.getByRole('button', { name: '搜索来源', exact: true }).click()
+  await page.waitForFunction(() => window.__calls.some(call => call.method === 'subscriptionSearch' && call.keyword === '你的名字'))
+}, true))
 
 test('聚合快源先展示、失败可见、跨订阅原索引播放与历史不改变当前来源', { timeout: 25000 }, async () => fixture(async page => {
   assert.equal(await page.getByRole('button', { name: '当前来源', exact: true }).getAttribute('aria-pressed'), 'true')
@@ -74,8 +91,14 @@ test('聚合快源先展示、失败可见、跨订阅原索引播放与历史�
   await page.getByLabel('作品关键词').fill('聚合作品')
   await page.locator('.android-search-form').getByRole('button', { name: '搜索来源' }).click()
   await page.waitForFunction(() => document.querySelectorAll('.android-source-results li').length === 2)
+  const sourceProgress = page.getByText('各来源进度', { exact: true })
+  await sourceProgress.waitFor({ timeout: 1500 })
+  assert.equal(await page.getByLabel('各来源搜索状态').isVisible(), false, '先显示快源作品，详细进度按需展开')
+  await sourceProgress.click()
+  assert.equal(await page.getByLabel('各来源搜索状态').isVisible(), true)
   assert.match(await page.getByLabel('各来源搜索状态').innerText(), /慢站\s+搜索中/)
   assert.match(await page.getByLabel('各来源搜索状态').innerText(), /坏站\s+失败/)
+  await sourceProgress.click()
   await page.screenshot({ path: path.join(os.tmpdir(), 'sanye-android-aggregate-search.png'), fullPage: true })
   assert.equal((await page.evaluate(() => window.__calls.filter(call => call.method === 'subscriptionPreview'))).length, 0)
   await page.locator('.android-source-results li').first().getByRole('button', { name: '立即观看' }).click()
@@ -111,7 +134,8 @@ test('取消、切关键词与部分失败重试隔离迟到结果并重新请�
   await page.locator('.android-search-form').getByRole('button', { name: '搜索来源' }).click()
   await page.waitForFunction(() => document.querySelectorAll('.android-source-results li').length === 2)
   await page.getByRole('button', { name: '取消搜索', exact: true }).click()
-  await page.waitForFunction(() => document.querySelector('.android-search-source-states').innerText.includes('已取消'))
+  await page.getByText('各来源进度', { exact: true }).click()
+  await page.locator('.android-search-source-states [data-status="cancelled"]').first().waitFor()
   await page.getByText('已取消搜索', { exact: true }).waitFor()
   assert.equal(await page.getByRole('alert').count(), 0)
   await page.getByLabel('作品关键词').fill('新作品')
@@ -191,11 +215,30 @@ test('真实桥接慢源十二秒超时，快源结果保留并可重试', { tim
   await page.getByLabel('作品关键词').fill('超时作品')
   await page.locator('.android-search-form').getByRole('button', { name: '搜索来源' }).click()
   await page.waitForFunction(() => document.querySelectorAll('.android-source-results li').length === 2)
-  await page.waitForFunction(() => document.querySelector('.android-search-source-states').innerText.includes('超时'), undefined, { timeout: 15000 })
+  await page.getByText('各来源进度', { exact: true }).click()
+  await page.locator('.android-search-source-states [data-status="timeout"]').first().waitFor({ timeout: 15000 })
   assert.match(await page.getByLabel('各来源搜索状态').innerText(), /慢站\s+超时/)
   assert.equal(await page.locator('.android-source-results li').count(), 2)
   assert.match(await page.getByRole('alert').innerText(), /部分来源暂不可用/)
   assert.ok((await page.evaluate(() => window.__calls.filter(call => call.method === 'cancelSearch'))).length)
+}))
+
+test('全部来源失败时明确区分搜索失败与无匹配', { timeout: 10000 }, async () => fixture(async page => {
+  await page.evaluate(() => { window.__offline = true })
+  await page.getByRole('button', { name: '全部已保存来源', exact: true }).click()
+  await page.getByLabel('作品关键词').fill('来源全部失败验收')
+  await page.getByRole('button', { name: '搜索来源', exact: true }).click()
+  const failure = page.getByRole('alert')
+  await failure.waitFor()
+  assert.match(await failure.innerText(), /所有在线来源暂不可用/)
+  assert.equal(await page.getByText('没有找到匹配作品', { exact: true }).count(), 0)
+  await page.getByText('各来源进度', { exact: true }).click()
+  const states = page.getByLabel('各来源搜索状态')
+  assert.equal(await states.locator('[data-status="failed"]').count(), await states.locator('li').count())
+  await page.evaluate(() => { window.__offline = false })
+  await failure.getByRole('button', { name: '重新搜索', exact: true }).click()
+  await page.locator('.android-source-results li').first().waitFor()
+  await page.evaluate(() => window.__release())
 }))
 
 test('首次无结果时主动取消只提示已取消，不显示失败或无匹配', { timeout: 10000 }, async () => fixture(async page => {

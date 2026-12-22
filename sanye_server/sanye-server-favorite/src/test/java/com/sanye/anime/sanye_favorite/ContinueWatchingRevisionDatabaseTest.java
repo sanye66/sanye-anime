@@ -28,7 +28,8 @@ class ContinueWatchingRevisionDatabaseTest {
 
     @BeforeAll
     static void migrate() {
-        var source = new DriverManagerDataSource(System.getenv("SANYE_FAVORITE_TEST_DB_URL"), "postgres", "");
+        var source = new DriverManagerDataSource(System.getenv("SANYE_FAVORITE_TEST_DB_URL"), "postgres",
+                System.getenv().getOrDefault("SANYE_FAVORITE_TEST_DB_PASSWORD", ""));
         jdbc = new JdbcTemplate(source);
         Flyway.configure().dataSource(source).schemas("sanye_favorite").target("3").load().migrate();
         jdbc.update("insert into sanye_favorite.sanye_user_continue_watching "
@@ -80,6 +81,25 @@ class ContinueWatchingRevisionDatabaseTest {
         assertEquals(1L, service.continueWatchingEpisode("user:1", 1, 2).revision());
         race(1L);
         assertEquals(2L, service.continueWatchingEpisode("user:1", 1, 2).revision());
+    }
+
+    @Test
+    void olderServiceUpdateDuringRollbackInvalidatesThePreviouslyReadRevision() {
+        service.saveContinueWatching("user:1", request(120, 0L));
+        // 模拟旧服务回滚后仍执行不认识 revision 列的 UPSERT。
+        jdbc.update("""
+                insert into sanye_favorite.sanye_user_continue_watching
+                    (owner_key, anime_id, episode_id, position_seconds, duration_seconds, updated_at)
+                    values ('user:1', 1, 2, 270, 1000, now())
+                on conflict (owner_key, anime_id, episode_id) do update set
+                    position_seconds = excluded.position_seconds, duration_seconds = excluded.duration_seconds,
+                    updated_at = now()
+                """);
+        assertThrows(ProgressConflictException.class, () -> service.saveContinueWatching("user:1", request(130, 1L)));
+        ContinueWatchingItem current = service.continueWatchingEpisode("user:1", 1, 2);
+        assertEquals(270L, current.positionSeconds());
+        assertEquals(2L, current.revision());
+        assertEquals(3L, service.saveContinueWatching("user:1", request(0, 2L)).revision());
     }
 
     private void race(long revision) throws Exception {

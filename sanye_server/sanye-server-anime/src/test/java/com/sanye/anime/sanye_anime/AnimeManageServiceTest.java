@@ -40,6 +40,8 @@ class AnimeManageServiceTest {
         assertFalse(service.isPublished(1));
         assertTrue(service.isPublished(2));
 
+        assertThrows(BusinessException.class, () -> service.updateStatus(1, "已发布"));
+        service.updateStatus(1, "待审核");
         service.updateStatus(1, "已发布");
         assertTrue(service.isPublished(1));
     }
@@ -65,6 +67,8 @@ class AnimeManageServiceTest {
         assertEquals(SEED_COUNT + 1, service.listAll().size());
         assertFalse(service.isPublished(created.id()), "草稿不应公开可见");
 
+        assertThrows(BusinessException.class, () -> service.updateStatus(created.id(), "已发布"));
+        service.updateStatus(created.id(), "待审核");
         service.updateStatus(created.id(), "已发布");
         assertTrue(service.isPublished(created.id()));
         AnimeMemoryStore.AnimeDetail detail = AnimeMemoryStore.detailOf(created.id());
@@ -84,6 +88,7 @@ class AnimeManageServiceTest {
     void updateModifiesFieldsAndKeepsVisibility() {
         AdminAnimeDetailView created = service.create(
                 "编辑测试", "", "电视动画", 2026, "原始简介。", "日常", "");
+        service.updateStatus(created.id(), "待审核");
         service.updateStatus(created.id(), "已发布");
         AdminAnimeDetailView updated = service.update(
                 created.id(), "编辑后标题", "Edited", null, 2025, "更新后的简介。", "日常,治愈", "周五 21:00 更新");

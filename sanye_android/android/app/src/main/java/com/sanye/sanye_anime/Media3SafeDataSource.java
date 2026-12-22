@@ -15,9 +15,12 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -26,7 +29,8 @@ import okhttp3.Response;
 final class Media3SafeDataSource implements DataSource {
     private final Context context;
     private final File subtitle;
-    private final OkHttpDataSource.Factory network;
+    private final NetworkLoads network;
+    private final Map<String, String> headers;
     private final DataSource.Factory cache;
     private final List<TransferListener> listeners = new ArrayList<>();
     private DataSource delegate;
@@ -41,13 +45,40 @@ final class Media3SafeDataSource implements DataSource {
 
     static DataSource.Factory factory(Context context, File subtitle, Map<String, String> headers,
                                       DataSource.Factory cache) {
+        return factory(context, subtitle, headers, cache, new NetworkLoads(networkClient()));
+    }
+
+    static DataSource.Factory factory(Context context, File subtitle, Map<String, String> headers,
+                                      DataSource.Factory cache, NetworkLoads network) {
         Map<String, String> safe;
         try { safe = Media3PlaybackPolicy.requestHeaders(headers); }
         catch (IOException invalid) { throw new IllegalArgumentException("媒体请求头无效", invalid); }
-        OkHttpDataSource.Factory network = new OkHttpDataSource.Factory(networkClient())
-                .setUserAgent(safe.getOrDefault("User-Agent", "sanye_anime/Media3")).setDefaultRequestProperties(safe);
         Context application = context.getApplicationContext();
-        return () -> new Media3SafeDataSource(application, subtitle, network, cache);
+        return () -> new Media3SafeDataSource(application, subtitle, network, safe, cache);
+    }
+
+    /** 同一次原生媒体源的请求，包括已收到响应头、仍在阻塞读取的请求。 */
+    static final class NetworkLoads {
+        private final Call.Factory client;
+        private final Set<Call> active = new HashSet<>();
+        private boolean closed;
+
+        NetworkLoads(Call.Factory client) { this.client = client; }
+
+        synchronized Call open(Request request) {
+            Call call = client.newCall(request);
+            if (closed) call.cancel();
+            else active.add(call);
+            return call;
+        }
+
+        synchronized void finished(Call call) { active.remove(call); }
+
+        synchronized void cancel() {
+            closed = true;
+            for (Call call : active) call.cancel();
+            active.clear();
+        }
     }
 
     static OkHttpClient networkClient() {
@@ -85,11 +116,14 @@ final class Media3SafeDataSource implements DataSource {
                 }).build();
     }
 
-    private Media3SafeDataSource(Context context, File subtitle, OkHttpDataSource.Factory network,
-                                 DataSource.Factory cache) {
+    private Call networkCall;
+
+    private Media3SafeDataSource(Context context, File subtitle, NetworkLoads network,
+                                 Map<String, String> headers, DataSource.Factory cache) {
         this.context = context;
         this.subtitle = subtitle;
         this.network = network;
+        this.headers = headers;
         this.cache = cache;
     }
 
@@ -111,7 +145,11 @@ final class Media3SafeDataSource implements DataSource {
             delegate = new FileDataSource();
         } else {
             Media3PlaybackPolicy.networkUri(specification.uri.toString());
-            delegate = cache == null ? network.createDataSource() : cache.createDataSource();
+            delegate = cache == null ? new OkHttpDataSource.Factory(request -> {
+                networkCall = network.open(request);
+                return networkCall;
+            }).setUserAgent(headers.getOrDefault("User-Agent", "sanye_anime/Media3"))
+                    .setDefaultRequestProperties(headers).createDataSource() : cache.createDataSource();
         }
         for (TransferListener listener : listeners) delegate.addTransferListener(listener);
         return delegate.open(specification);
@@ -133,6 +171,12 @@ final class Media3SafeDataSource implements DataSource {
 
     @Override
     public void close() throws IOException {
-        if (delegate != null) { try { delegate.close(); } finally { delegate = null; } }
+        try {
+            if (delegate != null) delegate.close();
+        } finally {
+            delegate = null;
+            if (networkCall != null) network.finished(networkCall);
+            networkCall = null;
+        }
     }
 }

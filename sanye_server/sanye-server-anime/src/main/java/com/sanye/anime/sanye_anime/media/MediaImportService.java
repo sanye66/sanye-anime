@@ -100,8 +100,16 @@ public class MediaImportService {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
         List<AnimeEpisode> episodes = parseEpisodes(sourceUrl, rootHtml);
-        mediaStore.replaceEpisodes(animeId, episodes);
+        saveImportedEpisodes(animeId, episodes);
         return episodes;
+    }
+
+    /** 保存已解析的剧集，空来源不能覆盖已存在的剧集。 */
+    public void saveImportedEpisodes(long animeId, List<AnimeEpisode> episodes) {
+        if (episodes.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "来源未提供可用的剧集");
+        }
+        mediaStore.replaceEpisodes(animeId, episodes);
     }
 
     /** 只解析公开页面中的播放资源，不写入作品目录，供站内直接观看预览使用。 */

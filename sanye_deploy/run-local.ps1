@@ -86,27 +86,30 @@ if ($null -eq $probe) {
 }
 Remove-Item -LiteralPath $probeErr -Force -ErrorAction SilentlyContinue
 & (Join-Path $pgBin 'psql.exe') -w -U $pgSuper -h 127.0.0.1 -p 5433 -d postgres -c "DO `$`$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'sanye') THEN ALTER ROLE sanye WITH LOGIN PASSWORD '123456' CREATEDB; ELSE CREATE ROLE sanye LOGIN PASSWORD '123456' CREATEDB; END IF; END `$`$;" | Out-Null
-& (Join-Path $pgBin 'psql.exe') -w -U $pgSuper -h 127.0.0.1 -p 5433 -d postgres -t -A -c "SELECT 1 FROM pg_database WHERE datname='sanye_anime';" | ForEach-Object {
-    if ($_ -ne '1') {
-        & (Join-Path $pgBin 'psql.exe') -w -U $pgSuper -h 127.0.0.1 -p 5433 -d postgres -c 'CREATE DATABASE sanye_anime OWNER sanye;' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw '设置本地 PostgreSQL 角色失败' }
+$psql = Join-Path $pgBin 'psql.exe'
+$pgConnection = @('-X', '-w', '-h', '127.0.0.1', '-p', '5433', '-v', 'ON_ERROR_STOP=1')
+$requiredDatabases = @('sanye_anime')
+if ('admin-server' -in $Services) { $requiredDatabases += 'sanye_admin' }
+foreach ($dbName in $requiredDatabases) {
+    $dbExists = & $psql @pgConnection -U $pgSuper -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$dbName';"
+    if ($LASTEXITCODE -ne 0) { throw "检查本地 PostgreSQL 数据库失败：$dbName" }
+    if ($dbExists -ne '1') {
+        & $psql @pgConnection -U $pgSuper -d postgres -c "CREATE DATABASE $dbName OWNER sanye;" | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            # 并行启动其他服务时，另一进程可能刚完成数据库创建。
+            $dbExists = & $psql @pgConnection -U $pgSuper -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname = '$dbName';"
+            if ($LASTEXITCODE -ne 0 -or $dbExists -ne '1') { throw "创建本地 PostgreSQL 数据库失败：$dbName" }
+        }
     }
 }
 
-# 默认启动包含管理端时同步创建独立管理库，避免全新本地实例因缺库而启动失败。
-& (Join-Path $pgBin 'psql.exe') -w -U $pgSuper -h 127.0.0.1 -p 5433 -d postgres -t -A -c "SELECT 1 FROM pg_database WHERE datname='sanye_admin';" | ForEach-Object {
-    if ($_ -ne '1') {
-        & (Join-Path $pgBin 'psql.exe') -w -U $pgSuper -h 127.0.0.1 -p 5433 -d postgres -c 'CREATE DATABASE sanye_admin OWNER sanye;' | Out-Null
-    }
-}
-$adminTable = & (Join-Path $pgBin 'psql.exe') -w -U $pgSuper -h 127.0.0.1 -p 5433 -d sanye_admin -t -A -c "SELECT CASE WHEN to_regclass('public.sanye_sys_user') IS NULL THEN 0 ELSE 1 END;"
-if (($adminTable -join '').Trim() -ne '1') {
+if ('admin-server' -in $Services) {
     $adminSchema = Join-Path $repoRoot 'sanye_admin_server/sql/sanye_admin_schema.sql'
     $adminQuartz = Join-Path $repoRoot 'sanye_admin_server/sql/sanye_admin_quartz_schema.sql'
-    & (Join-Path $pgBin 'psql.exe') -w -U $pgSuper -h 127.0.0.1 -p 5433 -d sanye_admin -v ON_ERROR_STOP=1 -f $adminSchema | Out-Null
-    & (Join-Path $pgBin 'psql.exe') -w -U $pgSuper -h 127.0.0.1 -p 5433 -d sanye_admin -v ON_ERROR_STOP=1 -f $adminQuartz | Out-Null
-    Write-Host '[local] 管理平台数据库已初始化（sanye_admin）'
-} else {
-    Write-Host '[local] 管理平台数据库已存在，跳过破坏性初始化（sanye_admin）'
+    & $psql @pgConnection -U sanye -d sanye_admin -1 -f $adminSchema -f $adminQuartz | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '管理平台数据库初始化失败，请先检查 SQL 报告的缺失表或权限' }
+    Write-Host '[local] 管理平台数据库结构就绪（sanye_admin）'
 }
     Write-Host '[local] PostgreSQL 5433 就绪（sanye / 123456）'
 } else {

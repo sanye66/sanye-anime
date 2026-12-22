@@ -27,6 +27,7 @@ export interface NativePlaybackRequest {
   nextChoiceId?: string
   previousChoiceId?: string
   firstFrameTimeoutMs: number
+  hasAlternateLine?: boolean
   choices?: Array<{ id: string; label: string; selected: boolean; group?: string }>
   lightTheme?: boolean
   replaceId?: string
@@ -89,15 +90,25 @@ export interface NativePlaybackCapabilities {
   codecCapabilities?: { state?: string; reason?: string; entries?: Array<{ label?: string; mimeType?: string; resolution?: string; state?: string; decoder?: string; reason?: string }> }
 }
 interface NativePlaybackPlugin {
-  capabilities(): Promise<NativePlaybackCapabilities>
+  capabilities(options?: { playbackOnly: true }): Promise<NativePlaybackCapabilities>
   open(options: Record<string, unknown>): Promise<{ accepted: boolean }>
   close(options: { id: string }): Promise<void>
   transitionFailed(options: { id: string; message: string }): Promise<void>
   addListener(event: 'playbackState', callback: (event: NativeState) => void): Promise<PluginListenerHandle>
 }
 const bridge = registerPlugin<NativePlaybackPlugin>('SanyeMedia3')
+let playbackCapabilitiesPromise: Promise<NativePlaybackCapabilities> | undefined
 export function nativePlaybackAvailable() {
   return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('SanyeMedia3')
+}
+function playbackCapabilities() {
+  if (!playbackCapabilitiesPromise) {
+    playbackCapabilitiesPromise = bounded(bridge.capabilities({ playbackOnly: true })).catch(error => {
+      playbackCapabilitiesPromise = undefined
+      throw error
+    })
+  }
+  return playbackCapabilitiesPromise
 }
 export async function closeRetainedNativePlayback(id: string) { await bounded(bridge.close({ id })) }
 export async function failRetainedNativePlayback(id: string) {
@@ -132,7 +143,7 @@ let sequence = 0
 export function nextNativeSessionId() { return `media3-${Date.now()}-${++sequence}` }
 export async function openNativePlayback(request: NativePlaybackRequest, progress: (event: NativePlaybackProgress) => void, signal?: AbortSignal): Promise<NativePlaybackSession> {
   if (!nativePlaybackAvailable()) throw new Error('原生播放器不可用。')
-  const capabilities = await bounded(bridge.capabilities())
+  const capabilities = await playbackCapabilities()
   if (signal?.aborted) throw new Error('播放请求已取消。')
   if (!capabilities.supported) throw new Error('此安装包不支持原生播放器。')
   let closed = false, closing = false, recordedFirstFrame = false
@@ -194,6 +205,7 @@ export async function openNativePlayback(request: NativePlaybackRequest, progres
       episode: request.episodeTitle, position: request.positionSeconds, rate: request.rate, volume: request.volume, autoPlay: request.autoPlay,
       allowBackgroundPlayback: request.allowBackgroundPlayback,
       firstFrameTimeoutMs: request.firstFrameTimeoutMs, choices: request.choices, lightTheme: request.lightTheme === true,
+      hasAlternateLine: request.hasAlternateLine === true,
       replaceId: request.replaceId, autoNext: request.autoNext === true,
       enhancementMode: request.enhancementMode ?? 'off',
       hasNext: Boolean(request.nextChoiceId), hasPrevious: Boolean(request.previousChoiceId) }))

@@ -35,6 +35,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: 构建安卓前端
         run: pnpm --filter @sanye/sanye_client build:android
+      - name: 校验安卓前端入口资源体积
+        run: node sanye_deploy/check-bundle-size.mjs --android
       - name: 安装 Playwright Chromium
         run: pnpm --filter @sanye/sanye_e2e exec playwright install --with-deps chromium
       - name: 播放策略纯逻辑回归

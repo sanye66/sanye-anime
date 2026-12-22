@@ -25,9 +25,13 @@ public class SanyeMedia3Plugin extends Plugin {
     public void capabilities(PluginCall call) {
         JSObject result = new JSObject();
         result.put("supported", true);
+        result.put("inPlaceSwitch", true);
+        if (call.getBoolean("playbackOnly", false)) {
+            call.resolve(result);
+            return;
+        }
         result.put("native", true);
         result.put("seamlessHandoff", true);
-        result.put("inPlaceSwitch", true);
         result.put("hls", true);
         result.put("dash", true);
         result.put("mp4", true);
@@ -135,6 +139,7 @@ public class SanyeMedia3Plugin extends Plugin {
                     call.getString("enhancementMode", Media3EnhancementPolicy.OFF)));
             request.putBoolean("hasNext", call.getBoolean("hasNext", true));
             request.putBoolean("hasPrevious", call.getBoolean("hasPrevious", false));
+            request.putBoolean("hasAlternateLine", call.getBoolean("hasAlternateLine", false));
             request.putInt("firstFrameTimeoutMs", Media3PlaybackPolicy.firstFrameBudget(call.getData().has("firstFrameTimeoutMs")
                     ? call.getDouble("firstFrameTimeoutMs", Double.NaN) : 30000.0));
             activity.runOnUiThread(() -> {

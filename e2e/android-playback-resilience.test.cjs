@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { createServer } = require('node:http')
-const { mkdir, readFile } = require('node:fs/promises')
+const { mkdir, readFile, writeFile } = require('node:fs/promises')
 const path = require('node:path')
 const { chromium } = require('playwright')
 
@@ -106,8 +106,8 @@ test('来源标题守住作品身份，同时允许标点差异和缺标题降�
 })
 
 /** 打开播放器：搜索 → 立即观看 → 等到 <video> 出现（不真的起播，媒体请求保持挂起）。 */
-async function openPlayer(page, origin) {
-  await page.route('https://cdn.example.org/**', () => { /* 媒体请求挂起：避免真实解码带来的不确定性 */ })
+async function openPlayer(page, origin, { pauseMediaRequests = true } = {}) {
+  if (pauseMediaRequests) await page.route('https://cdn.example.org/**', () => { /* 合成事件用例保留挂起的媒体请求。 */ })
   await page.goto(`${origin}/`)
   await page.locator('.android-top-search').click()
   await page.getByLabel('作品关键词').fill('测试作品')
@@ -117,6 +117,56 @@ async function openPlayer(page, origin) {
   await page.locator('.android-player--inline video').waitFor()
   await page.waitForFunction(() => !!document.querySelector('video')?.getAttribute('src'))
 }
+
+test('安卓 WebView 路径的 HLS 分片中断后恢复并播完', {
+  skip: process.env.SANYE_ANDROID_HLS_RECOVERY !== '1', timeout: 80000,
+}, async () => {
+  const fixtures = path.resolve(__dirname, '../sanye_deploy/.local/quality-fluctuation/media')
+  await readFile(path.join(fixtures, 'long.m3u8'))
+  const app = await serveApp()
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
+  let resume
+  const gate = new Promise(resolve => { resume = resolve })
+  const requests = []
+  let failedSegment = false
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true })
+    await installBridge(page, { episodes: [{ id: 'ep-1', title: '第1集', sourceUrl: HIT_URL,
+      playbackUrl: 'https://cdn.example.org/long.m3u8', mimeType: 'application/x-mpegURL', lineId: 'main' }] })
+    await page.route('https://cdn.example.org/long*', async route => {
+      const name = path.basename(new URL(route.request().url()).pathname)
+      if (!/^long(?:\.m3u8|\d+\.ts)$/.test(name)) return route.abort()
+      requests.push(name)
+      const headers = { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' }
+      if (name === 'long1.ts' && !failedSegment) {
+        failedSegment = true
+        await gate
+        return route.fulfill({ status: 503, headers })
+      }
+      return route.fulfill({ path: path.join(fixtures, name), headers,
+        contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl' })
+    })
+    await openPlayer(page, app.origin, { pauseMediaRequests: false })
+    const video = page.locator('video')
+    await video.evaluate(element => { element.muted = true; void element.play().catch(() => {}) })
+    await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.5)
+    const buffering = page.locator('.android-player-stage .android-player-alert').filter({ hasText: '缓冲' })
+    await buffering.waitFor({ timeout: 8000 })
+    assert.equal(failedSegment, true)
+    const releasedAt = performance.now()
+    resume()
+    await page.waitForFunction(() => document.querySelector('video')?.currentTime > 4, null, { timeout: 10000 })
+    const resumedAfterMs = Math.round(performance.now() - releasedAt)
+    await buffering.waitFor({ state: 'hidden' })
+    await page.waitForFunction(() => document.querySelector('video')?.ended, null, { timeout: 42000 })
+    const terminal = await video.evaluate(element => ({ duration: element.duration, ended: element.ended, error: element.error?.code ?? null }))
+    assert.equal(terminal.error, null)
+    assert.ok(requests.filter(name => name === 'long1.ts').length >= 2)
+    await mkdir(playerPolishOutput, { recursive: true })
+    await writeFile(path.join(playerPolishOutput, 'hls-segment-recovery.json'), JSON.stringify({ resumedAfterMs, requests, terminal }, null, 2))
+    console.log('安卓 HLS 分片恢复', JSON.stringify({ resumedAfterMs, ...terminal }))
+  } finally { resume(); await browser.close(); await app.close() }
+})
 
 /** 把 <video> 的时间轴换成可控的假实现：不依赖真实解码就能验证续播、覆盖保护与拖动取消。 */
 async function stubTimeline(page, seconds, duration = 1400) {
@@ -131,6 +181,35 @@ async function stubTimeline(page, seconds, duration = 1400) {
     Object.defineProperty(element, 'duration', { configurable: true, get: () => total })
   }, { seconds, duration })
 }
+
+test('安卓首帧持续等待时可提前尝试备用线路', { timeout: 20000 }, async () => {
+  const app = await serveApp()
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 800 }, hasTouch: true })
+    const alternate = 'https://cdn.example.org/alternate.mp4'
+    await installBridge(page, { episodes: [
+      { id: 'ep-primary', title: '第1集', sourceUrl: HIT_URL, playbackUrl: MEDIA, mimeType: 'video/mp4', lineId: 'main' },
+      { id: 'ep-alternate', title: '第1集', sourceUrl: HIT_URL, playbackUrl: alternate, mimeType: 'video/mp4', lineId: 'backup' },
+    ] })
+    await page.clock.install()
+    await openPlayer(page, app.origin)
+    const changeSource = page.locator('.android-player-stage').getByRole('button', { name: '尝试备用线路' })
+    assert.equal(await changeSource.count(), 0)
+    await page.clock.fastForward(3500)
+    await changeSource.waitFor({ timeout: 3000 })
+    const box = await changeSource.boundingBox()
+    assert.ok(box.width >= 44 && box.height >= 44)
+    await mkdir(playerPolishOutput, { recursive: true })
+    await page.locator('.android-player-stage').screenshot({ path: path.join(playerPolishOutput, 'android-slow-startup-320.png') })
+    await changeSource.tap()
+    await page.waitForFunction(url => document.querySelector('video')?.getAttribute('src') === url, alternate, { timeout: 4000 })
+    assert.equal(await changeSource.count(), 0)
+  } finally {
+    await browser.close()
+    await app.close()
+  }
+})
 
 test('放大后错误提示渲染在舞台内，且保留可点的重试入口', async () => {
   const app = await serveApp()
@@ -153,7 +232,10 @@ test('放大后错误提示渲染在舞台内，且保留可点的重试入口',
     assert.equal(await page.locator('.android-player-error').count(), 0, '放大时舞台外的错误块不应重复渲染')
 
     const before = await page.evaluate(() => window.__previewCalls.length)
-    await page.locator('.android-player-stage').getByRole('button', { name: '重试当前线路' }).click()
+    const retry = alert.getByRole('button', { name: '重试当前线路' })
+    const touchArea = await retry.boundingBox()
+    assert.ok(touchArea.width >= 44 && touchArea.height >= 44, '放大后的线路重试按钮应有至少 44×44 的触控面积')
+    await retry.click()
     await page.waitForFunction((count) => window.__previewCalls.length > count, before, { timeout: 8000 })
   } finally {
     await browser.close()
@@ -339,24 +421,30 @@ test('拖动进度被系统中断时回到拖动前的位置，提交时才生�
     await page.waitForFunction(() => document.querySelector('[role="slider"][aria-label="播放进度"]')?.getAttribute('aria-disabled') === 'false')
     const box = await seek.boundingBox()
     const y = box.y + box.height / 2
+    const setSeeking = value => page.locator('video').evaluate((node, pending) => {
+      Object.defineProperty(node, 'seeking', { configurable: true, value: pending })
+    }, value)
 
     await page.mouse.move(box.x + box.width * 0.2, y)
     await page.mouse.down()
     await page.mouse.move(box.x + box.width * 0.8, y, { steps: 6 })
     await page.waitForTimeout(250)
     assert.ok(await page.evaluate(() => window.__time) > 42, '拖动期间预览应改到新位置')
+    await setSeeking(true)
     // 来电、系统手势、指针离开：取消拖动后画面必须回到原位，而不是停在被拖到的位置。
     await seek.dispatchEvent('pointercancel')
     await page.waitForTimeout(120)
     assert.equal(await page.evaluate(() => window.__time), 42, '取消拖动必须回到拖动前的位置')
 
+    await setSeeking(false)
     await page.mouse.move(box.x + box.width * 0.2, y)
     await page.mouse.down()
+    await setSeeking(true)
     await page.mouse.move(box.x + box.width * 0.5, y, { steps: 6 })
     await page.mouse.up()
     await page.waitForTimeout(150)
     const committed = await page.evaluate(() => window.__time)
-    assert.ok(Math.abs(committed - 700) < 220, `松手后应落在拖动位置附近，实际 ${committed}`)
+    assert.ok(Math.abs(committed - 700) < 15, `松手位置应直接取代在途预览，实际 ${committed}`)
   } finally {
     await browser.close()
     await app.close()
@@ -448,7 +536,7 @@ test('随包线路重试不再用 bundled: 标识请求来源页，HLS 也带上
   assert.ok(start > 0, '找不到 retryCurrentLine')
   const body = source.slice(start, start + 1400)
   assert.match(body, /if \(!episode\.sourceUrl\)/, '随包线路（没有来源页地址）必须单独分流')
-  assert.match(body, /playSourceEpisode\(\{ \.\.\.episode \}\)/, '随包线路重试应直接用原直链重建会话')
+  assert.match(body, /playSourceEpisode\(\{ \.\.\.episode \}(?:, [^)]*)?\)/, '随包线路重试应直接用原直链重建会话')
   assert.doesNotMatch(body, /episode\.sourceUrl \|\| episode\.id/, '不得再拿 bundled: 标识当来源页地址')
 
   const hlsStart = source.indexOf('new HlsRuntime(')
@@ -470,14 +558,18 @@ test('同集换线保留实时进度，跨集切换拒绝旧续播回调与失�
     await page.waitForFunction(() => Boolean(window.__resolveHistory))
     await page.evaluate(() => { window.__oldResolveHistory = window.__resolveHistory })
     if (await page.getByRole('button', { name: '横屏放大' }).count()) await page.getByRole('button', { name: '横屏放大' }).click()
+    const episodePanel = page.getByRole('dialog', { name: '选集', exact: true })
+    const lines = episodePanel.getByRole('group', { name: '选择播放线路' })
     await page.getByRole('button', { name: '选集', exact: true }).click()
-    await page.locator('.android-player-menu').getByRole('button', { name: '播放第1集' }).last().click()
+    await lines.getByRole('button', { name: 'other', exact: true }).click()
+    await episodePanel.getByRole('button', { name: '播放第1集' }).click()
     await page.waitForFunction(() => document.querySelector('video').getAttribute('src')?.includes('ep-1-other'))
     await page.evaluate(() => { window.__time = 0; document.querySelector('video').dispatchEvent(new Event('loadedmetadata')) })
     assert.equal(await page.evaluate(() => window.__time), 42, '同集换线不能等落库或从头开始')
     await page.locator('video').evaluate((element) => element.dispatchEvent(new Event('loadeddata')))
     await page.getByRole('button', { name: '选集', exact: true }).click()
-    await page.locator('.android-player-menu').getByRole('button', { name: '播放第2集' }).click()
+    await lines.getByRole('button', { name: '线路 1', exact: true }).click()
+    await episodePanel.getByRole('button', { name: '播放第2集' }).click()
     await page.waitForFunction(() => document.querySelector('video').getAttribute('src')?.includes('ep-2'))
     await page.evaluate(() => {
       window.__time = 0
@@ -492,7 +584,7 @@ test('同集换线保留实时进度，跨集切换拒绝旧续播回调与失�
   } finally { await browser.close(); await app.close() }
 })
 
-test('定位在途时不重复预览，松手等待落位后收敛到最后目标', async () => {
+test('定位在途时不重复预览，松手直接提交最后目标', async () => {
   const app = await serveApp()
   const browser = await chromium.launch({ headless: true })
   try {
@@ -515,15 +607,66 @@ test('定位在途时不重复预览，松手等待落位后收敛到最后目�
     await page.mouse.move(box.x + box.width * 0.2, y)
     await page.mouse.down()
     await page.mouse.move(box.x + box.width * 0.8, y, { steps: 10 })
+    assert.equal(await page.evaluate(() => window.__seeks.length), 1, '拖动过程中只允许一个预览定位在途')
     await page.mouse.up()
-    assert.equal(await page.evaluate(() => window.__seeks.length), 1, '在途时不得重复设置 currentTime')
-    await page.evaluate(() => { window.__seeking = false; document.querySelector('video').dispatchEvent(new Event('seeked')) })
     const state = await page.evaluate(() => ({ seeks: window.__seeks, time: window.__time }))
-    assert.equal(state.seeks.length, 2)
+    assert.equal(state.seeks.length, 2, '松手只提交一次最终位置')
     assert.ok(Math.abs(state.time - 80) < 2, `松手应收敛到 80 秒，实际 ${state.time}`)
     await page.evaluate(() => { window.__seeking = false; document.querySelector('video').dispatchEvent(new Event('seeked')) })
+    assert.equal(await page.evaluate(() => window.__seeks.length), 2, '落位回调不得再次定位')
     assert.equal(await bar.getAttribute('aria-valuenow'), '80')
   } finally { await browser.close(); await app.close() }
+})
+
+test('安卓 HLS 长时间定位可重试，保留选中时间与暂停状态', {
+  skip: process.env.SANYE_ANDROID_HLS_SEEK_RETRY !== '1', timeout: 45000,
+}, async () => {
+  const fixtures = path.resolve(__dirname, '../sanye_deploy/.local/seek-performance')
+  const app = await serveApp()
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 844 } })
+    const media = 'https://cdn.example.org/retry/stream.m3u8'
+    await installBridge(page, { episodes: [{ id: 'ep-1', title: '第1集', sourceUrl: HIT_URL,
+      playbackUrl: media, mimeType: 'application/x-mpegURL', lineId: 'main' }] })
+    let reads = 0
+    await page.route('**/retry/*', async route => {
+      const file = path.basename(new URL(route.request().url()).pathname)
+      if (file === 'stream1.ts' && !reads || file === 'stream4.ts' && ++reads === 1) await held
+      await route.fulfill({ path: path.join(fixtures, file),
+        contentType: file.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
+        headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' },
+      }).catch(() => {})
+    })
+    await openPlayer(page, app.origin, { pauseMediaRequests: false })
+    const video = page.locator('.android-player-stage video')
+    await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.2)
+    await video.evaluate(node => node.pause())
+    const bar = page.getByRole('slider', { name: '播放进度' })
+    await bar.scrollIntoViewIfNeeded()
+    const box = await bar.boundingBox()
+    const duration = await video.evaluate(node => node.duration)
+    const targetRequest = page.waitForRequest('**/retry/stream4.ts')
+    await page.mouse.click(box.x + box.width * 8.6 / duration, box.y + box.height / 2)
+    await targetRequest
+    const retry = page.getByRole('button', { name: '重试定位', exact: true })
+    assert.equal(await retry.count(), 0)
+    await retry.waitFor({ timeout: 9500 })
+    assert.ok((await retry.boundingBox()).height >= 44)
+    await mkdir(playerPolishOutput, { recursive: true })
+    await page.locator('.android-player-stage').screenshot({ path: path.join(playerPolishOutput, 'seek-retry-320.png') })
+    await retry.focus()
+    await page.keyboard.press('Enter')
+    assert.equal(await bar.evaluate(node => node === document.activeElement), true)
+    await page.waitForFunction(() => {
+      const node = document.querySelector('video')
+      return node?.paused && !node.seeking && node.readyState >= 2 && Math.abs(node.currentTime - 8.6) < 0.25
+    }, null, { timeout: 8000, polling: 100 })
+    assert.equal(reads, 2)
+    assert.equal(await retry.count(), 0)
+  } finally { release(); await browser.close(); await app.close() }
 })
 
 test('HLS 从同作品同集历史位置直接加载，避免先取开头再取消分片', async()=>{

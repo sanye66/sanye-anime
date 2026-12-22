@@ -63,9 +63,10 @@ test('PC 1080p 合成长播、定位与资源回落', {
     child.stderr.on('data', chunk => { stderr += chunk })
     const exit = await new Promise((resolve, reject) => {
       child.once('error', reject)
-      child.once('exit', code => resolve(code))
+      child.once('close', (code, signal) => resolve({ code, signal }))
     })
-    assert.ok(fs.existsSync(reportPath), `长播没有产出报告（退出码 ${exit}）：${stderr}`)
+    assert.ok(fs.existsSync(reportPath), `长播没有产出报告（退出码 ${exit.code ?? '无'}，终止信号 ${exit.signal ?? '无'}）：${stderr}`)
+    assert.equal(exit.code, 0, `长播进程异常退出：${stderr}`)
     const payload = JSON.parse(fs.readFileSync(reportPath, 'utf8'))
     assert.equal(payload.status, 'passed', payload.error)
     const report = payload.report

@@ -115,6 +115,17 @@ test('安卓 WebView 播放结束可倒计时自动连播并随时取消', { tim
     await loading.waitFor({ state: 'detached' })
     const ended = page.locator('.android-player-ended')
     await ended.getByText('5 秒后播放下一集').waitFor()
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      const layout = await ended.evaluate(element => {
+        const stage = element.getBoundingClientRect()
+        return Array.from(element.querySelectorAll('button'), button => {
+          const box = button.getBoundingClientRect()
+          return box.width >= 44 && box.height >= 44 && box.left >= stage.left && box.right <= stage.right
+        })
+      })
+      assert.deepEqual(layout, [true, true, true], `${width}px 播放结束操作应保持独立触控面积并位于舞台内`)
+    }
     await page.clock.fastForward(1100)
     await ended.getByText('4 秒后播放下一集').waitFor()
     await ended.getByRole('button', { name: '取消自动连播', exact: true }).click()

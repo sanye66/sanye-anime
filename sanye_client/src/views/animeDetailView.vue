@@ -8,6 +8,7 @@ import type { MediaInfo, MediaPlayerClass } from 'dashjs'
 import SanyeLoadingMark from '@/components/sanyeLoadingMark.vue'
 import DesktopCastPanel from '@/components/desktopCastPanel.vue'
 import { useAutoNextPlayback } from '@/composables/useAutoNextPlayback'
+import { useContinueWatching } from '@/composables/useContinueWatching'
 import { animeApi, type AnimeUrlPreviewResult } from '@/api/anime'
 import { requestExternalPreview } from '@/api/externalPreview'
 import { readExternalWatchHistory, saveExternalWatchHistory, externalWatchKey } from '@/video/externalWatchHistory'
@@ -54,7 +55,6 @@ import {
   saveStartupQuality,
 } from '@/video/playbackPreferences'
 import {
-  clearEpisodeProgress,
   cancelHlsManifestPrefetch,
   clearWarmMediaSources,
   normalizePlaybackEpisodes,
@@ -64,16 +64,19 @@ import {
   readSelectedEpisodeId,
   warmMediaSource,
   writeCachedEpisodes,
-  writeEpisodeProgress,
   writeSelectedEpisodeId,
 } from '@/video/playerCache'
 
 const route = useRoute()
 
 const PLAYER_STARTUP_TIMEOUT_MS = 15_000
+const HLS_STARTUP_TRANSFER_GRACE_MS = 5_000
+const PLAYER_STARTUP_NOTICE_MS = 3_000
 /** 外站预览已有随包线路可接管时的起播等待上限，减少无效等待。 */
 const EXTERNAL_PREVIEW_STARTUP_TIMEOUT_MS = 8_000
 const PLAYER_STALL_RECOVERY_MS = 10_000
+const PLAYER_BUFFERING_NOTICE_MS = 450
+const PLAYER_SEEK_RETRY_MS = 8_000
 const PROGRESS_WRITE_INTERVAL_MS = 5_000
 /** 全屏、退出全屏和玩家尺寸变化后的合成器稳定等待与判定静默窗口。 */
 const PRESENTATION_SETTLE_MS = 180
@@ -144,6 +147,7 @@ const externalHistoryUnavailable = ref(false)
 const collected = ref(false)
 const favoriteStateVersion = ref(0)
 const favoritePending = ref(false)
+const favoriteError = ref(false)
 const episodes = ref<AnimeEpisode[]>([])
 const episodesLoading = ref(false)
 const episodesFailed = ref(false)
@@ -151,32 +155,13 @@ const selectedEpisodeId = ref<number | null>(null)
 const selectedPlaybackUrl = ref('')
 const playerLoading = ref(false)
 const playerError = ref(false)
-const progressConflict = ref(false)
-const progressReloading = ref(false)
-const progressReloadError = ref('')
-async function reloadConflictingProgress() {
-  const player = artPlayer
-  const animeId = detail.value?.id
-  const episodeId = selectedEpisode.value?.id
-  if (!player || !animeId || !episodeId || progressReloading.value) return
-  progressReloading.value = true
-  progressReloadError.value = ''
-  try {
-    const current = await favoriteApi.reloadContinueWatching(animeId, episodeId)
-    if (artPlayer !== player || detail.value?.id !== animeId || selectedEpisode.value?.id !== episodeId) return
-    const paused = player.video.paused
-    const rate = player.video.playbackRate
-    const duration = Number.isFinite(player.video.duration) && player.video.duration > 0
-      ? player.video.duration : current?.durationSeconds ?? 0
-    const position = current?.completed || duration > 0 && (current?.positionSeconds ?? 0) >= duration ? 0 : current?.positionSeconds ?? 0
-    if (Number.isFinite(position) && position >= 0) player.video.currentTime = position
-    player.video.playbackRate = rate
-    if (paused) player.video.pause()
-    progressConflict.value = false
-  } catch {
-    progressReloadError.value = '读取最新进度失败，请重试。'
-  } finally { progressReloading.value = false }
-}
+const {
+  progressSyncState, progressReloading, progressReloadError,
+  openProgressEpisode, releaseProgressEpisode, reloadConflictingProgress,
+} = useContinueWatching({
+  currentVideo: () => artPlayer?.video,
+  currentEpisode: () => selectedEpisode.value,
+})
 const {
   playbackEnded,
   autoNextEnabled,
@@ -189,7 +174,8 @@ const {
   hasNextEpisode: () => !!nextEpisode.value,
   playNextEpisode: () => playNextEpisode(),
 })
-const playerBuffering = ref(false)
+const playerWait = ref<'seek' | 'buffering' | null>(null)
+const seekRetryAvailable = ref(false)
 const episodesUsingCache = ref(false)
 const episodesRequestVersion = ref(0)
 const preferences = readPlaybackPreferences()
@@ -198,12 +184,15 @@ const interpolationEnabled = ref(preferences.frameRate !== 'off')
 const interpolationTarget = ref<FrameRateTarget>(preferences.frameRate === 'off' ? 'auto' : preferences.frameRate)
 const anime4KProfile = ref<Anime4KProfile>(preferences.quality === 'off' ? 'fast' : preferences.quality)
 const playbackPhase = ref('正在加载视频')
+const slowPlayerStartup = ref(false)
 const attemptedRoutes = new Set<string>()
 const searchReturn = computed(() => ({ path: '/search', query: { keyword: typeof route.query.keyword === 'string' ? route.query.keyword : detail.value?.title || '' } }))
 const playbackKey = computed(() => `${detail.value?.title || slug.value}:${detail.value?.year || ''}:${selectedEpisode.value?.episodeNo || 1}`)
 const anime4KState = ref<'idle' | 'starting' | 'active' | 'unsupported' | 'failed'>('idle')
 const playerContainer = ref<HTMLDivElement | null>(null)
+const playerFrame = ref<HTMLDivElement | null>(null)
 let artPlayer: Artplayer | null = null
+let seekPlaybackIntent: (() => boolean) | undefined
 let artHls: Hls | null = null
 let artDash: MediaPlayerClass | null = null
 let playerRequestVersion = 0
@@ -249,6 +238,7 @@ let interpolationStats: InterpolationStats | null = null
 let qualityObservability: QualityObservability | null = null
 let anime4KRequestVersion = 0
 let mediaLoadTimer = 0
+let mediaLoadNoticeTimer = 0
 let stallRecoveryTimer = 0
 let stalledReconnects = 0
 let lastAdvancingTime = 0
@@ -257,6 +247,7 @@ let mediaRevealFrameCallback = 0
 let mediaRevealVideo: HTMLVideoElement | null = null
 let mediaRevealVersion = 0
 let bufferingNoticeTimer = 0
+let seekRetryTimer = 0
 let presentationJudgementTimer = 0
 let presentationJudgementRearm = false
 let flushPlayerProgress: (() => void) | null = null
@@ -945,6 +936,7 @@ const playbackOptionList = computed(() => playbackOptionsOf(selectedEpisode.valu
   return meta.label ? { ...option, label: meta.label } : option
 }))
 const playbackOptions = computed(() => rankPlaybackOptions(playbackOptionList.value, playbackKey.value, readPlaybackPreferences().language))
+const playbackSources = ref<HTMLDetailsElement | null>(null)
 const showEpisodeList = computed(() => {
   if (episodes.value.length < 2 || playbackOptions.value.length < 2) return true
   const sourceUrls = new Set(playbackOptions.value.map((option) => option.url))
@@ -1173,7 +1165,7 @@ async function load(ignoreHistory = false) {
         detail.value = nextDetail
         if (detail.value) {
           void recordHistory(detail.value.id)
-          void refreshFavorite(detail.value.id)
+          if (!favoritePending.value) void refreshFavorite(detail.value.id)
         }
       }
     }
@@ -1210,9 +1202,17 @@ function applyRouteResume() {
   }
 }
 
+watch([slug, isExternalPreview], () => {
+  favoriteStateVersion.value++
+  collected.value = false
+  favoritePending.value = false
+  favoriteError.value = false
+})
+
 watch(
   () => `${slug.value}|${route.query.episode}|${route.query.resume}|${route.query.t}|${previewSourceUrl.value}|${JSON.stringify(route.query.alternatives)}|${route.query.subscription}|${route.query.sourceIndex}|${route.query.aggregate}|${route.query.generation}|${route.query.aggregate === 'saved' ? JSON.stringify(subscriptionState.value.items) : isSubscriptionPreview.value ? subscriptionCacheKey() : ''}`,
   () => {
+    releaseProgressEpisode(flushPlayerProgress ?? undefined)
     detailRequestController?.abort()
     episodesRequestController?.abort()
     detail.value = null
@@ -1343,13 +1343,13 @@ function selectEpisode(episode: AnimeEpisode) {
 function rememberPlaybackPosition() {
   const video = artPlayer?.video
   if (!video) return
-  if (video.readyState < 2 && lastPlaybackState) {
+  if (video.readyState < 2 && !video.seeking && lastPlaybackState) {
     pendingPlaybackResume = { ...lastPlaybackState }
     return pendingPlaybackResume
   }
   pendingPlaybackResume = {
     currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
-    shouldPlay: !video.paused && !video.ended,
+    shouldPlay: !video.ended && (seekPlaybackIntent?.() ?? !video.paused),
     volume: video.volume, muted: video.muted, rate: video.playbackRate,
   }
   return pendingPlaybackResume
@@ -1378,7 +1378,7 @@ function advancePlaybackOption(notice = '') {
 
 function selectPlaybackOption(option: AnimePlaybackOption) {
   if (option.url === activePlaybackUrl.value) return
-  rememberPlaybackPosition()
+  if (!playerError.value || !pendingPlaybackResume) rememberPlaybackPosition()
   attemptedRoutes.clear()
   bundledActiveLine.value = null
   const language = playbackLanguage(option.label)
@@ -1386,6 +1386,16 @@ function selectPlaybackOption(option: AnimePlaybackOption) {
   pendingPlaybackNotice = ''
   selectedPlaybackUrl.value = option.url
   playerError.value = false
+}
+
+function openPlaybackSources() {
+  const panel = playbackSources.value
+  if (!panel) return
+  panel.open = true
+  const alternative = panel.querySelector<HTMLButtonElement>('button[aria-pressed="false"]')
+  if (!alternative) return
+  alternative.focus({ preventScroll: true })
+  alternative.scrollIntoView({ block: 'center', inline: 'nearest' })
 }
 
 /**
@@ -1478,10 +1488,7 @@ function destroyVideoPlayer() {
   void clearDesktopMediaHeaders(desktopMediaHeaderOrigin)
   desktopMediaHeaderOrigin = ''
   if (artPlayer) releaseInterpolationAudio(artPlayer.video)
-  if (mediaLoadTimer) {
-    window.clearTimeout(mediaLoadTimer)
-    mediaLoadTimer = 0
-  }
+  clearMediaStartupTimers()
   clearStallRecovery()
   stalledReconnects = 0
   lastAdvancingTime = 0
@@ -1505,6 +1512,7 @@ function destroyVideoPlayer() {
   subtitleOverlay = null
   artPlayer?.destroy()
   artPlayer = null
+  seekPlaybackIntent = undefined
 }
 
 async function applyAnime4K(player: Artplayer, requestVersion: number) {
@@ -1615,11 +1623,9 @@ async function mountVideoPlayer() {
   const historySessionStartedAt = Date.now()
   const recoveryBudget = new HlsRecoveryBudget()
   destroyVideoPlayer()
-  progressConflict.value = false
-  progressReloadError.value = ''
   const requestVersion = ++playerRequestVersion
   playbackEnded.value = false
-  playerBuffering.value = false
+  playerWait.value = null
   // 画质窗口按播放器会话重建：切换剧集或线路后不沿用上一段的档位与成本证据。
   const qualityWindows = new QualityObservability()
   qualityObservability = qualityWindows
@@ -1633,9 +1639,14 @@ async function mountVideoPlayer() {
   const isHlsSource = activePlaybackIsHls.value
   const isDashSource = activePlaybackIsDash.value
   if (!source) return
+  const mountedProgress = openProgressEpisode(isExternalPreview.value ? undefined : detail.value?.id, episode)
   selectedPlaybackUrl.value = source
   playerLoading.value = true
   if (!pendingPlaybackNotice) playbackPhase.value = '正在加载视频'
+  mediaLoadNoticeTimer = window.setTimeout(() => {
+    mediaLoadNoticeTimer = 0
+    if (requestVersion === playerRequestVersion && playerLoading.value) slowPlayerStartup.value = true
+  }, PLAYER_STARTUP_NOTICE_MS)
   warmMediaSource(source)
 
   const headerPlan = planMediaRequestHeaders(episode.requestHeaders, desktopMode)
@@ -1666,6 +1677,7 @@ async function mountVideoPlayer() {
     const DashModuleValue = DashModule
     if (requestVersion !== playerRequestVersion) return
     useSmoothProgress(Artplayer)
+    const resumeAt = pendingPlaybackResume?.currentTime ?? 0
     const player = new Artplayer({
       id: `sanye-anime-${detail.value?.id ?? 'unknown'}`,
       container,
@@ -1755,7 +1767,7 @@ async function mountVideoPlayer() {
                 const restoredQuality = startupQualitySession.apply(hls, url, startupQuality, player,
                   () => requestVersion === playerRequestVersion && artHls === hls)
                 sampleQualityWindow(player, hls, requestVersion)
-                hls.startLoad()
+                hls.startLoad(resumeAt > 0 ? resumeAt : -1)
                 // 自动记忆只在起播时提示一个起点；手动档是用户强偏好，起播后继续保持锁定。
                 if (restoredQuality?.mode === 'manual') hls.nextLevel = restoredQuality.index
               })
@@ -1902,15 +1914,25 @@ async function mountVideoPlayer() {
     // 诊断通道：把按窗口汇总的画质记录（VQ-30）挂到播放器实例上，供自证与自动化读取，不进入界面。
     const diagnostics = player as Artplayer & { sanyeQualityWindows?: readonly QualityWindow[] }
     diagnostics.sanyeQualityWindows = qualityWindows.history
-    installSeekControl(player)
+    seekPlaybackIntent = installSeekControl(player)
     installPlaybackControl(player)
     installRealtimeProgress(player)
+    const canStartBundled = isExternalPreview.value && bundledLinePool.value.length > 0
+    const startupStillWaiting = () => requestVersion === playerRequestVersion && playerLoading.value
+      && player.video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA
     mediaLoadTimer = window.setTimeout(() => {
-      if (requestVersion === playerRequestVersion && player.video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
-        markPlayerError()
+      if (!startupStillWaiting()) return
+      const current = artHls?.inFlightFragments.main
+      const stats = current?.frag?.stats
+      // 已收到分片数据时多等一次。存在随包线路时仍可提前接管。
+      if (!canStartBundled && current?.state === 'FRAG_LOADING' && stats && stats.loaded > 0 && !stats.aborted) {
+        mediaLoadTimer = window.setTimeout(() => {
+          if (startupStillWaiting()) markPlayerError()
+        }, HLS_STARTUP_TRANSFER_GRACE_MS)
+        return
       }
-      // 已有随包线路可接管时收紧等待：外站线路失效（例如 v8 线路解析不到）不再让用户白等 15 秒。
-    }, isExternalPreview.value && bundledLinePool.value.length ? EXTERNAL_PREVIEW_STARTUP_TIMEOUT_MS : PLAYER_STARTUP_TIMEOUT_MS)
+      markPlayerError()
+    }, canStartBundled ? EXTERNAL_PREVIEW_STARTUP_TIMEOUT_MS : PLAYER_STARTUP_TIMEOUT_MS)
     updateAnime4KControl(player)
     let hasAppliedInitialResume = false
     player.video.addEventListener('loadedmetadata', () => {
@@ -1924,7 +1946,11 @@ async function mountVideoPlayer() {
         player.video.muted = resume.muted
         const canResume = resume.currentTime > 0
           && (!Number.isFinite(player.video.duration) || resume.currentTime < player.video.duration - 1)
-        if (canResume) player.video.currentTime = resume.currentTime
+        if (canResume) {
+          mountedProgress?.markResume(resume.currentTime)
+          player.video.currentTime = resume.currentTime
+        }
+        mountedProgress?.applyInitial(player.video)
         if (resume.shouldPlay) void player.video.play().catch(() => undefined)
         else player.video.pause()
         return
@@ -1932,13 +1958,16 @@ async function mountVideoPlayer() {
       if (detail.value && !isExternalPreview.value) {
         const progress = readEpisodeProgress(detail.value.id, episode.id)
         if (progress > 0 && progress < player.video.duration - 5) {
+          mountedProgress?.markResume(progress)
           player.video.currentTime = progress
           player.notice.show = `已恢复到 ${Math.floor(progress / 60)}:${String(Math.floor(progress % 60)).padStart(2, '0')}`
         }
       }
+      mountedProgress?.applyInitial(player.video)
     })
     player.video.addEventListener('loadeddata', () => {
       if (requestVersion !== playerRequestVersion) return
+      mountedProgress?.applyInitial(player.video)
       markPlayerLoaded()
       startupQualitySession.confirm()
       selectedPlaybackUrl.value = source
@@ -2006,9 +2035,11 @@ async function mountVideoPlayer() {
       clearBufferingNotice()
       clearStallRecovery()
       setPlayerMediaPending(player, true)
+      scheduleBufferingNotice(player, requestVersion, 'seek')
     })
     player.video.addEventListener('seeked', () => {
       if (requestVersion === playerRequestVersion) {
+        clearBufferingNotice()
         if (!Number.isFinite(player.video.duration) || player.video.currentTime < player.video.duration - 1) {
           playbackEnded.value = false
         }
@@ -2038,7 +2069,7 @@ async function mountVideoPlayer() {
     })
     player.video.addEventListener('pause', () => {
       if (requestVersion === playerRequestVersion) {
-        clearBufferingNotice()
+        if (!player.video.seeking) clearBufferingNotice()
         clearStallRecovery()
       }
     })
@@ -2096,20 +2127,7 @@ async function mountVideoPlayer() {
           lastProgressWriteAt = now
           return
         }
-        if (progressConflict.value || progressReloading.value) return
-        if (player.video.currentTime < 1) clearEpisodeProgress(animeId, episode.id)
-        else writeEpisodeProgress(animeId, episode, player.video)
-        void favoriteApi.saveContinueWatching({
-          animeId,
-          episodeId: episode.id,
-          episodeTitle: episode.title?.trim() || `第 ${episode.episodeNo} 集`,
-          positionSeconds: Math.max(0, Math.floor(player.video.currentTime)),
-          durationSeconds: Number.isFinite(player.video.duration) ? Math.max(0, Math.floor(player.video.duration)) : 0,
-          completed: player.video.ended || (Number.isFinite(player.video.duration) && player.video.duration > 0 && player.video.duration - player.video.currentTime < 5),
-        }).catch(error => {
-          if (artPlayer === player && typeof error === 'object' && error !== null && 'code' in error && error.code === 409) progressConflict.value = true
-        })
-        lastProgressWriteAt = now
+        if (mountedProgress?.persist(player.video)) lastProgressWriteAt = now
       }
       const handleTimeUpdate = () => persistProgress()
       const handleProgressBoundary = () => persistProgress(true)
@@ -2139,12 +2157,17 @@ async function mountVideoPlayer() {
   }
 }
 
+function clearMediaStartupTimers() {
+  window.clearTimeout(mediaLoadTimer)
+  window.clearTimeout(mediaLoadNoticeTimer)
+  mediaLoadTimer = 0
+  mediaLoadNoticeTimer = 0
+  slowPlayerStartup.value = false
+}
+
 /** 媒体加载成功时清理当前错误状态。 */
 function markPlayerLoaded() {
-  if (mediaLoadTimer) {
-    window.clearTimeout(mediaLoadTimer)
-    mediaLoadTimer = 0
-  }
+  clearMediaStartupTimers()
   playerLoading.value = false
   playerError.value = false
   clearBufferingNotice()
@@ -2155,10 +2178,7 @@ function markPlayerError(notice = '') {
   playbackDiagnostics.recordError('player', notice || '媒体播放失败', playerError.value ? 'E_PLAYER_RETRY' : 'E_PLAYER')
   if (!pendingPlaybackResume) rememberPlaybackPosition()
   recordPlaybackRoute(playbackKey.value, activePlaybackUrl.value, false)
-  if (mediaLoadTimer) {
-    window.clearTimeout(mediaLoadTimer)
-    mediaLoadTimer = 0
-  }
+  clearMediaStartupTimers()
   clearStallRecovery()
   clearBufferingNotice()
   if (advancePlaybackOption(notice)) return
@@ -2177,26 +2197,39 @@ function clearStallRecovery() {
 /** 首帧之后的缓冲提示延迟出现，过滤切集和瞬时抖动造成的闪烁。 */
 function clearBufferingNotice() {
   if (bufferingNoticeTimer) window.clearTimeout(bufferingNoticeTimer)
+  if (seekRetryTimer) window.clearTimeout(seekRetryTimer)
   bufferingNoticeTimer = 0
-  playerBuffering.value = false
+  seekRetryTimer = 0
+  seekRetryAvailable.value = false
+  playerWait.value = null
 }
 
-function scheduleBufferingNotice(player: Artplayer, requestVersion: number) {
-  if (bufferingNoticeTimer || requestVersion !== playerRequestVersion || player.video.paused || player.video.seeking
-    || player.video.currentTime <= 0.1 || document.hidden) return
-  const stalledAt = player.video.currentTime
+function scheduleBufferingNotice(player: Artplayer, requestVersion: number, reason: 'seek' | 'buffering' = 'buffering') {
+  const video = player.video
+  if (bufferingNoticeTimer || requestVersion !== playerRequestVersion || document.hidden
+    || (reason === 'buffering' && (video.paused || video.seeking || video.currentTime <= 0.1))) return
+  const stalledAt = video.currentTime
   bufferingNoticeTimer = window.setTimeout(() => {
     bufferingNoticeTimer = 0
-    if (requestVersion !== playerRequestVersion || player.video !== artPlayer?.video
-      || player.video.paused || player.video.ended || player.video.seeking || document.hidden
-      || player.video.currentTime > stalledAt + 0.05) return
-    playerBuffering.value = true
-  }, 450)
+    if (requestVersion !== playerRequestVersion || video !== artPlayer?.video || video.ended || document.hidden) return
+    if (reason === 'seek' ? video.seeking : !video.paused && !video.seeking && video.currentTime <= stalledAt + 0.05) {
+      playerWait.value = reason
+      if (reason === 'seek') {
+        seekRetryTimer = window.setTimeout(() => {
+          seekRetryTimer = 0
+          if (requestVersion === playerRequestVersion && video === artPlayer?.video && video.seeking && !video.ended) {
+            seekRetryAvailable.value = true
+          }
+        }, PLAYER_SEEK_RETRY_MS - PLAYER_BUFFERING_NOTICE_MS)
+      }
+    }
+  }, PLAYER_BUFFERING_NOTICE_MS)
 }
 
 /** 播放时间持续不前进时换线；没有备用线路则有限重连，并给出失败出口。 */
 function scheduleStallRecovery(player: Artplayer, requestVersion: number) {
-  if (stallRecoveryTimer) return
+  // 首帧前由起播超时负责，避免 waiting 抢先取消仍在下载的首个分片。
+  if (stallRecoveryTimer || playerLoading.value || playerError.value) return
   const stalledAt = player.video.currentTime
   stallRecoveryTimer = window.setTimeout(() => {
     stallRecoveryTimer = 0
@@ -2268,13 +2301,13 @@ function clearPlayerMediaReveal() {
 }
 
 /** 手动重新加载当前剧集视频。 */
-function retryPlayer() {
+function retryPlayer(event: MouseEvent, fromSeek = false) {
+  if (document.activeElement === event.currentTarget) playerFrame.value?.focus({ preventScroll: true })
   playerError.value = false
   playbackEnded.value = false
   clearBufferingNotice()
-  if (advancePlaybackOption('已切换备用线路')) return
-  const resume = pendingPlaybackResume ?? rememberPlaybackPosition()
-  if (resume && isExternalPreview.value && resume.currentTime === 0) resume.shouldPlay = true
+  const resume = fromSeek ? rememberPlaybackPosition() : pendingPlaybackResume ?? rememberPlaybackPosition()
+  if (!fromSeek && resume && isExternalPreview.value && resume.currentTime === 0) resume.shouldPlay = true
   attemptedRoutes.clear()
   if (isSubscriptionPreview.value && selectedEpisode.value?.sourcePageUrl) {
     // 临时媒体链接可能已过期；重试应重新解析当前来源页，而不是重复加载旧地址。
@@ -2320,6 +2353,7 @@ onBeforeUnmount(() => {
   detailRequestController?.abort()
   episodesRequestController?.abort()
   destroyVideoPlayer()
+  releaseProgressEpisode()
   const diagnosticsHost = window as typeof window & {
     __sanyePlayerDiagnosticsV1?: () => unknown
     __sanyeMediaCapabilities?: () => Promise<unknown>
@@ -2339,6 +2373,7 @@ async function toggleFavorite() {
   const animeId = detail.value.id
   const target = !collected.value
   const requestVersion = ++favoriteStateVersion.value
+  favoriteError.value = false
   favoritePending.value = true
   collected.value = target
   try {
@@ -2351,6 +2386,7 @@ async function toggleFavorite() {
     // 请求失败时只回滚本次操作，不能覆盖已经开始的新作品请求。
     if (requestVersion === favoriteStateVersion.value) {
       collected.value = !target
+      favoriteError.value = true
     }
   } finally {
     if (requestVersion === favoriteStateVersion.value) {
@@ -2391,12 +2427,17 @@ async function toggleFavorite() {
       </div>
       <div v-else-if="!episodes.length" class="player-empty" role="status">这部作品暂时不能播放。</div>
       <template v-else>
-        <div v-if="progressConflict" class="muted" role="status" aria-label="观看进度冲突">
-          <span>其他窗口已更新观看进度，重新读取后继续保存。</span>
+        <div v-if="progressSyncState === 'conflict'" class="muted" role="status" aria-label="观看进度冲突">
+          <span>其他设备或窗口有已保存的进度，读取后可继续同步。</span>
           <button type="button" class="secondary-button" :disabled="progressReloading" @click="reloadConflictingProgress">{{ progressReloading ? '正在读取…' : '读取并跳到最新进度' }}</button>
           <span v-if="progressReloadError">{{ progressReloadError }}</span>
         </div>
-        <div class="anime-player-frame">
+        <div v-else-if="progressSyncState === 'local' && !isExternalPreview" class="muted" role="status">
+          观看进度暂时无法同步，当前进度仅保存在本机。
+          <button type="button" class="secondary-button" :disabled="progressReloading" @click="reloadConflictingProgress">{{ progressReloading ? '正在读取…' : '重新读取同步进度' }}</button>
+          <span v-if="progressReloadError">{{ progressReloadError }}</span>
+        </div>
+        <div ref="playerFrame" class="anime-player-frame" tabindex="-1" role="group" aria-label="视频播放器">
           <div
             v-if="isVideoElement"
             :key="`${selectedEpisode?.id ?? 'episode'}:${activePlaybackUrl}`"
@@ -2427,19 +2468,24 @@ async function toggleFavorite() {
               打开来源页
             </a>
           </div>
-          <div v-if="playerLoading && !playerError" class="player-loading-overlay" role="status" aria-live="polite">
-            <div class="player-loading-cluster">
+          <div v-if="playerLoading && !playerError" class="player-loading-overlay">
+            <div class="player-loading-cluster" role="status" aria-live="polite">
               <span class="player-loading-copy">
                 <span class="player-loading-kicker">三叶动漫</span>
-                <strong>{{ playbackPhase }}</strong>
+                <strong>{{ slowPlayerStartup ? '当前线路连接较慢' : playbackPhase }}</strong>
                 <small>{{ selectedEpisode?.title ? `${selectedEpisode.title}，正在准备画面` : '正在准备画面' }}</small>
               </span>
             </div>
             <span class="player-loading-progress" role="progressbar" aria-label="正在加载视频"><i></i></span>
+            <div v-if="slowPlayerStartup && playbackOptions.length > 1" class="player-error-actions">
+              <button class="secondary-button" type="button" @click="openPlaybackSources">切换线路</button>
+            </div>
           </div>
-          <div v-if="playerBuffering && !playerLoading && !playerError && !playbackEnded" class="player-buffering-overlay" role="status" aria-live="polite">
+          <div v-if="playerWait && !playerLoading && !playerError && !playbackEnded" class="player-buffering-overlay">
             <span class="player-buffering-dot" aria-hidden="true"></span>
-            <span>网络较慢，正在缓冲…</span>
+            <span role="status">{{ seekRetryAvailable ? '定位等待较久' : playerWait === 'seek' ? '正在跳转到所选进度…' : '网络较慢，正在缓冲…' }}</span>
+            <button v-if="seekRetryAvailable" class="player-buffering-action" type="button" @click="retryPlayer($event, true)">重试定位</button>
+            <button v-if="playbackOptions.length > 1" class="player-buffering-action" type="button" @click="openPlaybackSources">切换线路</button>
           </div>
           <div v-if="playbackEnded" class="anime-player-ended" role="status" aria-live="polite">
             <strong>{{ autoNextRemaining > 0 ? `${autoNextRemaining} 秒后播放下一集` : '本集播放结束' }}</strong>
@@ -2451,10 +2497,12 @@ async function toggleFavorite() {
           </div>
           <div v-if="playerError" class="player-overlay" role="status">
             <span>播放失败，请重试或打开来源页。</span>
-            <button v-if="playbackOptions.length > 1" class="text-button" type="button" @click="retryPlayer">切换线路</button>
-            <button v-if="isExternalPreview" class="text-button" type="button" @click="void load()">重新读取详情</button>
-            <RouterLink class="text-button" :to="searchReturn">返回搜索结果</RouterLink>
-            <button class="secondary-button" type="button" @click="retryPlayer">重新加载</button>
+            <div class="player-error-actions">
+              <button class="secondary-button" type="button" @click="retryPlayer">重新加载</button>
+              <button v-if="playbackOptions.length > 1" class="text-button" type="button" @click="openPlaybackSources">切换线路</button>
+              <button v-if="isExternalPreview" class="text-button" type="button" @click="void load()">重新读取详情</button>
+              <RouterLink class="text-button" :to="searchReturn">返回搜索结果</RouterLink>
+            </div>
           </div>
         </div>
         <label v-if="nextEpisode" class="text-button"><input type="checkbox" :checked="autoNextEnabled" @change="setAutoNext" /> 自动连播下一集</label>
@@ -2469,7 +2517,7 @@ async function toggleFavorite() {
           </form>
           <p role="status">{{ danmakuStatus || '只从你填写的公网 HTTPS 数据端点读取，不发送、举报或执行远端脚本。' }}</p>
         </details>
-        <details v-if="playbackOptions.length > 1" class="anime-playback-sources">
+        <details v-if="playbackOptions.length > 1" ref="playbackSources" class="anime-playback-sources">
           <summary>播放线路 · {{ playbackOptions.length }} 条 <small>当前：{{ activePlaybackLabel }}</small></summary>
           <div class="anime-playback-source-options" role="group" aria-label="播放线路">
             <button
@@ -2553,7 +2601,7 @@ async function toggleFavorite() {
           >
             问 AI 关于这部作品
           </RouterLink>
-          <button v-if="!isDisplayOnly" class="secondary-button" type="button" :disabled="favoritePending" :aria-pressed="collected" @click="toggleFavorite">
+          <button v-if="!isDisplayOnly" class="secondary-button" type="button" :disabled="!detail" :aria-disabled="favoritePending || undefined" :aria-pressed="collected" @click="toggleFavorite">
             {{ collected ? '已收藏' : '收藏作品' }}
           </button>
           <a v-else class="secondary-button" :href="local?.provenance.sourceUrl" target="_blank" rel="noreferrer noopener">查看来源资料</a>
@@ -2561,6 +2609,7 @@ async function toggleFavorite() {
         <div v-else class="anime-detail-actions">
           <RouterLink class="secondary-button" :to="searchReturn">返回搜索结果</RouterLink>
         </div>
+        <p v-if="favoriteError && !isExternalPreview" class="feed-error" role="status">收藏操作失败，请重试。</p>
       </div>
     </section>
 

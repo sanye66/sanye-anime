@@ -102,29 +102,41 @@ public class AdminDashboardController {
         data.put("jobs", jobs);
         data.put("failedJobs", failedJobs);
         data.put("users", users);
-        data.put("aiTotalConversations", num(aiStats.get("totalConversations")));
-        data.put("aiTotalMessages", num(aiStats.get("totalMessages")));
-        data.put("aiTodayConversations", num(aiStats.get("todayConversations")));
-        data.put("aiTodayMessages", num(aiStats.get("todayMessages")));
-        data.put("aiTotalPromptTokens", num(aiStats.get("totalPromptTokens")));
-        data.put("aiTotalCompletionTokens", num(aiStats.get("totalCompletionTokens")));
-        data.put("aiTotalCostCents", num(aiStats.get("totalCostCents")));
-        data.put("aiTodayCostCents", num(aiStats.get("todayCostCents")));
-        data.put("aiUsageTrend", aiStats.getOrDefault("usageTrend", List.of()));
+        data.put("aiTotalConversations", number(aiStats, "totalConversations"));
+        data.put("aiTotalMessages", number(aiStats, "totalMessages"));
+        data.put("aiTodayConversations", number(aiStats, "todayConversations"));
+        data.put("aiTodayMessages", number(aiStats, "todayMessages"));
+        data.put("aiTotalPromptTokens", number(aiStats, "totalPromptTokens"));
+        data.put("aiTotalCompletionTokens", number(aiStats, "totalCompletionTokens"));
+        data.put("aiTotalCostCents", number(aiStats, "totalCostCents"));
+        data.put("aiTodayCostCents", number(aiStats, "todayCostCents"));
+        if (!(aiStats.get("usageTrend") instanceof List<?> trend)) {
+            throw new IllegalStateException("AI 用量趋势响应异常");
+        }
+        data.put("aiUsageTrend", trend);
         return data;
     }
 
-    /** 调用下游列表接口并将列表包装成统一内部结构。 */
+    /** 读取下游业务列表，拒绝缺失或不完整的统计输入。 */
     protected List<Map<String, Object>> callList(String url) {
-        Object data = callData(url).get("__list__");
-        if (!(data instanceof List<?> rows)) {
-            return List.of();
+        if (!(requestData(url) instanceof List<?> rows)) {
+            throw new IllegalStateException("仪表盘下游列表响应异常");
         }
-        return rows.stream().map(this::objectMap).toList();
+        return rows.stream().map(row -> {
+            Map<String, Object> item = objectMap(row);
+            if (!(item.get("status") instanceof String status) || status.isBlank()) {
+                throw new IllegalStateException("仪表盘下游记录状态缺失");
+            }
+            return item;
+        }).toList();
     }
 
-    /** 调用下游统一接口，兼容 data 为列表或对象两种响应形态。 */
+    /** 读取下游统计对象。 */
     protected Map<String, Object> callData(String url) {
+        return objectMap(requestData(url));
+    }
+
+    private Object requestData(String url) {
         Map<String, Object> body = restClient.get()
                 .uri(url)
                 .header("X-Caller-Name", "sanye-admin-server")
@@ -132,19 +144,15 @@ public class AdminDashboardController {
                 .retrieve()
                 .body(JSON_OBJECT);
         if (body == null || !Integer.valueOf(0).equals(body.get("code"))) {
-            return Map.of();
+            throw new IllegalStateException("仪表盘下游服务返回异常");
         }
-        Object data = body.get("data");
-        if (data instanceof List<?> rows) {
-            return Map.of("__list__", rows.stream().map(this::objectMap).toList());
-        }
-        return objectMap(data);
+        return body.get("data");
     }
 
-    /** 将下游对象复制为字符串键映射，非法或缺失结构按空映射处理。 */
+    /** 将下游对象复制为字符串键映射。 */
     private Map<String, Object> objectMap(Object value) {
         if (!(value instanceof Map<?, ?> source)) {
-            return Map.of();
+            throw new IllegalStateException("仪表盘下游对象响应异常");
         }
         Map<String, Object> result = new LinkedHashMap<>();
         source.forEach((key, item) -> {
@@ -163,12 +171,14 @@ public class AdminDashboardController {
     /** 执行本地管理库单值统计查询。 */
     private long count(String sql) {
         Long value = jdbc.queryForObject(sql, Long.class);
-        return value == null ? 0 : value;
+        if (value == null) throw new IllegalStateException("仪表盘数据库统计缺失");
+        return value;
     }
 
-    /** 将下游数字字段安全转换为 long，缺失字段按零处理。 */
-    private long num(Object value) {
-        return value instanceof Number number ? number.longValue() : 0;
+    /** 将下游数字字段转换为 long。 */
+    private long number(Map<String, Object> values, String key) {
+        if (values.get(key) instanceof Number value) return value.longValue();
+        throw new IllegalStateException("仪表盘下游缺少统计字段 " + key);
     }
 
     private <T> CompletableFuture<T> submit(Supplier<T> task) {

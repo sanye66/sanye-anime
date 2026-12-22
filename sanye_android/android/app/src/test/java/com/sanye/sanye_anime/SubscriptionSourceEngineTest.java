@@ -7,6 +7,33 @@ import java.nio.charset.StandardCharsets;
 import static org.junit.Assert.*;
 
 public class SubscriptionSourceEngineTest {
+    @Test public void delimitedApiSelectsOnlyNamedDirectRoadAndKeepsAllEpisodes() throws Exception {
+        String content = """
+            {"exportedMediaSourceDataList":{"mediaSources":[{"factoryId":"web-json-api","version":1,
+              "arguments":{"name":"光速资源","apiConfig":{
+                "searchUrl":"https://api.example/?wd={keyword}","listPath":"$.list[*]",
+                "namePath":"$.vod_name","sourcePath":"$.vod_id","sourceTemplate":"https://api.example/?ids={source}",
+                "titlePath":"$.list[0].vod_name","delimitedRoad":{"namesPath":"$.list[0].vod_play_from",
+                  "urlsPath":"$.list[0].vod_play_url","name":"direct"}}}}]}}
+            """;
+        var engine = new SubscriptionSourceEngine(url -> url.contains("wd=")
+                ? """
+                   {"list":[{"vod_name":"样本作品","vod_id":7}]}
+                   """
+                : """
+                   {"list":[{"vod_name":"样本作品","vod_play_from":"cloud$$$direct",
+                     "vod_play_url":"正片$https://media.example/wrong.m3u8$$$第1集$https://media.example/1.m3u8#坏链接$http://media.example/bad.m3u8#第2集$https://media.example/2.m3u8"}]}
+                   """, host -> new java.net.InetAddress[]{java.net.InetAddress.getByName("8.8.8.8")});
+        String detail = engine.search(content, "样本").getAsJsonArray("hits").get(0).getAsJsonObject().get("sourceUrl").getAsString();
+        var preview = engine.preview(content, detail, 0);
+        assertEquals("样本作品", preview.get("title").getAsString());
+        var episodes = preview.getAsJsonArray("episodes");
+        assertEquals(2, episodes.size());
+        assertEquals("https://media.example/1.m3u8", episodes.get(0).getAsJsonObject().get("playbackUrl").getAsString());
+        assertEquals(2, episodes.get(1).getAsJsonObject().get("episodeNo").getAsInt());
+        assertThrows(IllegalArgumentException.class, () -> engine.preview(content.replace("\"name\":\"direct\"", "\"name\":\"missing\""), detail, 0));
+    }
+
     @Test public void restrictedJsonApiSearchesAndBuildsDirectEpisodes() throws Exception {
         String content = """
             {"exportedMediaSourceDataList":{"mediaSources":[{"factoryId":"web-json-api","version":1,

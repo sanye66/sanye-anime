@@ -77,7 +77,8 @@ async function launch({ trayFails = false, startup, shutdown, startupFailures = 
     handle(channel, listener) { this.handlers.set(channel, listener) },
     removeHandler(channel) { this.handlers.delete(channel) },
   }
-  const electron = { app, BrowserWindow, Tray, Menu: { buildFromTemplate: menu => menu },
+  const electron = { app, BrowserWindow, Tray, Menu: { buildFromTemplate: menu => menu }, protocol: {},
+    net: { fetch() {} },
     ipcMain,
     dialog: {
       async showMessageBox(message) {
@@ -98,7 +99,12 @@ async function launch({ trayFails = false, startup, shutdown, startupFailures = 
     } }
   app.getVersion = () => '0.1.0'
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'main.cjs'), 'utf8'), {
-    require: name => name === 'electron' ? electron : name === './runtime.cjs' ? { LocalRuntime } : name === './progressCompanion.cjs' ? { startProgressCompanion() {} } : require(name),
+    require: name => name === 'electron' ? electron
+      : name === './runtime.cjs' ? { LocalRuntime }
+      : name === './progressCompanion.cjs' ? { startProgressCompanion() {} }
+      : name === './desktopOrigin.cjs' ? {
+        ...require(name), registerDesktopScheme() {}, registerDesktopProtocol() {}, async migrateDesktopStorage() {},
+      } : require(name),
     __dirname, process: { argv: [], on() {} }, URL,
   })
   await settle()
@@ -111,11 +117,11 @@ test('close pauses video and retains services and page through every restore ent
     () => tray.menu[0].click(), () => app.emit('second-instance'), () => app.emit('activate')]) {
     const starts = state.starts
     const loads = window.loads
-    window.url = 'http://127.0.0.1:1234/anime/42?episode=2'
+    window.url = 'sanye://app/anime/42?episode=2'
     state.video.play()
     assert.equal(window.close(), true)
     assert.equal(window.visible, false)
-    assert.equal(window.url, 'http://127.0.0.1:1234/anime/42?episode=2')
+    assert.equal(window.url, 'sanye://app/anime/42?episode=2')
     assert.equal(state.video.paused, true)
     assert.equal(state.video.currentTime, 42)
     state.video.play()
@@ -131,7 +137,7 @@ test('close pauses video and retains services and page through every restore ent
     assert.equal(state.starts, starts)
     assert.equal(window.loads, loads)
     assert.equal(state.video.paused, true)
-    assert.equal(window.url, 'http://127.0.0.1:1234/anime/42?episode=2')
+    assert.equal(window.url, 'sanye://app/anime/42?episode=2')
   }
   tray.menu[2].click()
   await settle()
@@ -142,14 +148,14 @@ test('close pauses video and retains services and page through every restore ent
 
 test('minimize retains the page and runtime; restoring does not restart services', async () => {
   const { window, tray, state } = await launch()
-  window.url = 'http://127.0.0.1:1234/anime/42?episode=2'
+  window.url = 'sanye://app/anime/42?episode=2'
   window.minimized = true
   window.emit('minimize')
   window.emit('minimize')
   await settle()
   assert.equal(window.visible, true)
   assert.equal(window.minimized, true)
-  assert.equal(window.url, 'http://127.0.0.1:1234/anime/42?episode=2')
+  assert.equal(window.url, 'sanye://app/anime/42?episode=2')
   assert.equal(state.stops, 0)
   window.restore()
   tray.emit('click')
@@ -157,7 +163,7 @@ test('minimize retains the page and runtime; restoring does not restart services
   assert.equal(window.minimized, false)
   assert.equal(state.starts, 1)
   assert.equal(state.stops, 0)
-  assert.equal(window.url, 'http://127.0.0.1:1234/anime/42?episode=2')
+  assert.equal(window.url, 'sanye://app/anime/42?episode=2')
 })
 
 test('minimize during startup allows startup to complete without hiding or stopping', async () => {
@@ -170,7 +176,7 @@ test('minimize during startup allows startup to complete without hiding or stopp
   await settle()
   assert.equal(window.visible, true)
   assert.equal(window.minimized, true)
-  assert.equal(window.url, 'http://127.0.0.1:1234')
+  assert.equal(window.url, 'sanye://app')
   assert.equal(state.starts, 1)
   assert.equal(state.stops, 0)
 })
@@ -187,7 +193,7 @@ test('rapid tray hide and restore neither stops nor restarts services', async ()
   assert.equal(state.video.paused, true)
   state.video.play()
   assert.equal(state.video.paused, false)
-  assert.equal(window.url, 'http://127.0.0.1:1234')
+  assert.equal(window.url, 'sanye://app')
 })
 
 test('hide during startup retains the loaded page and prevents late video playback', async () => {
@@ -197,7 +203,7 @@ test('hide during startup retains the loaded page and prevents late video playba
   window.close()
   finish()
   await settle()
-  assert.equal(window.url, 'http://127.0.0.1:1234')
+  assert.equal(window.url, 'sanye://app')
   assert.equal(window.visible, false)
   assert.equal(state.stops, 0)
   state.video.play()
@@ -249,7 +255,7 @@ test('retrying a failed startup starts local services once and keeps the window'
   await settle()
   assert.equal(state.starts, 2)
   assert.equal(state.exits, 0)
-  assert.equal(window.url, 'http://127.0.0.1:1234')
+  assert.equal(window.url, 'sanye://app')
   assert.equal(state.stops, 1)
 })
 
@@ -281,7 +287,9 @@ test('main process failures are appended to the log the dialog points at', async
 test('trusted renderer external open uses the validated desktop handoff', async () => {
   const { ipcMain, state } = await launch()
   const handler = ipcMain.handlers.get('sanye:open-external')
-  const event = { senderFrame: { url: 'http://127.0.0.1:1234/watch/external?sourceUrl=https%3A%2F%2Fmedia.example%2Fvideo.mp4' } }
+  const sender = state.window.webContents
+  const senderFrame = sender.mainFrame = { url: 'sanye://app/watch/external?sourceUrl=https%3A%2F%2Fmedia.example%2Fvideo.mp4' }
+  const event = { sender, senderFrame }
   const result = await handler(event, 'https://media.example/video.mp4?token=abc')
   assert.equal(result.status, 'handed-off')
   assert.equal(state.externalOpened, 'https://media.example/video.mp4?token=abc')
@@ -303,7 +311,9 @@ test('trusted renderer media headers only apply to the exact media origin', asyn
   const { ipcMain, state } = await launch()
   const set = ipcMain.handlers.get('sanye:media-headers:set')
   const clear = ipcMain.handlers.get('sanye:media-headers:clear')
-  const event = { senderFrame: { url: 'http://127.0.0.1:1234/anime/1' } }
+  const sender = state.window.webContents
+  const senderFrame = sender.mainFrame = { url: 'sanye://app/anime/1' }
+  const event = { sender, senderFrame }
   const applied = await set(event, 'https://media.example.org/master.m3u8?token=secret', {
     Referer: 'https://source.example.org/watch',
   })

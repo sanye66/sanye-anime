@@ -1,5 +1,7 @@
 # sanye_anime 接口与字段契约
 
+更新记录：2026-12-15，v0.47，公开作品导入停用，管理端网址导入只生成草稿且需要独立审核发布。继续观看增加按单集条件保存；浏览历史增加单条删除与清空；CAS 刷新有效期与文件扫描状态按实际行为更新。
+
 更新记录：2026-11-06，v0.46，收敛首页 `tab` 参数与参数错误契约。`GET /api/v1/home` 接受 `FEATURED/JV/MOVIE`，按大小写不敏感和首尾空白规范化；`FEATURED` 保持完整首页，`JV` 返回非剧场版内容，`MOVIE` 只返回剧场版，其余值返回业务码 `1001` 且不读取目录或写入缓存。路径、分页、年份、季度和季数等类型转换失败及缺少必填参数统一返回 HTTP 400／业务码 `1001`，请求编号保留，响应和日志不包含原始非法值。
 
 更新记录：2026-11-05，v0.45，番剧仓库列表增加结构化 `language`、`broadcastYear` 与 `broadcastQuarter`。`AnimeCard`/`AnimeDetail` 返回可选 `language`（BCP-47）、`broadcastYear`（1900–2100）和 `broadcastQuarter`（1–4）；未知值保留为空而不是 0。`GET /api/v1/anime` 增加同名可选查询参数并在分页前筛选；管理端新建/编辑 AnimeDraft 增加同名字段并允许显式清空，非法语言、年份、季度或孤立季度返回 `PARAM_INVALID`。正式目录仍只有 6 部且授权未取得证据，因此这不关闭 20 至 50 部门槛。
@@ -20,10 +22,10 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.46 |
+| 文档版本 | v0.47 |
 | 文档状态 | 设计基线，与 [详细技术设计](./technical-design.md) 对应；实现时以此为准并回填字段变更 |
 | 适用范围 | `sanye_server` 业务接口、SSE 流式事件、管理平台协作接口 |
-| 更新时间 | 2026-11-06 |
+| 更新时间 | 2026-12-15 |
 
 更新记录：2026-10-23，v0.36，网页订阅搜索、预览和解析贯通原始 `sourceIndex`，同域名多规则须使用用户选中的规则；未提供编号且域名对应多条规则时拒绝猜测。RSS 资源搜索保留原有行为。本轮只更新源码与契约，未打新包；验收范围见[评审记录](./document-review.md)。
 
@@ -354,7 +356,7 @@ CAS 回调成功响应（data）：
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | accessToken | string | JWT，30 分钟 |
-| refreshToken | string | 7 天，轮换 |
+| refreshToken | string | 服务端有效期 7 天，轮换后旧令牌失效，停用账户不能刷新 |
 | expiresIn | int | 秒 |
 | user | UserSummary | 用户 |
 | isNewAccount | boolean | 是否自动建号 |
@@ -531,6 +533,12 @@ CAS 回调成功响应（data）：
 | DELETE | `/api/v1/users/me/favorites/{animeId}` | 登录 | 取消收藏（幂等） |
 | GET | `/api/v1/users/me/history?page=&size=` | 登录 | 浏览记录 PageResult<HistoryItem> |
 | POST | `/api/v1/users/me/history/{animeId}` | 登录 | 记录一次作品浏览 |
+| DELETE | `/api/v1/users/me/history/{animeId}` | 登录或当前设备 | 删除当前身份的单条浏览记录，幂等 |
+| DELETE | `/api/v1/users/me/history` | 登录或当前设备 | 清空当前身份的浏览记录，保留收藏与继续观看 |
+| GET | `/api/v1/users/me/continue-watching/{animeId}/{episodeId}` | 登录或当前设备 | 读取单集位置与版本，无记录返回 `data:null` |
+| PUT | `/api/v1/users/me/continue-watching/{animeId}/{episodeId}` | 登录或当前设备 | 请求体作品及集数须匹配路径；`revision` 必填，`0` 仅创建，正版本用于条件更新；冲突返回 HTTP 409 |
+
+继续观看的集合 PUT／POST 保留旧调用入口。省略版本时仅允许创建。新版客户端使用单集入口；回退到不支持该入口的服务时保留本机进度并提示用户，避免使用无条件更新。
 
 ## 9. sanye_file（文件）
 
@@ -552,7 +560,7 @@ CAS 回调成功响应（data）：
 
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| POST | `/api/v1/anime/import-url` | 登录/匿名（需设备标识） | body：`{sourceUrl}`；审核链路不可用时从白名单 URL 直接导入并发布 |
+| POST | `/api/v1/anime/import-url` | 旧客户端兼容响应 | HTTP 403／业务码 `2002`；不执行作品导入。Web 客户端通过反馈提交申请 |
 
 降级接口与管理端 URL 导入复用同一服务端解析和白名单校验，只读取 HTTPS 公开页面，视频资源只登记外部播放地址，不下载、转码、缓存或代理媒体文件。
 
@@ -564,7 +572,7 @@ CAS 回调成功响应（data）：
 
 当前外部搜索格式为 `https://yhdmtv.cc/search/index.html?keyword=<urlencoded keyword>`，该页面的候选列表由公开的 `/public/auto/search1.html?keyword=<urlencoded keyword>` 动态返回。`keyword` 参数可传普通关键词，也可传完整 `https://yhdmtv.cc/search/index.html?keyword=...` 搜索 URL；服务端会提取其中的 `keyword` 后再查询外部候选。明确登记的作品简称会扩展为正式标题和用户原词，例如“春物”会并行查询“我的青春恋爱物语果然有问题”和“春物”；正式标题结果优先，随后保留原词本身能够召回的其他标题，未登记短词只查询原词且不做别名猜测。响应候选字段为 `title`、`sourceUrl`、`coverUrl`、`summary` 和 `type`。服务端只遍历 `/p/` 详情页候选，每路结果的规范化标题必须严格包含该路查询词，再按标题合并去重；分类只在来源文本具有确定证据时映射为“电视动画”“剧场版”“网络动画”或“原创动画”，无确定分类的候选只出现在“全部”。可选 `type` 参数按该字段精确筛选。
 
-每个实际查询词的有效候选缓存 120 秒，空结果缓存 10 秒，并发相同查询词合并为一次远端读取。客户端并行查询站内搜索、`preferredOnly=true` 的高相关候选和完整外部候选；正式标题结果先返回并立即展示，原词回源完成后再补齐其他标题，两次外部请求共享正式标题的同一次远端读取。外部候选与“已在片库”结果分区显示，因此站内命中不会阻止外部结果出现。来源封面地址长期不可用且已核对同一作品元数据时，服务端按失效图片 URL 精确替换为可用真实封面；其他加载失败仍由客户端回退到网关占位封面，不按模糊标题猜测图片。客户端对每条外部候选提供两条路径：直接观看进入站内 `/watch/external?sourceUrl=...`，由客户端调用 `/api/v1/anime/external-preview` 只读解析元数据和播放地址，并复用站内 ArtPlayer/HLS 播放器；导入观看调用 `/api/v1/anime/import-url` 写入作品后跳转正式详情播放。站内直接观看不创建作品、不写入剧集，也不代理或下载视频流。
+每个实际查询词的有效候选缓存 120 秒，空结果缓存 10 秒，并发相同查询词合并为一次远端读取。客户端并行查询站内搜索、`preferredOnly=true` 的高相关候选和完整外部候选；正式标题结果先返回并立即展示，原词回源完成后再补齐其他标题，两次外部请求共享正式标题的同一次远端读取。外部候选与“已在片库”结果分区显示，因此站内命中不会阻止外部结果出现。来源封面地址长期不可用且已核对同一作品元数据时，服务端按失效图片 URL 精确替换为可用真实封面；其他加载失败仍由客户端回退到网关占位封面，不按模糊标题猜测图片。网页外部候选可直接观看或申请导入。直接观看通过站内路由和只读预览接口解析播放信息。申请导入进入反馈审核表单，Windows 本地版仅保留直接观看。站内直接观看不创建作品、不写入剧集，也不代理或下载视频流。
 
 | GET | `/api/v1/anime/external-preview?sourceUrl=` | 登录/匿名 | 只读解析白名单外部作品页面，返回标题、简介、封面、剧集和播放器地址，供站内预览页播放 |
 
@@ -594,7 +602,7 @@ episodes
 | GET | `/api/v1/admin/anime` | 内容查看/超管 | 含非公开内容列表 |
 | GET | `/api/v1/admin/anime/{id}` | 内容查看/超管 | 内容详情 |
 | POST | `/api/v1/admin/anime` | 内容编辑/超管 | 新建草稿，body：AnimeDraft（见 11.1），可带 `sourceUrl`、`coverUrl`、`language`、`broadcastYear`、`broadcastQuarter` |
-| POST | `/api/v1/admin/anime/import-url` | 内容编辑/超管 | body：`{sourceUrl, publish?}`；从授权 URL 导入作品简介、封面和视频资源 |
+| POST | `/api/v1/admin/anime/import-url` | 内容编辑/超管 | body：`{sourceUrl, publish?}`；从授权 URL 导入草稿，`publish: true` 会被拒绝 |
 | PATCH | `/api/v1/admin/anime/{id}` | 内容编辑/超管 | 编辑作品内容，可更新 `sourceUrl`、`coverUrl`、`language`、`broadcastYear`、`broadcastQuarter`；空字符串显式清除语言/季度 |
 | PATCH | `/api/v1/admin/anime/{id}/status` | 内容审核/超管 | body：`{status}`，支持草稿/待审核/已发布/已下架 |
 | POST | `/api/v1/admin/anime/{id}/episodes/import` | 内容编辑/超管 | body：`{sourceUrl}`；导入公开页面媒体元数据，不下载视频 |
@@ -640,7 +648,7 @@ episodes
 
 导入性能边界：详情页与播放页可并发读取；同一进程的选集 HTML 使用固定线程池最多 8 路并发，全部选集一次提交后由线程池限流，不再按批次等待，且不超过 `sanye.media.import.max-episodes`。已读取的来源 HTML 会复用，剧集快照使用 JDBC 批量写入。并发只读取公开 HTML，不请求视频流。
 
-管理端审核链路：`/api/v1/admin/feedback` 返回 `type/content/contact`，当 `type=作品导入申请` 时，管理端从 `content` 提取 HTTPS URL，管理员点击“审核导入”后再调用 `/api/v1/admin/anime/import-url`。导入成功后反馈状态更新为 `已关闭`。客户端仅在该链路提交失败时调用 `/api/v1/anime/import-url` 直通。
+管理端审核链路：`/api/v1/admin/feedback` 返回 `type/content/contact`。拥有作品编辑和反馈处理权限的管理员可把导入申请保存为草稿，再关闭反馈。下载或解析不到剧集时保留既有记录。转为待审核后，只有具备 `anime:content:status` 的人员才能将作品发布。下架作品重新发布时须重新提交审核。对已进入审核流程的作品补充剧集，应先将作品转为草稿。
 
 ### 11.1 AnimeDraft
 
@@ -897,10 +905,10 @@ data: {"messageId":0,"code":3002,"reason":"匿名每日额度已用完，登录�
 ```json
 { "code": 0, "message": "ok", "requestId": "…",
   "data": { "id": 42, "bucket": "anime", "objectKey": "…uuid.svg", "originalName": "anime-1.svg",
-            "contentType": "image/svg+xml", "sizeBytes": 547, "sha256": "…", "scanStatus": "PASS", "status": "ACTIVE" } }
+            "contentType": "image/svg+xml", "sizeBytes": 547, "sha256": "…", "scanStatus": "PENDING", "status": "ACTIVE" } }
 ```
 
-`GET /api/v1/files/{id}`：二进制流（Content-Type + Content-Disposition: inline）。
+`GET /api/v1/files/{id}`：文件所有者可下载通过格式和完整性复核的数据。响应带 `nosniff` 和内容安全沙箱策略。`PENDING` 表明仍未完成病毒扫描，感染或扫描失败状态禁止获取内容。
 
 ### 13.8 反馈
 

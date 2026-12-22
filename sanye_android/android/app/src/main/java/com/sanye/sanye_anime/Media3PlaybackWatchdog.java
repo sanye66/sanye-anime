@@ -3,6 +3,7 @@ package com.sanye.sanye_anime;
 final class Media3PlaybackWatchdog {
     enum Failure { NONE, FIRST_FRAME_TIMEOUT, STALLED }
     static final long STALL_TIMEOUT_MILLIS = 12000;
+    private static final long SEEK_RETRY_MILLIS = 8000;
     private final long firstFrameBudget;
     private long previousAt;
     private long previousFramePosition;
@@ -16,6 +17,14 @@ final class Media3PlaybackWatchdog {
     Media3PlaybackWatchdog(long now, long firstFrameBudget) {
         this.firstFrameBudget = Media3PlaybackPolicy.firstFrameBudget(firstFrameBudget);
         previousAt = now;
+    }
+
+    static boolean offerSeekRetry(long waitMillis, boolean interactive, boolean buffering) {
+        return interactive && buffering && waitMillis >= SEEK_RETRY_MILLIS;
+    }
+
+    static boolean allowSeekRecoveryWindow(long waitMillis, boolean interactive, boolean buffering) {
+        return interactive && buffering && waitMillis < 20_000;
     }
 
     Failure observe(long now, long framePosition, boolean foreground, boolean playRequested, boolean buffering, boolean firstFrame, boolean seeking) {

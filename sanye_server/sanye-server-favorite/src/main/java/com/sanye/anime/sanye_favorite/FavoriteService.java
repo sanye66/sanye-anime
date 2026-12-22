@@ -90,6 +90,17 @@ public class FavoriteService {
                 ownerKey, animeId);
     }
 
+    /** 删除单条浏览记录，重复删除视为成功。 */
+    public void removeHistory(String ownerKey, long animeId) {
+        requirePositive(animeId);
+        jdbc.update("delete from " + historyTable() + " where owner_key = ? and anime_id = ?", ownerKey, animeId);
+    }
+
+    /** 清空指定归属人的全部浏览记录。 */
+    public void clearHistory(String ownerKey) {
+        jdbc.update("delete from " + historyTable() + " where owner_key = ?", ownerKey);
+    }
+
     /** 查询观看历史分页，并回源补齐作品摘要。 */
     public PageResult<HistoryItem> history(String ownerKey, int page, int size) {
         int safePage = Math.max(page, 1);
@@ -153,7 +164,7 @@ public class FavoriteService {
         } else {
             saved = jdbc.query("update " + continueWatchingTable() + " set "
                             + "episode_title = ?, position_seconds = ?, duration_seconds = ?, completed = ?, "
-                            + "updated_at = now(), revision = revision + 1 "
+                            + "updated_at = now() "
                             + "where owner_key = ? and anime_id = ? and episode_id = ? and revision = ? returning *",
                     (rs, rowNum) -> mapProgress(rs), request.episodeTitle(), position, duration, completed,
                     ownerKey, request.animeId(), request.episodeId(), revision);

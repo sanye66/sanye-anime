@@ -168,7 +168,19 @@ public class AnimeManageService {
         return toDetailView(replaced);
     }
 
-    /** 校验状态白名单并更新作品状态，返回更新后的管理摘要。 */
+    /** 导入同一作品的并发请求在查找草稿前串行化。 */
+    void lockImportTitle(String title) {
+        if (outbox != null) catalogStore.lockImportTitle(title);
+    }
+
+    void requireDraftForImport(long animeId) {
+        if (outbox != null) outbox.lockAggregate(animeId);
+        if (!"草稿".equals(catalogStore.statusOf(animeId))) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "请将作品转为草稿后再导入剧集。");
+        }
+    }
+
+    /** 校验审核流转并更新作品状态。 */
     @Transactional
     public AdminAnimeView updateStatus(long animeId, String status) {
         if (status == null || !VALID_STATUSES.contains(status)) {
@@ -179,10 +191,28 @@ public class AnimeManageService {
         if (card == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }
+        String current = catalogStore.statusOf(animeId);
+        if (!status.equals(current) && !canTransition(current, status)) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "作品不能从「" + current + "」转为「" + status + "」。");
+        }
+        if (status.equals(current)) {
+            return new AdminAnimeView(card.id(), card.title(), card.originalTitle(), card.type(),
+                    "已发布".equals(status) ? "已核验" : "待补充", status, LocalDate.now().toString());
+        }
         catalogStore.updateStatus(animeId, status);
         emitSnapshot(card, status);
         return new AdminAnimeView(card.id(), card.title(), card.originalTitle(), card.type(),
                 "已发布".equals(status) ? "已核验" : "待补充", status, LocalDate.now().toString());
+    }
+
+    private boolean canTransition(String current, String next) {
+        return switch (current) {
+            case "草稿" -> "待审核".equals(next) || "已下架".equals(next);
+            case "待审核" -> "已发布".equals(next) || "草稿".equals(next) || "已下架".equals(next);
+            case "已发布" -> "已下架".equals(next);
+            case "已下架" -> "待审核".equals(next) || "草稿".equals(next);
+            default -> false;
+        };
     }
 
     private void emitSnapshot(AnimeMemoryStore.AnimeCard card, String status) {

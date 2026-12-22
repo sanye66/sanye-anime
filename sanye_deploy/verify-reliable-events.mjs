@@ -59,6 +59,8 @@ try {
     const denied = await unauthorized.json()
     if (denied.code === 0) throw new Error('Unauthenticated compensation was accepted')
     evidence('compensation authorization', { http: unauthorized.status, code: denied.code })
+    await api('/status', 'PATCH', { status: '待审核' })
+    await settled('submitted for review through business transaction')
     await api('/status', 'PATCH', { status: '已发布' })
     const published = await settled('published through business transaction')
     if ((await es()).status !== 200) throw new Error('Published document missing')

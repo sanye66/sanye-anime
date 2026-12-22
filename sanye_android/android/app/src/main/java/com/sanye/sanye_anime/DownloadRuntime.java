@@ -59,7 +59,7 @@ final class DownloadRuntime {
         return item.kind.equals("file") ? store.playableItemView(id) : streams.playable(id);
     }
     long cacheBytes() { return streams.cacheBytes(); }
-    void reconcile() throws IOException { streams.synchronize(); }
+    synchronized void reconcile() throws IOException { streams.synchronize(); }
     StreamDownloadBridge.Reconciliation reconciliation() { return streams.reconciliation(); }
     androidx.media3.datasource.DataSource.Factory playbackDataSourceFactory() {
         return streams.playbackDataSourceFactory();

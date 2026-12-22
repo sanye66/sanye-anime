@@ -76,7 +76,7 @@ final class DownloadStore {
                         item.verifiedMtime = input.readLong();
                         if (item.verifiedSize < -1 || item.verifiedMtime < 0) throw new IOException("下载校验时间戳无效");
                     }
-                    if (item.bytes < 0 || item.total < 0 || item.bytes > item.total
+                    if (item.bytes < 0 || item.total < 0 || item.bytes > item.total && (item.kind.equals("file") || item.total != 0)
                             || item.kind.equals("file") && item.total > DownloadFetchPolicy.MAX_FILE_BYTES
                             || !item.kind.equals("file") && item.total > MAX_STORAGE_BYTES) throw new IOException("下载队列文件大小无效");
                     if (item.state.equals("downloading")) item.state = "queued";
@@ -293,7 +293,8 @@ final class DownloadStore {
     }
     synchronized void streamDownloading(Item item, long bytes, long total, boolean persist) throws IOException {
         checkStreamActive(item);
-        if (item.kind.equals("file") || bytes < 0 || total < 0 || bytes > total || total > MAX_STORAGE_BYTES) throw new IOException("下载进度无效");
+        if (bytes < 0 || total < 0 || bytes > MAX_STORAGE_BYTES || total > MAX_STORAGE_BYTES
+                || total > 0 && bytes > total) throw new IOException("下载进度无效");
         item.state = "downloading";
         item.bytes = bytes; item.total = total;
         if (persist) save();

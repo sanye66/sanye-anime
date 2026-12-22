@@ -1,6 +1,5 @@
 import { createRouter, createWebHashHistory, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { authApi } from '@/api/auth'
 import { desktopMode } from '@/desktop'
 import { createRoutePrefetchController, type RouteLoader } from './routePrefetch'
 
@@ -60,6 +59,7 @@ router.beforeEach(async (to) => {
   const ticket = typeof to.query.ticket === 'string' ? to.query.ticket : undefined
   if (ticket && !desktopMode) {
     try {
+      const { authApi } = await import('@/api/auth')
       const service = window.location.origin + to.path
       const session = await authApi.casCallback(ticket, service)
       auth.setSession(session.accessToken, session.refreshToken)

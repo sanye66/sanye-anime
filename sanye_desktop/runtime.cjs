@@ -21,9 +21,7 @@ const requiredFiles = () => [
   'seed.sql',
   ...services.map(service => `jars/${service}.jar`),
 ]
-// The renderer origin owns this application's local storage, so the preferred
-// port stays first. A nearby free port is only used when another program
-// already owns the preferred one, which otherwise aborts the whole startup.
+// Keep the preferred gateway port first, then try nearby ports if occupied.
 const rendererPorts = () => Array.from({ length: 10 }, (_, index) => 28710 + index)
 const serviceReadyTimeout = () => {
   const configured = Number(process.env.SANYE_DESKTOP_SERVICE_READY_MS)
@@ -73,10 +71,10 @@ async function freePort() {
 
 function routeService(url, method) {
   const p = new URL(url, 'http://localhost').pathname
-  if (p === '/api/v1/anime/import-url' && method === 'POST') return 'anime'
+  if (method === 'POST' && /^\/api\/v1\/search\/subscription\/(search|preview|resolve)$/.test(p)) return 'search'
   if (/^\/api\/v1\/users\/me\/(favorites|history)(\/|$)/.test(p) && ['GET', 'POST', 'DELETE'].includes(method)) return 'favorite'
   if (method !== 'GET' && method !== 'HEAD') return null
-  if (p === '/api/v1/search' || p === '/api/v1/search/external') return 'search'
+  if (p === '/api/v1/search' || p === '/api/v1/search/external' || p === '/api/v1/search/subscription') return 'search'
   if (p === '/api/v1/home' || /^\/api\/v1\/(anime|schedule|public)(\/|$)/.test(p) || p.startsWith('/covers/')) return 'anime'
   return null
 }

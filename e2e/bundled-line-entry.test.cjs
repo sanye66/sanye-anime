@@ -116,7 +116,7 @@ test('search rows keep the packaged cover and the normal两个入口', { timeout
     const firstRowText = await rows.first().innerText()
     assert.ok(!firstRowText.includes('站内已收录'), '结果行不再显示站内提示')
     assert.equal(await rows.first().getByRole('link', { name: '直接观看', exact: true }).count(), 1)
-    assert.equal(await rows.first().getByRole('button', { name: '导入观看', exact: true }).count(), 1)
+    assert.equal(await rows.first().getByRole('link', { name: '申请导入', exact: true }).count(), 1)
     assert.equal(await rows.first().getByRole('link', { name: '站内线路观看', exact: true }).count(), 0, '不再显示站内入口按钮')
   } finally {
     await browser.close()

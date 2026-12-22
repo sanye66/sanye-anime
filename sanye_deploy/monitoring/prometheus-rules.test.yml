@@ -1,0 +1,26 @@
+rule_files:
+  - prometheus-rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'up{job="sanye-monitoring-alertmanager",instance="sanye_alertmanager:9093"}'
+        values: '0 0 0 0 0 1'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: SanyeServiceDown
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: SanyeServiceDown
+        exp_alerts:
+          - exp_labels:
+              job: sanye-monitoring-alertmanager
+              instance: sanye_alertmanager:9093
+              severity: critical
+            exp_annotations:
+              summary: sanye 服务不可用（sanye-monitoring-alertmanager）
+      - eval_time: 1m15s
+        alertname: SanyeServiceDown
+        exp_alerts: []

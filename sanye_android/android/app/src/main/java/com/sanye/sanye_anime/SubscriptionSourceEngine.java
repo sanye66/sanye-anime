@@ -490,10 +490,12 @@ final class SubscriptionSourceEngine {
     private JsonObject previewApi(JsonObject source, String sourceUrl) throws Exception {
         JsonObject config = obj(obj(source, "arguments"), "apiConfig");
         JsonElement root = parseJsonDocument(read(sourceUrl));
-        JsonObject out = entry(str(config, "title").isBlank() ? str(obj(source, "arguments"), "name") : str(config, "title"),
-                sourceUrl, str(obj(source, "arguments"), "name"));
+        String title = textAt(root, str(config, "titlePath"));
+        String fallbackTitle = str(config, "title").isBlank() ? str(obj(source, "arguments"), "name") : str(config, "title");
+        JsonObject out = entry(title.isBlank() ? fallbackTitle : title, sourceUrl, str(obj(source, "arguments"), "name"));
         out.addProperty("sourceIndex", source.get("_sourceIndex").getAsInt());
-        String coverValue = textAt(root, str(config, "coverPath"));
+        String detailCoverPath = str(config, "detailCoverPath");
+        String coverValue = textAt(root, detailCoverPath.isBlank() ? str(config, "coverPath") : detailCoverPath);
         String cover = "";
         if (!coverValue.isBlank()) {
             try { cover = SubscriptionFetchPolicy.validateUrl(coverValue).toString(); } catch (Exception ignored) {}
@@ -504,11 +506,11 @@ final class SubscriptionSourceEngine {
         JsonArray episodes = new JsonArray();
         String line = str(config, "channelName").isBlank()
                 ? str(obj(source, "arguments"), "name") : str(config, "channelName");
-        for (JsonElement item : restrictedPath(root, str(config, "episodesPath"))) {
+        for (String[] item : apiEpisodeEntries(root, config)) {
             if (episodes.size() >= 500) break;
-            String title = textAt(item, str(config, "episodeNamePath"));
-            String media = textAt(item, str(config, "playbackPath"));
-            if (title.isBlank() || media.isBlank()) continue;
+            String episodeTitle = item[0];
+            String media = item[1];
+            if (episodeTitle.isBlank() || media.isBlank()) continue;
             try {
                 URI mediaUri = SubscriptionFetchPolicy.validateUrl(media);
                 String mimeType = mediaUri.getPath() == null ? "" : mediaUri.getPath().toLowerCase(Locale.ROOT);
@@ -520,11 +522,11 @@ final class SubscriptionSourceEngine {
                 else continue;
                 SubscriptionFetchPolicy.resolvePublic(mediaUri, resolver);
                 int episodeNo = episodes.size() + 1;
-                Matcher number = Pattern.compile("\\d+").matcher(title);
+                Matcher number = Pattern.compile("\\d+").matcher(episodeTitle);
                 if (number.find()) try { episodeNo = Integer.parseInt(number.group()); } catch (NumberFormatException ignored) {}
                 JsonObject episode = new JsonObject();
                 episode.addProperty("id", sourceUrl + "#episode=" + (episodes.size() + 1));
-                episode.addProperty("title", title);
+                episode.addProperty("title", episodeTitle);
                 episode.addProperty("sourceUrl", sourceUrl);
                 episode.addProperty("playbackUrl", mediaUri.toString());
                 episode.addProperty("mimeType", mimeType);
@@ -540,6 +542,30 @@ final class SubscriptionSourceEngine {
         warnings.add("直链未经过浏览器播放验证，跨域权限由视频站点决定");
         out.add("warnings", warnings);
         return out;
+    }
+    private static List<String[]> apiEpisodeEntries(JsonElement root, JsonObject config) {
+        List<String[]> entries = new ArrayList<>();
+        JsonObject road = obj(config, "delimitedRoad");
+        if (road.size() == 0) {
+            for (JsonElement item : restrictedPath(root, str(config, "episodesPath"))) {
+                entries.add(new String[]{textAt(item, str(config, "episodeNamePath")), textAt(item, str(config, "playbackPath"))});
+            }
+            return entries;
+        }
+        String selectedRoad = str(road, "name").trim();
+        if (selectedRoad.isEmpty()) return entries;
+        String[] names = textAt(root, str(road, "namesPath")).split(Pattern.quote("$$$"), -1);
+        String[] urls = textAt(root, str(road, "urlsPath")).split(Pattern.quote("$$$"), -1);
+        for (int index = 0; index < Math.min(names.length, urls.length); index++) {
+            if (!selectedRoad.equals(names[index].trim())) continue;
+            for (String episode : urls[index].split("#", 1001)) {
+                String[] parts = episode.split(Pattern.quote("$"), 2);
+                if (parts.length == 2) entries.add(new String[]{parts[0].trim(), parts[1].trim()});
+                if (entries.size() >= 1000) break;
+            }
+            break;
+        }
+        return entries;
     }
     private static String detailSummary(Document doc) {
         if (doc.select("h1").size() == 1) {

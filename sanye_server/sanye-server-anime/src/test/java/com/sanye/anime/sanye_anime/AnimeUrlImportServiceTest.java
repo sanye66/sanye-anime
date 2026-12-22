@@ -73,13 +73,13 @@ class AnimeUrlImportServiceTest {
                 "<html><head><title>测试作品 第2集</title></head><body>"
                         + "<script>var player_aaaa={\"url\":\"https:\\/\\/media.example\\/two.m3u8\"};</script></body></html>");
 
-        var result = service.importFrom("https://example.com/p/900/", true);
+        var result = service.importFrom("https://example.com/p/900/");
 
         assertEquals("测试作品", result.anime().title());
         assertEquals("一段公开简介。", result.anime().summary());
         assertEquals("https://example.com/covers/imported.jpg", result.anime().coverUrl());
         assertEquals(2024, result.anime().year());
-        assertEquals("已发布", result.anime().status());
+        assertEquals("草稿", result.anime().status());
         assertEquals(2, result.episodesImported());
         assertEquals("https://media.example/one.m3u8", mediaStore.episodesOf(result.anime().id()).get(0).playbackUrl());
     }
@@ -98,18 +98,34 @@ class AnimeUrlImportServiceTest {
 
     @Test
     void repeatedImportUpdatesExistingTitleInsteadOfCreatingDuplicate() {
+        String playback = "<script>var player_aaaa={url:'https://media.example/repeat.m3u8'};</script>";
         fetcher.pages.put("https://example.com/p/901/",
                 "<html><head><title>重复作品 - 樱花动漫</title></head><body>"
-                        + "<p class='jianjie'>第一次简介。</p></body></html>");
-        var first = service.importFrom("https://example.com/p/901/", false);
+                        + "<p class='jianjie'>第一次简介。</p>" + playback + "</body></html>");
+        var first = service.importFrom("https://example.com/p/901/");
         fetcher.pages.put("https://example.com/p/901/",
                 "<html><head><title>重复作品 - 樱花动漫</title></head><body>"
-                        + "<p class='jianjie'>第二次简介。</p></body></html>");
+                        + "<p class='jianjie'>第二次简介。</p>" + playback + "</body></html>");
 
-        var second = service.importFrom("https://example.com/p/901/", false);
+        var second = service.importFrom("https://example.com/p/901/");
 
         assertEquals(first.anime().id(), second.anime().id());
         assertEquals("第二次简介。", second.anime().summary());
+    }
+
+    @Test
+    void failedMediaImportCreatesNoDraftAndDoesNotReplaceExistingEpisodes() {
+        String url = "https://example.com/p/905/";
+        fetcher.pages.put(url, "<title>没有剧集的作品</title>");
+        assertThrows(BusinessException.class, () -> service.importFrom(url));
+        assertTrue(catalogStore.findBySource(url) == null);
+
+        fetcher.pages.put(url, "<title>没有剧集的作品</title>"
+                + "<script>var player_aaaa={url:'https://media.example/one.m3u8'};</script>");
+        long id = service.importFrom(url).anime().id();
+        fetcher.pages.put(url, "<title>没有剧集的作品</title>");
+        assertThrows(BusinessException.class, () -> service.importFrom(url));
+        assertEquals(1, mediaStore.episodesOf(id).size());
     }
 
     @Test
@@ -122,7 +138,7 @@ class AnimeUrlImportServiceTest {
                         + "<h1 id='title_name'><div title='详情作品'>详情作品</div></h1>"
                         + "<img data-original='https://img.example/cover.jpg' alt='详情作品'></body></html>");
 
-        var result = service.importFrom("https://example.com/p/902/153/0", true);
+        var result = service.importFrom("https://example.com/p/902/153/0");
 
         assertEquals("详情作品", result.anime().title());
         assertEquals("https://img.example/cover.jpg", result.anime().coverUrl());
@@ -141,7 +157,7 @@ class AnimeUrlImportServiceTest {
         fetcher.pages.put("https://example.com/p/903/153/0",
                 "<html><body><script>var player_aaaa={url:'https:\\/\\/media.example\\/weather.m3u8'};</script></body></html>");
 
-        var result = service.importFrom("https://example.com/p/903/153/0", true);
+        var result = service.importFrom("https://example.com/p/903/153/0");
 
         assertEquals("天气之子", result.anime().title());
         assertEquals("剧场版", result.anime().type());
@@ -158,7 +174,7 @@ class AnimeUrlImportServiceTest {
                         + "<script>setVisitLocation({'name':'当前作品','imgUrl':'https:\\/\\/img.example\\/current.jpg'});</script>"
                         + "<script>var player_aaaa={url:'https:\\/\\/media.example\\/current.m3u8'};</script></body></html>");
 
-        var result = service.importFrom("https://example.com/p/904/153/0", true);
+        var result = service.importFrom("https://example.com/p/904/153/0");
 
         assertEquals("当前作品", result.anime().title());
         assertEquals("https://img.example/current.jpg", result.anime().coverUrl());
@@ -188,7 +204,7 @@ class AnimeUrlImportServiceTest {
     @Test
     void rejectsNonHttpsUrl() {
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.importFrom("http://example.com/p/900/", false));
+                () -> service.importFrom("http://example.com/p/900/"));
         assertEquals(ErrorCode.PARAM_INVALID, ex.errorCode());
     }
 

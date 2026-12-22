@@ -53,10 +53,11 @@ test('desktop search submit, external retry, empty state and back navigation', a
     await page.goto(`${base}/`)
     await page.getByRole('textbox', { name: '全局搜索', exact: true }).fill('你的名字')
     await page.getByRole('button', { name: '提交全局搜索' }).click()
-    await page.locator('.external-result-row').first().waitFor()
+    const onlineWatch = page.getByRole('link', { name: '直接观看', exact: true })
+    await onlineWatch.waitFor()
     assert.ok(queries.includes('你的名字'))
     // 结果行保持来源候选的常规入口；站内线路在播放失败时静默接管。
-    await page.locator('.external-result-row').first().getByRole('link', { name: '直接观看', exact: true }).click()
+    await onlineWatch.click()
     await page.waitForURL(/\/watch\/external\?sourceUrl=/)
     await page.getByRole('button', { name: '返回上一级' }).click()
     await page.waitForURL(/\/search\?keyword=/)
@@ -65,12 +66,14 @@ test('desktop search submit, external retry, empty state and back navigation', a
     externalFail = true
     await page.getByRole('textbox', { name: '搜索作品', exact: true }).fill('无职转生')
     await page.locator('.large-search').getByRole('button', { name: '搜索', exact: true }).click()
-    await page.getByText('搜索失败', { exact: true }).waitFor()
-    assert.equal(await page.locator('.external-result-row').count(), 0)
+    const onlineFailure = page.getByText('在线来源暂不可用，随包线路仍可查看。', { exact: true })
+    await onlineFailure.waitFor()
+    assert.equal(await onlineWatch.count(), 0)
+    assert.ok(await page.getByRole('link', { name: /站内观看 无职转生/ }).count() > 0)
     externalFail = false
-    await page.getByRole('button', { name: '重试', exact: true }).click()
-    await page.locator('.external-result-row').first().waitFor()
-    assert.equal(await page.getByText('搜索失败', { exact: true }).count(), 0)
+    await page.getByRole('button', { name: '重试在线来源', exact: true }).click()
+    await onlineWatch.waitFor()
+    assert.equal(await onlineFailure.count(), 0)
 
     await page.getByRole('textbox', { name: '搜索作品', exact: true }).fill('不存在的作品')
     await page.locator('.large-search').getByRole('button', { name: '搜索', exact: true }).click()

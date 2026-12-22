@@ -1,45 +1,40 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch as watchValue } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch as watchValue } from 'vue'
 import type Hls from 'hls.js'
 import { App } from '@capacitor/app'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import { androidCatalog, type AndroidSettings, type FrameTargetSetting, type SavedMedia, type WatchHistory } from './catalog'
 import { mediaType, nativeMediaMimeType, playbackType, type MediaType } from './mediaSource'
-import { androidSource, sourceContent, sourceCacheKey, sourceHitKey, savedSourceContext, persistSourceContext, clearHistorySourceContexts, historySourceBindingKey, migrateLegacySourceBindings, type SourceContext, type SourceEpisode, type SourceHit, type SourcePreview, type SourceSearchResult } from './source'
-import type { AggregateSourceState, AggregateSourceStatus } from './aggregateSearch'
-import { groupSearchVersions, createSearchVersionChecks, searchVersionKey, type SearchVersionGroup } from './searchVersions'
+import { androidSource, sourceContent, sourceCacheKey, sourceHitKey, savedSourceContext, persistSourceContext, clearHistorySourceContexts, historySourceBindingKey, migrateLegacySourceBindings, type SourceContext, type SourceEpisode, type SourceHit, type SourcePreview } from './source'
+import type { AggregateSourceStatus } from './aggregateSearch'
+import { groupSearchVersions, searchVersionKey, type SearchVersionGroup } from './searchVersions'
 import { activeSubscription, activeSubscriptionContent, activeSubscriptionScope, activeSubscriptionSourceIndex, subscriptionState, subscriptionRequests, subscriptionNeedsRefresh, refreshSubscription } from '../../subscriptions'
-import { recentSearches, rememberSearch, clearRecentSearches, removeRecentSearch } from './searchMemory'
+import { useAndroidSearchSession } from './useAndroidSearchSession'
 import { catalogSnapshot, catalogSnapshotAsOf, type CatalogSnapshotItem } from '../../data/bundledCatalog'
 import { popularDisplayCatalog } from '../../data/displayCatalog'
-import { searchBundledCatalog } from '../../data/bundledSearch'
 import { scheduleFromSnapshot } from './schedule'
-import { buildScheduleCalendar, nextWeeklyStart, type ScheduleCalendarItem } from '../../data/scheduleCalendar'
+import { buildScheduleCalendar, planSystemReminder, type ScheduleCalendarItem } from '../../data/scheduleCalendar'
 import { titleKey } from '../../data/titleKey'
 // 占位封面随包发布：Android 构建用相对资源路径，和随包目录封面走同一条导入方式。
 import placeholderCover from './assets/anime-placeholder.svg'
-import SubscriptionManager from '../../components/subscriptionManager.vue'
 import AndroidCover from './androidCover.vue'
-import AndroidDiagnostics from './androidDiagnostics.vue'
-import AndroidBackup from './androidBackup.vue'
 import { attachSystemPlayback } from './systemPlayback'
 import { nativePlaybackAvailable, nextNativeSessionId, openNativePlayback, closeRetainedNativePlayback, failRetainedNativePlayback, nativeEnhancementMode, nativeQualityProfile, type NativePlaybackProgress, type NativePlaybackSession } from './nativePlayback'
-import { inlineMediaAvailable, inlineMediaLoader, prewarmInlineManifest, probeInlineMedia } from './inlineMediaLoader'
-import AndroidDownloads from './androidDownloads.vue'
-import { saveCalendarFile } from './personalBackup'
+import { inlineMediaAvailable, inlineMediaLoader, prewarmInlineManifest } from './inlineMediaLoader'
 import { useAndroidSourcePicker } from './useAndroidSourcePicker'
 import { useAndroidRepository } from './useAndroidRepository'
 import { usePlayerChrome } from './usePlayerChrome'
 import { androidReminders, remindersAvailable } from './reminders'
 import { androidDownloads, downloadsAvailable, validateDownloadUrl } from './downloads'
 import { clearCoverCache, getCoverCacheStats, registerBundledCovers, startCoverCache } from './coverCache'
-import { createPlaybackObservation, healthKey, recordExperience, recordPlaybackSample } from './experience'
+import { createPlaybackObservation, healthKey, recordExperience, recordPlaybackSample, sourceHealthRevision, sourcePlaybackHealth } from './experience'
 import { parsePlaybackLine } from '../../video/playbackLines'
 import { FRAME_RATE_OPTIONS, type FrameRateTarget } from '../../video/frameCadence'
 import { ANIME4K_PROFILE_LABELS, type Anime4KProfile } from '../../video/anime4k'
 import { ANDROID_ENHANCEMENT_LIMITS, MOBILE_ANIME4K_PROFILES } from '../../video/enhancementLimits'
 import { createFragmentCache, DEFAULT_FRAGMENT_CACHE_BYTES } from '../../video/hlsFragmentCache'
 import { hlsPlaybackConfig, HlsRecoveryBudget } from '../../video/hlsPlaybackPolicy'
+import { installHlsSeekControl } from '../../video/seekControl'
 import { choosePlaybackTrack, playbackTrackOptions, readPlaybackTrackPreference, savePlaybackTrackPreference, type PlaybackTrackOption } from '../../video/playbackTracks'
 import { MotionStabilityPolicy } from '../../video/motionStabilityPolicy'
 import { accumulatePlaybackStabilityTally, createPlaybackStabilityTally } from '../../video/playbackStabilityTally'
@@ -51,6 +46,12 @@ import { androidLifecycleTally } from './lifecycleTally'
 import { androidStartupMetrics } from './startupMetrics'
 
 androidStartupMetrics.mark('moduleLoaded')
+
+const AndroidDiagnostics = defineAsyncComponent(() => import('./androidDiagnostics.vue'))
+const AndroidBackup = defineAsyncComponent(() => import('./androidBackup.vue'))
+const AndroidDownloads = defineAsyncComponent(() => import('./androidDownloads.vue'))
+const AndroidFeedback = defineAsyncComponent(() => import('./androidFeedback.vue'))
+const SubscriptionManager = defineAsyncComponent(() => import('../../components/subscriptionManager.vue'))
 
 registerBundledCovers([placeholderCover, ...catalogSnapshot.map(item => item.coverUrl)])
 
@@ -124,6 +125,8 @@ const playbackSeconds = ref(0)
 const playbackDuration = ref(0)
 const playbackVolume = ref(1)
 const seekingPlayback = ref(false)
+const seekRetryAvailable = ref(false)
+let seekRetryTimer: number | undefined
 const seekDragging = ref(false)
 const seekDragSeconds = ref(0)
 const seekBar = ref<HTMLDivElement | null>(null)
@@ -149,21 +152,31 @@ const {
   playerError,
   onQualityMenuOpen: () => showQualityNotice(currentStreamQualityNotice()),
 })
-const sourceKeyword = ref('')
 const sourceKeywordInput = ref<HTMLInputElement | null>(null)
+const sectionHeading = ref<HTMLHeadingElement | null>(null)
+function openSection(next: Section, event: MouseEvent) {
+  section.value = next
+  if (event.detail !== 0) return
+  void nextTick(() => {
+    if (section.value === next) sectionHeading.value?.focus({ preventScroll: true })
+  })
+}
 function openSearchInput() {
   sourceKeyword.value = ''
   section.value = 'search'
   void nextTick(() => sourceKeywordInput.value?.focus())
 }
-const sourceHits = ref<SourceHit[]>([])
-const bundledSearchResults = computed(() => searchBundledCatalog(sourceKeyword.value))
+function clearSearchInput() {
+  sourceKeyword.value = ''
+  sourceKeywordInput.value?.focus()
+}
 const failedCovers = ref(new Set<string>())
 const currentSubscription = computed(() => subscriptionState.value.items.find(item => item.url === subscriptionState.value.active))
 const usingSubscription = computed(() => !!currentSubscription.value)
 const {
   repositoryHits,
   repositoryLoading,
+  repositoryMoreLoading,
   repositoryNextPages,
   repositoryIsDirectory,
   repositoryTruncated,
@@ -172,6 +185,7 @@ const {
   repositoryOrder,
   repositorySortOpen,
   repositoryError,
+  repositoryMoreFailed,
   repositoryEntries,
   displayedRepositoryEntries,
   repositoryHasNextPage,
@@ -196,18 +210,17 @@ const {
   trapSourcePickerFocus,
   chooseSubscription,
 } = useAndroidSourcePicker()
-const recentKeywords = ref(recentSearches(activeSubscriptionScope()))
-function clearSearchMemory() { clearRecentSearches(activeSubscriptionScope()); recentKeywords.value = [] }
-function removeSearchMemory(word: string) { recentKeywords.value = removeRecentSearch(activeSubscriptionScope(), word) }
 const sourceLabel = computed(() => availableSourceChoices.value.find(choice => choice.url === subscriptionState.value.active && choice.sourceIndex === activeSubscriptionSourceIndex())?.name || currentSubscription.value?.name || '樱花动漫')
-type PersonalPanel = 'subscriptions' | 'downloads' | 'storage' | 'backup' | 'diagnostics'
+type PersonalPanel = 'subscriptions' | 'downloads' | 'storage' | 'backup' | 'diagnostics' | 'feedback'
 const personalPanel = ref<PersonalPanel>('subscriptions')
+const openedPersonalPanels = ref(new Set<PersonalPanel>())
 const PERSONAL_ENTRIES: ReadonlyArray<{ id: PersonalPanel; label: string; icon: string }> = [
   { id: 'subscriptions', label: '订阅', icon: 'sources' },
   { id: 'downloads', label: '下载', icon: 'download' },
   { id: 'storage', label: '缓存', icon: 'storage' },
   { id: 'backup', label: '备份', icon: 'backup' },
   { id: 'diagnostics', label: '诊断', icon: 'diagnostics' },
+  { id: 'feedback', label: '反馈', icon: 'feedback' },
 ]
 const activePersonalEntry = computed(() => PERSONAL_ENTRIES.find(entry => entry.id === personalPanel.value) ?? PERSONAL_ENTRIES[0]!)
 const favoriteCount = computed(() => items.value.filter(item => item.favorite).length)
@@ -220,9 +233,11 @@ function personalPanelHint(id: PersonalPanel) {
   if (id === 'downloads') return '离线任务与已完成视频'
   if (id === 'storage') return coverCacheStatus.value || '管理媒体与封面缓存'
   if (id === 'backup') return '导出或恢复本机资料'
+  if (id === 'feedback') return '整理问题或建议，自行选择接收方'
   return '查看播放与搜索耗时'
 }
 function selectPersonalPanel(id: PersonalPanel) {
+  openedPersonalPanels.value.add(id)
   personalPanel.value = id
   void nextTick(() => {
     personalStage.value?.scrollIntoView({
@@ -241,30 +256,58 @@ const currentSourceStatus = computed(() => {
   if (!item.content) return '未读取，请重试'
   return ''
 })
+const sourcePreview = ref<SourcePreview | null>(null)
+const sourceError = ref('')
+const nativeLineFailure = ref<{ preview: SourcePreview; episodeId: string; lineId: string; position: number }>()
+const canRetryFailedNativeLine = computed(() => nativeLineFailure.value?.preview === sourcePreview.value && !!sourceError.value)
+const nativeLineRetryPending = computed(() => sourceLoading.value || nativePlaybackActive.value)
+const {
+  sourceKeyword,
+  sourceHits,
+  bundledSearchResults,
+  searchSourceFilter,
+  searchLoading,
+  searchProgress,
+  searchScope,
+  searchSourceUnavailable,
+  searchNotice,
+  showingPreviousSearchResults,
+  aggregateStates,
+  sourceSearched,
+  recentKeywords,
+  rejectedSearchVersions,
+  verifiedSearchVersions,
+  searchSources,
+  cancelAggregateSearch,
+  cancelSearchVersionChecks,
+  clearSearchMemory,
+  removeSearchMemory,
+  resetSearchForSubscription,
+  leaveSearch,
+  disposeSearch,
+} = useAndroidSearchSession({
+  usingSubscription,
+  repositoryHits,
+  sourceError,
+  withNativeTimeout,
+  fetchPreview,
+  warmTopHit,
+  isSearchPage: () => section.value === 'search',
+  onSearchStart() {
+    failedCovers.value = new Set()
+    sourcePreview.value = null
+  },
+})
+const aggregateStatusLabels: Record<AggregateSourceStatus, string> = { queued: '等待中', searching: '搜索中', success: '已完成', empty: '无匹配', partial: '部分完成', failed: '失败', invalid: '规则不兼容', timeout: '超时', cancelled: '已取消' }
 function hitSourceLabel(hit: SourceHit) {
   if (hit.sourceName) return hit.sourceName
   try { return new URL(hit.sourceUrl).hostname } catch { return '来源未知' }
 }
-const searchSourceFilter = ref('')
 function searchSourceKey(hit: SourceHit) { return `${hit.sourceContext?.content ?? ''}\u0000${hit.sourceIndex ?? ''}\u0000${hitSourceLabel(hit)}` }
 const searchSourceGroups = computed(() => {
   const groups = new Map<string, { key: string; name: string; count: number }>()
   for (const hit of groupSearchVersions(sourceHits.value)) { const key = searchSourceKey(hit), group = groups.get(key); if (group) group.count++; else groups.set(key, { key, name: hitSourceLabel(hit), count: 1 }) }
   return [...groups.values()]
-})
-const rejectedSearchVersions = ref(new Set<string>())
-const verifiedSearchVersions = ref(new Set<string>())
-const searchVersionChecks = createSearchVersionChecks({
-  preview: options => fetchPreview(options.sourceUrl, false, options.sourceContext),
-  resolve: (url, context) => androidSource.resolve(url, context),
-  probe: options => probeInlineMedia(options.url, options.mimeType, options.headers),
-  onResult(result) {
-    if (result.playbackVerified) {
-      verifiedSearchVersions.value = new Set([...verifiedSearchVersions.value, result.key])
-    }
-    if (result.status !== 'unsupported') return
-    rejectedSearchVersions.value = new Set(searchVersionChecks.rejectedKeys)
-  },
 })
 const groupedSearchHits = computed(() => groupSearchVersions(sourceHits.value, new Set(), searchScope.value === 'all'))
 const visibleSourceHits = computed(() => {
@@ -290,7 +333,7 @@ function searchVersionNotice(group: SearchVersionGroup): string {
   return unavailable ? `${unavailable} 个版本待重试` : ''
 }
 async function watchSearchVersions(group: SearchVersionGroup) {
-  searchVersionChecks.cancel()
+  cancelSearchVersionChecks()
   const versions = group.versions
   const first = versions[0]
   if (!first) return
@@ -304,27 +347,8 @@ watchValue(() => [...repositoryEntries.value, ...sourceHits.value].slice(0, 8).m
   }
   for (const origin of origins) warmMediaHost(origin)
 })
-const sourcePreview = ref<SourcePreview | null>(null)
 const frozenPreviewContext = ref<SourceContext | null>(null)
 const sourceLoading = ref(false)
-const searchLoading = ref(false)
-const searchProgress = ref('')
-const searchNotice = ref('')
-const showingPreviousSearchResults = ref(false)
-const searchScope = ref<'current' | 'all'>('current')
-const aggregateStates = ref<AggregateSourceState[]>([])
-let aggregateController: AbortController | undefined
-const aggregateStatusLabels: Record<AggregateSourceStatus, string> = { queued: '等待中', searching: '搜索中', success: '已完成', empty: '无匹配', partial: '部分完成', failed: '失败', invalid: '规则不兼容', timeout: '超时', cancelled: '已取消' }
-function searchScopeKey() { return searchScope.value === 'all' ? `${activeSubscriptionScope()}\u0000all` : activeSubscriptionScope() }
-function cancelAggregate() { aggregateController?.abort(); aggregateController = undefined }
-function cancelAggregateSearch() {
-  searchNotice.value = '已取消搜索'
-  sourceError.value = ''
-  cancelAggregate()
-}
-/** 是否真的搜过：没搜过就不该显示「没有找到匹配作品」。 */
-const sourceSearched = ref(false)
-const sourceError = ref('')
 const activeEpisodeId = ref('direct')
 const activeEpisodeTitle = ref('视频')
 const activeLineId = ref('main')
@@ -380,6 +404,7 @@ const ICONS: Record<string, string[]> = {
   storage: ['M5 6.5c0-1.1 3.1-2 7-2s7 .9 7 2-3.1 2-7 2-7-.9-7-2z', 'M5 6.5v11c0 1.1 3.1 2 7 2s7-.9 7-2v-11', 'M5 12c0 1.1 3.1 2 7 2s7-.9 7-2'],
   backup: ['M6 4.5h9l3 3v12H6z', 'M15 4.5v3h3', 'M9 12h6', 'M12 9v6'],
   diagnostics: ['M3.5 12h4l2-5 4 10 2-5h5'],
+  feedback: ['M4 5h16v11H9l-5 4V5Z', 'M8 9h8M8 12h5'],
   chevron: ['M9 6.5l5.5 5.5L9 17.5'],
 }
 const playbackEnded = ref(false)
@@ -412,17 +437,24 @@ const adaptationNotice = new AdaptationNotice()
  * 未放大时仍用舞台外的原有提示，避免同一条文案出现两次。
  */
 const buffering = ref(false)
+const slowPlayerStartup = ref(false)
 const switchingLine = ref(false)
 const backgroundPaused = ref(false)
-const stageAlert = computed<{ text: string; action: '' | 'retry' | 'switch' | 'resume'; icon: string; urgent: boolean } | null>(() => {
+const canTogglePlayback = computed(() => !playerError.value && !backgroundPaused.value && !switchingLine.value && (hasFirstFrame.value || playing.value))
+const stageAlert = computed<{ text: string; action: '' | 'retry' | 'switch' | 'resume' | 'seek'; icon: string; urgent: boolean } | null>(() => {
   // 放大/全屏时舞台覆盖整个视口，所有提示都只能走这里；
   // 竖屏（未放大）时错误与线路提示仍用舞台外的原有位置，但「缓冲/切换/后台恢复」这三类
   // 原本完全没有提示，只有舞台内才有位置承载，所以也走这里（VQ-61）。
-  if (!stageFullscreen.value && !backgroundPaused.value && !buffering.value && !switchingLine.value) return null
+  if (slowPlayerStartup.value && !hasFirstFrame.value && !playerError.value && !sourceError.value) {
+    const canSwitch = alternatePlayableEpisodes.value.some(episode => !lineFallbackTried.has(fallbackKey(episode)))
+    return { text: '当前线路连接较慢', action: canSwitch ? 'switch' : '', icon: 'clock', urgent: false }
+  }
+  if (!stageFullscreen.value && !backgroundPaused.value && !buffering.value && !switchingLine.value && !seekRetryAvailable.value) return null
   if (playerError.value) return { text: playerError.value, action: alternatePlayableEpisodes.value.length ? 'switch' : 'retry', icon: 'alert', urgent: true }
   if (sourceError.value) return { text: sourceError.value, action: 'retry', icon: 'alert', urgent: true }
   if (backgroundPaused.value) return { text: '已从后台返回，画面已暂停。', action: 'resume', icon: 'play', urgent: false }
   if (switchingLine.value) return { text: '正在切换线路…', action: '', icon: 'clock', urgent: false }
+  if (seekRetryAvailable.value) return { text: '定位等待较久', action: 'seek', icon: 'clock', urgent: false }
   if (buffering.value) return { text: '网络较慢，正在缓冲…', action: '', icon: 'clock', urgent: false }
   if (lineNotice.value) return { text: lineNotice.value, action: '', icon: 'clock', urgent: false }
   return null
@@ -510,13 +542,9 @@ let nativeFullscreenActive = false
 let playbackGeneration = 0
 let episodeRequest = 0
 let previewRequest = 0
-let searchRequest = 0
-let searchTimer: ReturnType<typeof setTimeout> | null = null
 const lineFallbackTried = new Set<string>()
 const previewCache = new Map<string, { expires: number; value: SourcePreview }>()
 const previewPending = new Map<string, Promise<SourcePreview>>()
-/** 当前列表对应的关键词：同一关键词重复搜索时先不清空列表，避免中途看起来“搜不到”。 */
-let lastHitsKeyword = ''
 let lastSavedAt = 0
 let progressQueue = Promise.resolve()
 let backListener: PluginListenerHandle | null = null
@@ -544,7 +572,7 @@ watchValue(section, (next) => {
   const revision = ++navigationRevision
   void nextTick().then(() => { if (revision === navigationRevision) window.scrollTo({ top: next === 'detail' ? 0 : sectionScroll.get(next) || 0, behavior: 'instant' }) })
   if (next === 'history' || next === 'home') void reloadHistory()
-  if (next !== 'search' && aggregateController) { cancelAggregate(); searchRequest++; searchLoading.value = false; searchInFlightKeyword = '' }
+  if (next !== 'search') leaveSearch()
   if (previousSection === 'detail' && next === 'search') sourceError.value = ''
   // 重新进搜索页（而不是从详情返回）等于开一次新检索：上一次的关键词、结果与空态都不再保留。
   // 跨分区回来保留当前检索，订阅切换负责清掉旧作用域。
@@ -552,21 +580,6 @@ watchValue(section, (next) => {
   if (next !== 'detail' && (watchPage.value || selected.value)) { watchPage.value = false; if (selected.value) void closePlayer() }
 })
 
-/** 输入即搜：停止输入 280ms 后自动检索；同一关键词不重复打来源。 */
-watchValue(sourceKeyword, (value) => {
-  cancelAggregate()
-  searchNotice.value = ''
-  showingPreviousSearchResults.value = false
-  if (searchTimer) clearTimeout(searchTimer)
-  const keyword = value.trim().toLocaleLowerCase()
-  if (!keyword) {
-    searchRequest++; searchLoading.value = false; searchInFlightKeyword = ''
-    sourceHits.value = []; sourceSearched.value = false; sourceError.value = ''; searchProgress.value = ''
-    return
-  }
-  if (`${searchScopeKey()}\u0000${keyword}` === lastHitsKeyword) return
-  searchTimer = setTimeout(() => { searchTimer = null; void searchSources() }, 280)
-})
 const previewSaved = computed(() => items.value.find(item => item.url === sourcePreview.value?.sourceUrl
   && sourceCacheKey(item.url, item.sourceContext ?? savedSourceContext(`saved:${item.id}`) ?? { content: '' }) === sourceCacheKey(item.url, sourcePreview.value?.sourceContext)))
 const previewCover = computed(() => sourcePreview.value ? displayCover(sourcePreview.value.title, sourcePreview.value.sourceUrl, sourcePreview.value.coverUrl) : '')
@@ -610,7 +623,7 @@ const currentPreviewEpisodes = computed(() => {
   return preview.episodes.filter((episode) => {
     const context = episode.sourceContext ?? preview.sourceContext
     if (!isBundledTakeover && (ownsPreview ? !ownsEpisode(context) : !belongsToActiveSubscription(context))) return false
-    const key = `${episode.lineId || 'main'}\u0000${episode.sourceUrl || episode.id}`
+    const key = `${episode.lineId || 'main'}\u0000${episode.playbackUrl ? episode.id : episode.sourceUrl || episode.id}`
     if (seen.has(key)) return false
     seen.add(key)
     return true
@@ -652,14 +665,19 @@ const alternatePlayableEpisodes = computed(() => {
   const active = activeSourceEpisode()
   const activeNumber = episodeNumberKey(active)
   const activeRoute = episodeRouteKey(active)
+  const item = selected.value
+  // 评级随新样本更新，在同一级别候选里优先使用实测健康的线路。
+  void sourceHealthRevision.value
   return playerEpisodes.value
     .filter((episode) => (episode.id !== activeEpisodeId.value || (episode.lineId || 'main') !== activeLineId.value)
-      && !!(episode.sourceUrl || episode.playbackUrl) && sameEpisode(active, episode))
+      && !!(episode.sourceUrl || episode.playbackUrl) && sameEpisode(active, episode)
+      && (!episode.playbackUrl || episode.playbackUrl !== activePlaybackUrl.value))
     .map((episode) => ({
       episode,
       rank: episodeNumberKey(episode) === activeNumber && episodeRouteKey(episode) !== activeRoute ? 0 : episode.title === active.title ? 1 : 2,
+      health: item ? sourcePlaybackHealth(healthKey(item.url, item.sourceContext, episode.lineId || 'main'))?.score ?? 50 : 50,
     }))
-    .sort((left, right) => left.rank - right.rank)
+    .sort((left, right) => left.rank - right.rank || right.health - left.health)
     .map((entry) => entry.episode)
 })
 /** 条目所属线路的语言/字幕标签（只认来源明确写出的语言或字幕，不用条目标题兜底）。 */
@@ -733,16 +751,63 @@ const episodeDescending = ref(false)
 const detailGroup = computed(() => episodeGroups.value.find(group => group.key === selectedEpisodeGroup.value) || episodeGroups.value[0])
 const detailEpisodeList = computed(() => episodeDescending.value ? [...(detailGroup.value?.episodes || [])].reverse() : detailGroup.value?.episodes || [])
 const detailEpisodes = computed(() => detailEpisodeList.value.slice(episodePage.value * 30, (episodePage.value + 1) * 30))
-watchValue(episodeGroups, () => { selectedEpisodeGroup.value = ''; episodePage.value = 0 })
+const detailEpisodeRanges = computed(() => {
+  const total = detailEpisodeList.value.length
+  return Array.from({ length: Math.ceil(total / 30) }, (_, page) => {
+    const first = page * 30 + 1
+    const last = Math.min(first + 29, total)
+    return episodeDescending.value ? `${total - first + 1}–${total - last + 1}` : `${first}–${last}`
+  })
+})
+function isActiveEpisode(episode: SourceEpisode) {
+  return playerEpisodes.value.includes(episode) && activeEpisodeId.value === episode.id && activeLineId.value === (episode.lineId || 'main')
+}
+function locateActiveEpisodePage() {
+  const index = detailEpisodeList.value.findIndex(isActiveEpisode)
+  episodePage.value = Math.max(0, Math.floor(index / 30))
+}
+function toggleEpisodeOrder() {
+  episodeDescending.value = !episodeDescending.value
+  locateActiveEpisodePage()
+}
+watchValue(episodeGroups, () => {
+  if (!episodeGroups.value.some(group => group.key === selectedEpisodeGroup.value)) selectedEpisodeGroup.value = ''
+  if (episodePage.value >= detailEpisodeRanges.value.length) locateActiveEpisodePage()
+})
 watchValue([activeEpisodeId, activeLineId], () => {
-  const group = episodeGroups.value.find(group => group.episodes.some(episode => episode.id === activeEpisodeId.value && (episode.lineId || 'main') === activeLineId.value))
+  const group = episodeGroups.value.find(group => group.episodes.some(isActiveEpisode))
   if (group) {
     selectedEpisodeGroup.value = group.key
-    const index = detailEpisodeList.value.findIndex(episode => episode.id === activeEpisodeId.value && (episode.lineId || 'main') === activeLineId.value)
-    episodePage.value = Math.max(0, Math.floor(index / 30))
+    locateActiveEpisodePage()
   }
 })
-function chooseEpisodeGroup(key: string) { selectedEpisodeGroup.value = key; episodePage.value = 0 }
+watchValue(() => sourcePreview.value?.sourceUrl, () => { selectedEpisodeGroup.value = ''; episodePage.value = 0 })
+function chooseEpisodeGroup(key: string) { selectedEpisodeGroup.value = key; locateActiveEpisodePage() }
+function toggleEpisodePanel(event: MouseEvent) {
+  if (chromeMenu.value === 'episodes') { closeChromeMenu(true); return }
+  const activeGroup = episodeGroups.value.find(group => group.episodes.some(isActiveEpisode))
+  if (activeGroup) chooseEpisodeGroup(activeGroup.key)
+  else locateActiveEpisodePage()
+  toggleChromeMenu('episodes', event)
+  void nextTick(() => {
+    const panel = playerMenu.value
+    if (!(panel instanceof HTMLDialogElement) || !panel.open) return
+    for (const row of panel.querySelectorAll<HTMLElement>('.android-episode-panel-filters')) {
+      const current = row.querySelector('[aria-pressed="true"]')
+      if (current) {
+        const rowBox = row.getBoundingClientRect()
+        row.scrollLeft += Math.max(0, current.getBoundingClientRect().right - rowBox.right + 2)
+      }
+    }
+    const grid = panel.querySelector<HTMLElement>('.android-episode-panel-grid')
+    const current = grid?.querySelector('[aria-current="true"]')
+    if (grid && current) {
+      const gridBox = grid.getBoundingClientRect()
+      const buttonBox = current.getBoundingClientRect()
+      grid.scrollTop += Math.max(0, buttonBox.bottom - gridBox.bottom + 4)
+    }
+  })
+}
 const previewResume = computed(() => history.value.filter(entry => entry.mediaUrl === sourcePreview.value?.sourceUrl && sameHistorySource(entry.sourceContext, sourcePreview.value?.sourceContext) && !entry.completed && entry.positionSeconds > 0).sort((a, b) => b.updatedAt - a.updatedAt)[0])
 async function playPreviewPrimary() {
   if (previewResume.value) { await continueWatching(previewResume.value); return }
@@ -803,6 +868,7 @@ const nextEpisodeLabel = computed(() => {
 })
 const snapshotSchedule = scheduleFromSnapshot(catalogSnapshot)
 const scheduleMarkers = ref(readScheduleMarkers())
+const pendingScheduleMarkers = ref(new Set<string>())
 const scheduleNotice = ref('')
 const calendarSaving = ref(false)
 function reminderKey(item: CatalogSnapshotItem, day: string, time: string) {
@@ -813,40 +879,45 @@ function hasScheduleMarker(item: CatalogSnapshotItem, day: string, time: string)
 }
 async function toggleScheduleMarker(item: CatalogSnapshotItem, day: string, time: string) {
   const key = reminderKey(item, day, time)
-  const next = new Set(scheduleMarkers.value)
-  const remove = next.has(key)
-  let notificationState = ''
-  if (remindersAvailable()) {
-    try {
-      if (remove) await androidReminders.cancel(key)
-      else {
-        if (!await androidReminders.requestPermission()) {
+  if (pendingScheduleMarkers.value.has(key)) return
+  pendingScheduleMarkers.value.add(key)
+  try {
+    const remove = scheduleMarkers.value.has(key)
+    const systemReminders = remindersAvailable()
+    let notificationState = systemReminders ? '' : '已保存本地标记，可保存到系统日历。'
+    if (systemReminders) {
+      try {
+        if (remove) await androidReminders.cancel(key)
+        else if (!await androidReminders.requestPermission()) {
           notificationState = '未获得通知权限，标记已保存但不会发送系统提醒。'
+        } else {
+          const dayIndex = snapshotSchedule.findIndex(entry => entry.label === day)
+          const plan = planSystemReminder(dayIndex, time)
+          if (!plan) notificationState = '临近更新时间，已保存本地标记。'
+          else {
+            const accepted = await androidReminders.schedule(key, `《${item.title}》即将更新`, item.updateText, plan.triggerAt)
+            if (!accepted) notificationState = '系统提醒未安排，可继续使用日历导出。'
+            else if (plan.shortened) notificationState = '临近更新时间，已安排尽快提醒。'
+          }
         }
-        const dayIndex = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'].indexOf(day)
-        const start = nextWeeklyStart(dayIndex, time, new Date())
-        if (!start) throw new Error('提醒时间无效')
-        const accepted = await androidReminders.schedule(key, `《${item.title}》即将更新`, item.updateText,
-          start.getTime() - 15 * 60_000)
-        if (!accepted) notificationState = '系统提醒未安排，可继续使用日历导出。'
+      } catch (failure) {
+        if (remove) {
+          scheduleNotice.value = failure instanceof Error ? `系统提醒取消失败：${failure.message}` : '系统提醒取消失败，请重试。'
+          return
+        }
+        notificationState = failure instanceof Error ? failure.message : '系统提醒安排失败，可继续使用日历导出。'
       }
-    } catch (failure) {
-      if (remove) {
-        scheduleNotice.value = failure instanceof Error ? `系统提醒取消失败：${failure.message}` : '系统提醒取消失败，请重试。'
-        return
-      }
-      notificationState = failure instanceof Error ? failure.message : '系统提醒安排失败，可继续使用日历导出。'
     }
-  }
-  if (remove) next.delete(key)
-  else next.add(key)
-  if (writeScheduleMarkers(next)) {
-    scheduleMarkers.value = next
-    scheduleNotice.value = next.has(key)
-      ? notificationState || '已标记，将提前 15 分钟本机提醒，也可保存到系统日历。'
-      : '已取消提醒。'
-  } else {
-    scheduleNotice.value = '提醒标记保存失败，请重试。'
+    const next = new Set(scheduleMarkers.value)
+    if (remove) next.delete(key)
+    else next.add(key)
+    if (writeScheduleMarkers(next)) {
+      scheduleMarkers.value = next
+      scheduleNotice.value = remove ? '已取消提醒。'
+        : notificationState || '已安排提前 15 分钟的系统提醒，实际送达时间由系统决定。'
+    } else scheduleNotice.value = '提醒标记保存失败，请重试。'
+  } finally {
+    pendingScheduleMarkers.value.delete(key)
   }
 }
 const markedScheduleItems = computed<ScheduleCalendarItem[]>(() => snapshotSchedule.flatMap((day, dayIndex) => day.items
@@ -857,6 +928,7 @@ async function exportScheduleCalendar() {
   calendarSaving.value = true
   scheduleNotice.value = ''
   try {
+    const { saveCalendarFile } = await import('./personalBackup')
     const result = await saveCalendarFile(buildScheduleCalendar(markedScheduleItems.value), `sanye-reminders-${new Date().toISOString().slice(0, 10)}.ics`)
     scheduleNotice.value = result.cancelled ? '已取消保存。' : `已保存 ${markedScheduleItems.value.length} 个日历提醒。`
   } catch (cause) {
@@ -1129,14 +1201,13 @@ function armPlaybackStallWatchdog() {
 }
 function clearStallWatchdog() {
   if (stallTimer !== undefined) window.clearTimeout(stallTimer)
+  if (startupNoticeTimer !== undefined) window.clearTimeout(startupNoticeTimer)
   stallTimer = undefined
+  startupNoticeTimer = undefined
+  slowPlayerStartup.value = false
 }
-/**
- * 首帧预算：外站线路不能靠“一直等”来判定，尤其是有随包已有线路可接管时。
- * 没有已有线路可回退时保持原来的宽松口径（12 秒提示“仍在加载”，再 18 秒才换线路），
- * 避免把只是慢的线路误判成失败；有已有线路可接管时同样先给 10 秒提示、20 秒才静默换线——
- * 回退太快会把慢线路当成坏线路，用户看到的就是没必要的“降级”。
- */
+let startupNoticeTimer: number | undefined
+
 function bundledTakeoverAvailable(): boolean {
   return bundledPool.value.some((episode) => episode.playbackUrl
     && episode.playbackUrl !== activePlaybackUrl.value
@@ -1145,31 +1216,26 @@ function bundledTakeoverAvailable(): boolean {
 
 function armStallWatchdog(generation: number) {
   clearStallWatchdog()
-  if (bundledTakeoverAvailable()) {
-    stallTimer = window.setTimeout(() => {
-      if (generation !== playbackGeneration || hasFirstFrame.value || playerError.value) return
-      lineNotice.value = '线路较慢，正在继续加载…'
-      stallTimer = window.setTimeout(() => {
-        if (generation !== playbackGeneration || hasFirstFrame.value || playerError.value) return
-        void handlePlaybackFailure('播放等待时间过长，请换条线路或重试。')
-      }, 10_000)
-    }, 10_000)
-    return
-  }
+  const stillWaiting = () => generation === playbackGeneration && !hasFirstFrame.value && !playerError.value
+  // 慢连接先提示，保留随包回退与普通线路原有的首帧预算。
+  startupNoticeTimer = window.setTimeout(() => {
+    startupNoticeTimer = undefined
+    if (stillWaiting()) slowPlayerStartup.value = true
+  }, 3_000)
   stallTimer = window.setTimeout(() => {
-    if (generation !== playbackGeneration || hasFirstFrame.value || playerError.value) return
-    lineNotice.value = '线路较慢，正在继续加载…'
-    stallTimer = window.setTimeout(() => {
-      if (generation !== playbackGeneration || hasFirstFrame.value || playerError.value) return
-      void handlePlaybackFailure('播放等待时间过长，请换条线路或重试。')
-    }, 18_000)
-  }, 12_000)
+    stallTimer = undefined
+    if (stillWaiting()) void handlePlaybackFailure('播放等待时间过长，请换条线路或重试。')
+  }, bundledTakeoverAvailable() ? 20_000 : 30_000)
 }
 
 /** 重试当前线路：清空已尝试集合并丢弃选集页缓存，重新解析一次播放地址。 */
 async function retryCurrentLine() {
   const preview = sourcePreview.value
-  const episode = preview?.episodes.find((candidate) => candidate.id === activeEpisodeId.value && (candidate.lineId || 'main') === activeLineId.value)
+  const failed = canRetryFailedNativeLine.value ? nativeLineFailure.value : undefined
+  const episodeId = failed?.episodeId ?? activeEpisodeId.value
+  const lineId = failed?.lineId ?? activeLineId.value
+  const episode = preview?.episodes.find((candidate) => candidate.id === episodeId && (candidate.lineId || 'main') === lineId)
+  if (failed && nativeLineRetryPending.value) return
   playerError.value = ''
   lineNotice.value = ''
   lineFallbackTried.clear()
@@ -1178,13 +1244,35 @@ async function retryCurrentLine() {
   // 拿它当来源页地址请求会被原生按「非公网主机」拒绝，用户点了「重试当前线路」什么也不会发生（VQ-61）。
   // 这类线路的重试就是从原直链重建一次播放会话。
   if (!episode.sourceUrl) {
-    if (episode.playbackUrl) { await playSourceEpisode({ ...episode }); return }
+    if (episode.playbackUrl) { await playSourceEpisode({ ...episode }, failed?.lineId, failed?.position); return }
     sourceError.value = '这条线路无法重试，请在选集里换条线路。'
+    return
+  }
+  // API 选集共享作品详情地址。重试时按当前集数匹配新列表，避免通用静态解析拿到同页第一条直链。
+  if (episode.playbackUrl && episode.id.startsWith(episode.sourceUrl + '#episode=')) {
+    const context = episode.sourceContext ?? preview.sourceContext
+    const request = ++episodeRequest
+    sourceLoading.value = true
+    try {
+      const refreshed = await androidSource.preview({ sourceUrl: episode.sourceUrl, sourceContext: context })
+      if (request !== episodeRequest || sourcePreview.value !== preview) return
+      const current = refreshed.episodes.find(candidate => candidate.title === episode.title && candidate.lineId === episode.lineId)
+      if (!current?.playbackUrl) throw new Error('当前集数暂不可用')
+      await playSourceEpisode({ ...current, id: episode.id }, lineId, failed?.position)
+    } catch {
+      if (request === episodeRequest && sourcePreview.value === preview) {
+        const message = '当前集数暂无法重试，请稍后再试。'
+        if (failed) sourceError.value = message
+        else playerError.value = message
+      }
+    } finally {
+      if (request === episodeRequest) sourceLoading.value = false
+    }
     return
   }
   const sourceUrl = episode.sourceUrl
   previewCache.delete(sourceCacheKey(sourceUrl))
-  await playSourceEpisode({ ...episode, playbackUrl: '', sourceUrl }, activeLineId.value === 'main' ? undefined : activeLineId.value)
+  await playSourceEpisode({ ...episode, playbackUrl: '', sourceUrl }, failed?.lineId ?? (lineId === 'main' ? undefined : lineId), failed?.position)
 }
 
 /** WebView HLS 持续失败后，允许用户在同一进度最多一次改用 Media3。 */
@@ -1431,6 +1519,8 @@ async function switchToFallbackLine() {
     return
   }
   playerError.value = ''
+  slowPlayerStartup.value = false
+  lineFallbackTried.add(fallbackKey(activeSourceEpisode()))
   lineFallbackTried.add(fallbackKey(candidate))
   await playSourceEpisode(candidate)
 }
@@ -1447,7 +1537,6 @@ function onPlayerPlay() {
   playing.value = true
   playerError.value = ''
   sourceError.value = ''
-  if (lineNotice.value === '线路较慢，正在继续加载…') lineNotice.value = ''
   // 起播即撤掉「已从后台返回」的提示（VQ-62）：这条提示的前提是画面停着，
   // 真正播起来之后还留着它会让用户以为还需要再点一次。
   backgroundPaused.value = false
@@ -2048,6 +2137,7 @@ function closeTrackedRetainedNativePlayback(id: string): Promise<void> {
 }
 
 function disposePlayer(preserveNative = false) {
+  clearSeekRetry()
   pendingAdjacentWarm = null
   if (!preserveNative && retainedNativeId) void closeTrackedRetainedNativePlayback(retainedNativeId).catch(() => {})
   nativeOpening?.abort()
@@ -2065,7 +2155,6 @@ function disposePlayer(preserveNative = false) {
   releaseSystemPlaybackLifecycle = undefined
   playbackObservation?.finish()
   playbackObservation = undefined
-  pendingSeekTarget = null
   pendingLinePosition = null
   if (seekFrame) { window.cancelAnimationFrame(seekFrame); seekFrame = 0 }
   // 关闭播放器前先落一次进度：pause 事件是异步派发的，等它回到页面时 src 已经被清掉、
@@ -2245,7 +2334,7 @@ function formatPlaybackTime(seconds: number): string {
 }
 function togglePlayback() {
   const element = video.value
-  if (!element) return
+  if (!element || !canTogglePlayback.value) return
   if (element.paused) void element.play().catch(() => { playerError.value = '播放失败，请检查当前线路或网络。' })
   else element.pause()
 }
@@ -2487,7 +2576,6 @@ let seekRect: DOMRect | null = null
 let seekFrame = 0
 let seekPendingX = 0
 let lastPreviewSeekAt = 0
-let pendingSeekTarget: { generation: number; seconds: number; explicit: boolean } | null = null
 let explicitSeekGeneration = -1
 let explicitSeekSequence = 0
 /**
@@ -2496,7 +2584,7 @@ let explicitSeekSequence = 0
  */
 function previewSeek(target: number) {
   const element = video.value
-  if (!element || seekMax.value <= 0 || element.seeking || pendingSeekTarget) return
+  if (!element || seekMax.value <= 0 || element.seeking) return
   const now = Date.now()
   let buffered = false
   for (let index = 0; index < element.buffered.length; index++) {
@@ -2514,6 +2602,7 @@ function previewSeek(target: number) {
 let seekOriginSeconds = 0
 function beginSeek(event: PointerEvent) {
   if (seekMax.value <= 0 || !event.isPrimary) return
+  clearSeekRetry()
   // 进度交互一开始就清空画面提示（VQ-56）：亮度/音量提示的 700ms 延迟展示不能跨到定位动作里。
   dismissGestureHint()
   event.preventDefault()
@@ -2542,11 +2631,39 @@ function moveSeek(event: PointerEvent) {
     previewSeek(seekDragSeconds.value)
   })
 }
+function clearSeekRetry() {
+  if (seekRetryTimer !== undefined) window.clearTimeout(seekRetryTimer)
+  seekRetryTimer = undefined
+  seekRetryAvailable.value = false
+}
+
+function armSeekRetry(element: HTMLVideoElement) {
+  const generation = playbackGeneration
+  seekRetryTimer = window.setTimeout(() => {
+    seekRetryTimer = undefined
+    if (generation === playbackGeneration && video.value === element && element.seeking && !seekDragging.value) {
+      seekRetryAvailable.value = true
+    }
+  }, 8_000)
+}
+
+function retryHlsSeek(event: MouseEvent) {
+  const element = video.value
+  if (!seekRetryAvailable.value || !hls || !element?.seeking || seekDragging.value) return
+  const target = playbackSeconds.value
+  if (event.currentTarget === document.activeElement) seekBar.value?.focus({ preventScroll: true })
+  clearSeekRetry()
+  hls.stopLoad()
+  hls.startLoad(target)
+  armSeekRetry(element)
+}
+
 /** 提交一次定位：先保留目标时间，等媒体真正落位后再由 timeupdate 校正显示。 */
 function commitSeekTo(target: number, explicit = true) {
   const element = video.value
   const max = seekMax.value
   cancelAutoNext()
+  clearSeekRetry()
   seekDragging.value = false
   seekingPlayback.value = true
   // 定位是播放段边界：静默窗口内不参与 GPU 后端判定（VQ-49）。
@@ -2556,8 +2673,13 @@ function commitSeekTo(target: number, explicit = true) {
   // 播完后再定位等于重新选位置，结束遮罩必须让开，否则画面会被“本集播放结束”压住。
   if (max <= 0 || target < max - 0.5) playbackEnded.value = false
   if (element) {
-    pendingSeekTarget = { generation: playbackGeneration, seconds: target, explicit }
-    if (!element.seeking) onSeekSettled()
+    // 松手或取消时直接替换尚未完成的预览；在真正解码前保留定位状态。
+    try {
+      if (Math.abs(element.currentTime - target) > 0.05) element.currentTime = target
+      if (explicit) { explicitSeekGeneration = playbackGeneration; explicitSeekSequence++ }
+    } catch { /* 尚未可定位时保留媒体实际位置，不保存虚假的目标时间。 */ }
+    onSeekSettled()
+    if (explicit && element.seeking && hls) armSeekRetry(element)
   } else {
     seekingPlayback.value = false
   }
@@ -2570,20 +2692,12 @@ function commitSeekTo(target: number, explicit = true) {
     previewTimer = window.setTimeout(() => { previewTimer = undefined; if (enhancementSession === session) session.setPreview(false) }, 400)
   }
 }
-/** 松手的最终目标不参与预览节流，等待当前定位结束后只提交最后一次选择。 */
+/** 媒体真正落位后才校正显示和保存进度。 */
 function onSeekSettled() {
   const element = video.value
   if (!element || element.seeking) return
-  const pending = pendingSeekTarget
-  pendingSeekTarget = null
-  if (pending && pending.generation === playbackGeneration) {
-    try {
-      if (Math.abs(element.currentTime - pending.seconds) > 0.05) element.currentTime = pending.seconds
-      if (pending.explicit) { explicitSeekGeneration = playbackGeneration; explicitSeekSequence++ }
-    } catch { /* 尚未可定位时保留媒体实际位置，不保存虚假的目标时间。 */ }
-    if (element.seeking) return
-  }
   if (seekDragging.value) return
+  clearSeekRetry()
   seekingPlayback.value = false
   playbackSeconds.value = Number.isFinite(element.currentTime) ? element.currentTime : 0
   clearPlaybackStallWatchdog()
@@ -2602,7 +2716,7 @@ function cancelSeek() {
   if (!seekDragging.value) return
   if (seekFrame) { window.cancelAnimationFrame(seekFrame); seekFrame = 0 }
   seekRect = null
-  // 包含从 0 秒开始的拖动；取消也等当前预览落位再恢复，不留下预览进度。
+  // 包含从 0 秒开始的拖动；取消后不留下预览进度。
   commitSeekTo(seekOriginSeconds, false)
 }
 /** 键盘与读屏用户同样可以定位：左右 5 秒，Home/End 直达首尾。 */
@@ -2725,6 +2839,7 @@ async function startMedia3Playback(item: SavedMedia, url: string, type: MediaTyp
       previousChoiceId: previousChoice ? choiceId(previousChoice) : undefined,
       choices: [...choices].slice(0, 500).map(([id, episode]) => ({ id, group: episodeGroups.value.find(group => group.episodes.includes(episode))?.key || '选集', label: episodeLabel(episode).slice(0, 160), selected: episode.id === episodeId && (episode.lineId || 'main') === lineId })),
       firstFrameTimeoutMs: bundledTakeoverAvailable() ? 20_000 : 30_000,
+      hasAlternateLine: !localPlayback && alternatePlayableEpisodes.value.some(episode => !lineFallbackTried.has(fallbackKey(episode))),
       lightTheme: appearanceLight.value,
       replaceId: retainedNativeId || undefined, autoNext: settings.value.autoPlay,
       enhancementMode: nativeEnhancementMode(qualityProfile.value),
@@ -2746,6 +2861,10 @@ async function startMedia3Playback(item: SavedMedia, url: string, type: MediaTyp
       }
     }, opening.signal)
     if (generation !== playbackGeneration || opening.signal.aborted) { session.close(); return }
+    if (canRetryFailedNativeLine.value) {
+      nativeLineFailure.value = undefined
+      sourceError.value = ''
+    }
     media3Session = session
     releaseMedia3Lifecycle?.()
     releaseMedia3Lifecycle = androidLifecycleTally.open('media3')
@@ -2754,7 +2873,7 @@ async function startMedia3Playback(item: SavedMedia, url: string, type: MediaTyp
       if (offlineId) void androidDownloads.recordProgress(offlineId, result.positionSeconds, result.durationSeconds).catch(() => {})
       // 进度按队列落盘，切集无需等待一次 SQLite 往返。
       void saveNativeProgress(item, episodeId, episodeTitle, lineId, coverUrl, result, result.started === true || (result.started === undefined && progressStarted))
-      if (!localPlayback && typeof result.started === 'boolean') recordPlaybackSample(healthKey(item.url, item.sourceContext), {
+      if (!localPlayback && typeof result.started === 'boolean') recordPlaybackSample(healthKey(item.url, item.sourceContext, lineId), {
         started: result.started, failed: result.action === 'error', firstFrameMs: result.firstFrameMs ?? 0,
         watchedSeconds: result.watchedSeconds ?? 0, stallSeconds: result.stallSeconds ?? 0,
       })
@@ -2794,7 +2913,15 @@ async function startMedia3Playback(item: SavedMedia, url: string, type: MediaTyp
         sourceError.value = playerError.value || result.error || '这条线路暂时无法播放，请选择其他线路。'
         if (!sourcePreview.value) notifyOnce(sourceError.value)
       }
-      if (retainedNativeId === id) { await failRetainedNativePlayback(id); retainedNativeId = '' }
+      if (retainedNativeId === id) {
+        await failRetainedNativePlayback(id)
+        if (retainedNativeId === id) retainedNativeId = ''
+      }
+      if (generation !== playbackGeneration || opening.signal.aborted) return
+      const preview = sourcePreview.value
+      if (result.action === 'error' && preview?.episodes.some(episode => episode.id === episodeId && (episode.lineId || 'main') === lineId)) {
+        nativeLineFailure.value = { preview, episodeId, lineId, position: result.positionSeconds }
+      }
       disposePlayer()
       selected.value = null
       watchPage.value = false
@@ -2814,7 +2941,7 @@ async function startMedia3Playback(item: SavedMedia, url: string, type: MediaTyp
 }
 
 async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'direct', episodeTitle = '视频', lineId = 'main',
-  forcePlay = true, mediaHint: MediaType | null = null, forceNative = false) {
+  forcePlay = true, mediaHint: MediaType | null = null, forceNative = false, retryPosition?: number) {
   const type = playbackType(playbackUrl) ?? mediaHint
   if (!type) { playerError.value = '这个地址暂时无法播放，请选择其他线路。'; return }
   const keepPlaying = nativePlaybackPosition?.playing || (!!video.value && !video.value.paused)
@@ -2843,6 +2970,7 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
     playerError.value = `${route.reason}，请选择其他线路。`
     return
   }
+  if (retryPosition === undefined) nativeLineFailure.value = undefined
   const useNative = route.engine === 'media3'
   if (!useNative && type === 'hls' && nativePlaybackAvailable() && !nativeFallbackAttempted) {
     nativeRetryAvailable.value = true
@@ -2858,9 +2986,9 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
   }
   const sameWork = previousSelection && sameHistorySource(previousSelection.sourceContext, item.sourceContext) && (previousSelection.url === item.url
     || (bundledWork.value?.sourceUrl === item.url && titleKey(previousSelection.title) === titleKey(item.title)))
-  const linePosition = sameWork && sameEpisode(previousEpisode, targetEpisode)
+  const linePosition = retryPosition ?? (sameWork && sameEpisode(previousEpisode, targetEpisode)
     && (nativePlaybackPosition !== undefined || activeLineId.value !== lineId || activePlaybackUrl.value !== playbackUrl)
-    ? (nativePlaybackPosition?.positionSeconds ?? (seekingPlayback.value ? playbackSeconds.value : video.value?.currentTime ?? playbackSeconds.value)) : null
+    ? (nativePlaybackPosition?.positionSeconds ?? (seekingPlayback.value ? playbackSeconds.value : video.value?.currentTime ?? playbackSeconds.value)) : null)
   const switchingEpisode = previousSelection !== null
     && (previousSelection.url !== item.url || !sameHistorySource(previousSelection.sourceContext, item.sourceContext) || activeEpisodeId.value !== episodeId || activeLineId.value !== lineId)
   switchingLine.value = switchingEpisode
@@ -2917,7 +3045,7 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
     releaseSystemPlaybackLifecycle?.()
     releaseSystemPlaybackLifecycle = undefined
   }
-  playbackObservation = item.url === downloadedPlaybackUrl ? undefined : createPlaybackObservation(healthKey(item.url, item.sourceContext))
+  playbackObservation = item.url === downloadedPlaybackUrl ? undefined : createPlaybackObservation(healthKey(item.url, item.sourceContext, lineId))
   element.volume = playbackVolume.value
   if (volumeChangeHandler) element.removeEventListener('volumechange', volumeChangeHandler)
   volumeChangeHandler = () => {
@@ -3000,6 +3128,7 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
       })
       hls.loadSource(playbackUrl)
       hls.attachMedia(element)
+      installHlsSeekControl(element, hls)
     } else if (element.canPlayType('application/vnd.apple.mpegurl')) element.src = playbackUrl
     else playerError.value = '此设备暂时无法播放这条线路，请换条线路。'
   } else if (type === 'mp4') {
@@ -3059,65 +3188,10 @@ async function continueWatching(entry: WatchHistory) {
   await watch({ id: -1, title: entry.title, url: entry.mediaUrl, favorite: false, updatedAt: entry.updatedAt }, entry.mediaUrl, entry.episodeId, entry.episodeTitle, entry.lineId)
 }
 
-/** 重新进入搜索页：清掉上一次的关键词、结果与空态，避免“上一次的文字还在”。 */
-function resetSearch() {
-  cancelAggregate()
-  searchNotice.value = ''; showingPreviousSearchResults.value = false
-  frozenPreviewContext.value = null
-  bundledPreviewAdopted.value = false
-  aggregateStates.value = []
-  searchRequest++
-  searchVersionChecks.cancel()
-  rejectedSearchVersions.value = new Set()
-  verifiedSearchVersions.value = new Set()
-  searchLoading.value = false
-  searchProgress.value = ''
-  searchInFlightKeyword = ''
-  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
-  sourceKeyword.value = ''
-  sourceHits.value = []
-  sourceError.value = ''
-  sourceSearched.value = false
-  sourcePreview.value = null
-  lastHitsKeyword = ''
-}
-
-/**
- * 第一次检索最容易撞上来源冷启动（线程/连接刚建立）而单次超时：
- * 静默隔 350ms 重试一次，仍然失败才把错误交给界面。
- * 两次都加 JS 侧期限（VQ-61）：原生 15s 兜底之外再守一道，避免接口永久悬空时按钮一直禁用。
- */
-async function requestHits(keyword: string, request: number, progress: (result: SourceSearchResult) => void): Promise<SourceSearchResult> {
-  if (searchScope.value === 'all') {
-    aggregateController = new AbortController()
-    return androidSource.aggregateSearch({ keyword, signal: aggregateController.signal }, result => {
-      if (request !== searchRequest) return
-      aggregateStates.value = result.sources
-      progress(result)
-    })
-  }
-  if (activeSubscriptionContent()) return await withNativeTimeout(androidSource.search({ keyword }, progress), 13_000)
-  try { return await withNativeTimeout(androidSource.search({ keyword }, progress), 15_000) }
-  catch (cause) {
-    if ((cause as { code?: string })?.code === 'E_SEARCH_CANCELLED' || request !== searchRequest) return { hits: [] }
-    await new Promise((resolve) => setTimeout(resolve, 350))
-    if (request !== searchRequest) return { hits: [] }
-    return await withNativeTimeout(androidSource.search({ keyword }, progress), 15_000)
-  }
-}
-
-/** 当前在途检索的关键词：同一个关键词不重复打来源，新的关键词取代旧检索（不再直接丢弃）。 */
-let searchInFlightKeyword = ''
 watchValue(activeSubscriptionScope, () => {
-  cancelAggregate()
-  searchNotice.value = ''; showingPreviousSearchResults.value = false
+  resetSearchForSubscription()
   frozenPreviewContext.value = null
   bundledPreviewAdopted.value = false
-  aggregateStates.value = []
-  searchVersionChecks.reset()
-  rejectedSearchVersions.value = new Set()
-  verifiedSearchVersions.value = new Set()
-  recentKeywords.value = recentSearches(activeSubscriptionScope())
   repositoryQuery.value = ''
   repositorySortOpen.value = false
   // 保存原播放器进度后退出，旧订阅的选集与手动候选不留在新作用域。
@@ -3125,119 +3199,13 @@ watchValue(activeSubscriptionScope, () => {
   watchPage.value = false
   if (section.value === 'detail') section.value = 'home'
   resetRepository()
-  searchRequest++; previewRequest++; episodeRequest++
+  previewRequest++; episodeRequest++
   sourceLoading.value = false
-  searchLoading.value = false
-  searchProgress.value = ''
-  sourceError.value = ''; sourceSearched.value = false
-  searchInFlightKeyword = ''; lastHitsKeyword = ''
-  sourceHits.value = []; sourcePreview.value = null
-  searchSourceFilter.value = ''
+  sourcePreview.value = null
   sourceQueue.value = []; bundledPool.value = []; bundledWork.value = null
   if (section.value === 'library') void loadRepository()
   if (section.value === 'search' && sourceKeyword.value.trim()) void nextTick(() => searchSources())
 }, { flush: 'sync' })
-watchValue(searchScope, () => {
-  cancelAggregate()
-  searchNotice.value = ''; showingPreviousSearchResults.value = false
-  searchRequest++
-  searchLoading.value = false
-  searchInFlightKeyword = ''; lastHitsKeyword = ''
-  sourceHits.value = []; aggregateStates.value = []; sourceError.value = ''; searchSourceFilter.value = ''
-  searchVersionChecks.cancel()
-  if (sourceKeyword.value.trim()) void searchSources()
-})
-async function searchSources() {
-  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null }
-  const keyword = sourceKeyword.value.trim()
-  if (!keyword) return
-  if (searchScope.value === 'current' && usingSubscription.value && !activeSubscriptionContent()) {
-    sourceError.value = bundledSearchResults.value.length
-      ? '在线来源未就绪，随包线路仍可查看。'
-      : '来源未就绪，请重新选择。'
-    sourceSearched.value = true
-    return
-  }
-  const normalizedKeyword = keyword.toLocaleLowerCase()
-  const cacheKey = `${searchScopeKey()}\u0000${normalizedKeyword}`
-  // 原来这里是 `if (sourceLoading.value) return`：旧检索还在跑时，用户改了关键词再触发检索会被**静默丢弃**
-  // ——实测输入框显示「第二」、列表还是「第一」的结果，而桥接只收到一次 search。现在改成：同一关键词不重复发，
-  // 不同关键词直接取代（stale 响应本来就由 searchRequest 序号丢弃）。
-  if (searchLoading.value && cacheKey === searchInFlightKeyword) return
-  cancelAggregate()
-  aggregateStates.value = []
-  searchNotice.value = ''
-  showingPreviousSearchResults.value = searchScope.value === 'all' && cacheKey === lastHitsKeyword && sourceHits.value.length > 0
-  const request = ++searchRequest
-  searchInFlightKeyword = cacheKey
-  searchLoading.value = true
-  searchProgress.value = '正在搜索来源…'
-  sourceError.value = ''
-  sourceSearched.value = true
-  // 主动检索也是封面重试边界：网络恢复后不能因为本会话曾失败一次就永久停在占位图。
-  failedCovers.value = new Set()
-  recentKeywords.value = rememberSearch(activeSubscriptionScope(), keyword)
-  // 连点两次搜索时不要先把上一次的结果清空：清空 + 来源请求排队会让界面看起来“搜不到”。
-  if (cacheKey !== lastHitsKeyword) {
-    searchVersionChecks.cancel()
-    verifiedSearchVersions.value = new Set()
-    sourceHits.value = []
-    searchSourceFilter.value = ''
-  }
-  sourcePreview.value = null
-  const currentHits = new Map<string, SourceHit>()
-  const publish = (result: SourceSearchResult) => {
-    if (request !== searchRequest || `${searchScopeKey()}\u0000${sourceKeyword.value.trim().toLocaleLowerCase()}` !== cacheKey) return
-    const hits = result.hits
-    for (const hit of hits) currentHits.set(sourceHitKey(hit), hit)
-    if (sourceKeyword.value.trim().toLocaleLowerCase() === normalizedKeyword) {
-      // 同一关键词的空结果（来源抖动或竞速超时）保留上一次的结果，而不是直接显示“没有找到”。
-      if (hits.length || !sourceHits.value.length) {
-        if (searchScope.value === 'all' && hits.length) { sourceHits.value = []; showingPreviousSearchResults.value = false }
-        const merged = new Map(sourceHits.value.map(hit => [sourceHitKey(hit), hit]))
-        for (const hit of hits) merged.set(sourceHitKey(hit), hit)
-        sourceHits.value = [...merged.values()]
-        lastHitsKeyword = cacheKey
-      }
-      if (searchScope.value === 'current') warmTopHit(sourceHits.value)
-    }
-    searchProgress.value = result.total ? `搜索中 ${result.completed ?? 0}/${result.total}` : '搜索中…'
-  }
-  try {
-    const result = await requestHits(keyword, request, publish)
-    if (request !== searchRequest || `${searchScopeKey()}\u0000${sourceKeyword.value.trim().toLocaleLowerCase()}` !== cacheKey) return
-    publish(result)
-    if (!result.warnings?.length && (!result.total || result.completed === result.total)) {
-      showingPreviousSearchResults.value = false
-      sourceHits.value = [...currentHits.values()]
-      lastHitsKeyword = cacheKey
-    }
-    // 搜索先展示，后台最多两项核查；检查只更新提示，不删除已展示的作品。
-    // 首条预热优先；离开搜索或更换关键词后，旧任务不再入队。
-    if (searchScope.value === 'current') void warmTopHit(sourceHits.value).then(() => {
-      if (request === searchRequest && section.value === 'search' && `${searchScopeKey()}\u0000${sourceKeyword.value.trim().toLocaleLowerCase()}` === cacheKey) {
-        void searchVersionChecks.enqueue(result.hits.filter(hit => hit.kind !== 'resource'))
-      }
-    })
-    if (searchScope.value === 'current' && usingSubscription.value) {
-      const merged = new Map(repositoryHits.value.map(hit => [sourceHitKey(hit), hit]))
-      for (const hit of result.hits) merged.set(sourceHitKey(hit), hit)
-      repositoryHits.value = [...merged.values()].slice(0, 200)
-    }
-    if (searchScope.value === 'all' && aggregateStates.value.some(state => state.status === 'cancelled')) {
-      searchNotice.value = '已取消搜索'
-      sourceError.value = ''
-    } else if (result.warnings?.length) sourceError.value = '部分来源暂不可用，可重试。'
-  }
-  catch {
-    if (request === searchRequest && `${searchScopeKey()}\u0000${sourceKeyword.value.trim().toLocaleLowerCase()}` === cacheKey) sourceError.value = bundledSearchResults.value.length
-      ? '在线来源暂不可用，随包线路仍可查看。'
-      : '搜索失败，请检查网络后重试。'
-  }
-  // 只有最新一次请求能收掉「读取中」：被取代的旧请求结束时不能把新请求的状态一起清掉。
-  finally { if (request === searchRequest) { searchLoading.value = false; searchProgress.value = ''; searchInFlightKeyword = '' } }
-}
-
 async function previewSource(sourceUrl: string, fresh = false, seed?: { title: string; coverUrl: string; summary: string; sourceContext?: SourceContext }): Promise<boolean> {
   const request = ++previewRequest
   const previousSection = section.value
@@ -3514,13 +3482,13 @@ function resolvePlayableLine(playable: SourceEpisode[], episode: SourceEpisode, 
   return undefined
 }
 
-async function playSourceEpisode(episode: SourceEpisode, requiredLineId?: string) {
+async function playSourceEpisode(episode: SourceEpisode, requiredLineId?: string, retryPosition?: number) {
   cancelAutoNext()
   const preview = sourcePreview.value
   if (!preview) return
   ++previewRequest
   const request = ++episodeRequest
-  sourceError.value = ''
+  if (retryPosition === undefined) sourceError.value = ''
   lineNotice.value = ''
   // 解析失败或没有受支持直链时，按顺序再试下一条候选（每条只试一次），不把用户留在错误上。
   const retryNextEpisode = async (message: string) => {
@@ -3537,7 +3505,7 @@ async function playSourceEpisode(episode: SourceEpisode, requiredLineId?: string
   if (!episode.playbackUrl && episode.sourceUrl) {
     sourceLoading.value = true
     try {
-      const direct = await androidSource.resolve(episode.sourceUrl, episode.sourceContext ?? preview.sourceContext)
+      const direct = await androidSource.resolve(episode.sourceUrl, episode.sourceContext ?? preview.sourceContext, { refresh: retryPosition !== undefined })
       const options = direct ? [{ ...episode, playbackUrl: direct.playbackUrl, mimeType: direct.mimeType, requestHeaders: direct.requestHeaders }] : await episodeOptions(episode.sourceUrl, episode.sourceContext ?? preview.sourceContext)
       if (request !== episodeRequest || preview !== sourcePreview.value) return
       const requestedLine = requiredLineId || (episode.lineId && episode.lineId !== 'main' ? episode.lineId : '')
@@ -3580,7 +3548,7 @@ async function playSourceEpisode(episode: SourceEpisode, requiredLineId?: string
     return
   }
   await watch({ id: -2, title: preview.title, url: preview.sourceUrl, coverUrl: preview.coverUrl, favorite: false, updatedAt: Date.now(), sourceContext: preview.sourceContext },
-    episode.playbackUrl, episode.id, episode.title, episode.lineId || 'main', true, episodeType)
+    episode.playbackUrl, episode.id, episode.title, episode.lineId || 'main', true, episodeType, retryPosition !== undefined, retryPosition)
   scheduleAdjacentWarm(episode, preview)
 }
 
@@ -3634,6 +3602,10 @@ function resumeFromBackground() {
 function notifyOnce(message: string) {
   if (!message || shownNotices.has(message)) return
   shownNotices.add(message)
+  showNotice(message)
+}
+
+function showNotice(message: string) {
   notice.value = message
   if (noticeTimer) clearTimeout(noticeTimer)
   noticeTimer = setTimeout(() => { notice.value = ''; noticeTimer = null }, 6000)
@@ -3644,21 +3616,28 @@ function notifyOnce(message: string) {
  *
  * 原来等 `setSettings` 返回后才替换 `settings.value`，而主题与播放速度都是**直接由它渲染**的，
  * 于是界面的变化要等一次原生往返（实测原生写入 180ms 时，顶栏主题切换要 198ms 才变色）。
- * 现在先乐观更新，写入失败再回滚；并用请求序号避免并发写入时旧响应覆盖新状态。
+ * 串行提交局部设置。每次完成后，以最后确认的设置叠加仍在等待的操作。
  */
 let settingsRequest = 0
-async function updateSettings(update: Partial<AndroidSettings>) {
-  const request = ++settingsRequest
-  const previous = settings.value
-  settings.value = { ...previous, ...update }
-  try {
-    const saved = (await androidCatalog.setSettings({ settings: update })).settings
-    if (request === settingsRequest) settings.value = saved
-  } catch {
-    if (request !== settingsRequest) return
-    settings.value = previous
-    notifyOnce('设置保存失败，请重试。')
-  }
+let confirmedSettings = settings.value
+let settingsWrites = Promise.resolve()
+const pendingSettings: Partial<AndroidSettings>[] = []
+function updateSettings(update: Partial<AndroidSettings>) {
+  ++settingsRequest
+  pendingSettings.push(update)
+  settings.value = { ...settings.value, ...update }
+  settingsWrites = settingsWrites.then(async () => {
+    try {
+      const { settings: saved } = await androidCatalog.setSettings({ settings: update })
+      confirmedSettings = { ...confirmedSettings, ...saved }
+    } catch {
+      showNotice('设置保存失败，请重试。')
+    } finally {
+      pendingSettings.shift()
+      settings.value = Object.assign({}, confirmedSettings, ...pendingSettings)
+    }
+  })
+  return settingsWrites
 }
 function setPlaybackRate(value: number) {
   if (PLAYBACK_RATES.some(rate => rate === value)) void updateSettings({ playbackRate: value })
@@ -3696,6 +3675,8 @@ async function restorePersonalViews() {
 async function reloadSettings() {
   const request = ++settingsRequest
   try {
+    await settingsWrites
+    if (request !== settingsRequest) return
     const loaded = (await withNativeTimeout(androidCatalog.getSettings(), 8_000)).settings
     if (request !== settingsRequest) return
     const restoredQuality = restoreQualityProfile(loaded.qualityProfile)
@@ -3706,6 +3687,7 @@ async function reloadSettings() {
     playbackVolume.value = restoredVolume
     settings.value = { ...loaded, theme: loaded.theme ?? 'system', autoPlay: loaded.autoPlay ?? false, backgroundPlayback: loaded.backgroundPlayback ?? false,
       playbackRate: loaded.playbackRate ?? 1, qualityProfile: restoredQuality, frameTarget: frameTargetSetting(restoredFrame), volume: restoredVolume }
+    confirmedSettings = settings.value
     if (restoredQuality !== 'off' || restoredFrame !== 'off') prewarmEnhancementModule()
   } catch { if (request === settingsRequest) fail('设置暂时无法读取。') }
 }
@@ -3762,7 +3744,49 @@ async function clearCoverImages() {
     notifyOnce(cleared ? '封面缓存已清理，收藏和历史不受影响。' : '当前环境没有可清理的独立封面缓存。')
   } finally { coverCacheClearing.value = false }
 }
-watchValue(section, value => { if (value !== 'search') searchVersionChecks.cancel(); if (value !== 'library') repositorySortOpen.value = false; if (value === 'library') void loadRepository(); if (value === 'settings') void refreshCoverCacheStatus(); if (value === 'history') void recoverHistoryCovers() })
+watchValue(section, value => { if (value !== 'library') repositorySortOpen.value = false; if (value === 'library') void loadRepository(); if (value === 'settings') void refreshCoverCacheStatus(); if (value === 'history') void recoverHistoryCovers() })
+const repositoryCards = ref<HTMLUListElement>()
+const repositoryHeading = ref<HTMLHeadingElement>()
+const repositorySortToggle = ref<HTMLButtonElement>()
+const repositorySortOptions = ref<HTMLDivElement>()
+
+async function toggleRepositorySort() {
+  if (repositorySortOpen.value) {
+    closeRepositorySort()
+    return
+  }
+  repositorySortOpen.value = true
+  await nextTick()
+  if (repositorySortOpen.value) {
+    repositorySortOptions.value?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus()
+  }
+}
+
+function closeRepositorySort() {
+  repositorySortOpen.value = false
+  repositorySortToggle.value?.focus()
+}
+
+function chooseRepositoryOrder(order: 'source' | 'title') {
+  repositoryOrder.value = order
+  closeRepositorySort()
+}
+
+async function advanceRepository(event: MouseEvent) {
+  const trigger = event.currentTarget as HTMLButtonElement
+  const wasFocused = trigger === document.activeElement
+  if (repositoryLoading.value) return
+  const scope = activeSubscriptionScope()
+  const visible = new Set(displayedRepositoryEntries.value.map(sourceHitKey))
+  await showMoreRepository()
+  await nextTick()
+  if (!wasFocused || section.value !== 'library' || activeSubscriptionScope() !== scope
+    || document.activeElement !== document.body || trigger.isConnected) return
+  const index = displayedRepositoryEntries.value.findIndex(entry => !visible.has(sourceHitKey(entry)))
+  const target = repositoryCards.value?.querySelectorAll<HTMLButtonElement>('button')[index]
+  const focusTarget = target ?? repositoryHeading.value
+  focusTarget?.focus()
+}
 async function clearMediaCache() {
   if (cacheClearing.value) return
   cacheClearing.value = true
@@ -3860,14 +3884,20 @@ onMounted(() => {
     const key = 'sanye:android-history-reset:6.2'
     if (localStorage.getItem(key) !== 'done') { clearHistorySourceContexts(); localStorage.setItem(key, 'done') }
   } catch { /* 本地存储不可用时，数据库迁移仍负责清空观看历史。 */ }
-  if (downloadsAvailable()) void androidDownloads.resume().catch(() => { notifyOnce('下载队列恢复失败，请在离线下载中重试。') })
   const subscription = currentSubscription.value
   if (subscription && subscriptionNeedsRefresh(subscription)) void refreshSubscription(subscription.url).catch(() => { /* 离线时继续使用已选缓存 */ })
   void nextTick().then(() => androidStartupMetrics.mark('viewMounted'))
-  void reload().finally(() => androidStartupMetrics.mark('catalogSettled'))
-  void reloadHistory().finally(() => androidStartupMetrics.mark('historySettled'))
-  // 设置读取同样是设置页能否离开「读取中」的前提（VQ-60）。
-  void reloadSettings().finally(() => androidStartupMetrics.mark('settingsSettled'))
+  const localReads = Promise.allSettled([
+    reload().finally(() => androidStartupMetrics.mark('catalogSettled')),
+    reloadHistory().finally(() => androidStartupMetrics.mark('historySettled')),
+    reloadSettings().finally(() => androidStartupMetrics.mark('settingsSettled')),
+  ])
+  // 下载恢复要核对磁盘缓存，与本地读取共用原生任务线程。
+  if (downloadsAvailable()) void localReads.then(async () => {
+    if (unmounted) return
+    try { await androidDownloads.resume() }
+    catch { if (!unmounted) notifyOnce('下载队列恢复失败，请在离线下载中重试。') }
+  })
   prewarmPlaybackModules()
   androidStartupMetrics.mark('prewarmScheduled')
   void (async () => {
@@ -3882,6 +3912,7 @@ onMounted(() => {
   lightSchemeQuery?.addEventListener('change', onSystemSchemeChange)
   void App.addListener('backButton', () => {
     if (sourcePicker.value?.open) { dismissSourcePicker(); return }
+    if (chromeMenu.value === 'episodes') { closeChromeMenu(true); return }
     if (document.fullscreenElement) { void document.exitFullscreen(); return }
     if (chromeMenu.value) { closeChromeMenu(true); return }
     if (stageFullscreen.value) { stageFullscreen.value = false; setNativeLandscape(false); setNativeImmersive(false); return }
@@ -3896,8 +3927,7 @@ onMounted(() => {
   }).catch(() => { /* 浏览器样例不提供安卓返回键。 */ })
 })
 onBeforeUnmount(() => {
-  cancelAggregate()
-  searchVersionChecks.cancel()
+  disposeSearch()
   const element = video.value
   unmounted = true
   for (const entry of manifestPrefetches.values()) entry.controller.abort()
@@ -3906,7 +3936,7 @@ onBeforeUnmount(() => {
   // 提示、按住态、搜索防抖等回调仍会跑一次，甚至会碰到已经销毁的播放器状态。
   clearChromeTimer()
   const timers: Array<ReturnType<typeof setTimeout> | number | null | undefined> = [
-    noticeTimer, gestureHintTimer, pressedTimer, clearArmTimer, gestureTapTimer, searchTimer,
+    noticeTimer, gestureHintTimer, pressedTimer, clearArmTimer, gestureTapTimer,
     stallTimer, playbackStallTimer, previewTimer, qualityNoticeTimer, volumeSaveTimer, autoNextTimer,
   ]
   for (const timer of timers) if (timer !== undefined && timer !== null) window.clearTimeout(timer)
@@ -3928,8 +3958,8 @@ onBeforeUnmount(() => {
 <template>
   <main class="android-app" :data-theme="settings.theme" @pointerdown="markPressed" @pointerup="clearPressed" @pointercancel="clearPressed" @touchmove.passive="clearPressed">
     <header class="android-topbar">
-      <div class="android-brand"><strong>三叶动漫</strong></div>
-      <button class="android-top-search" type="button" aria-label="搜索作品与来源" :aria-current="section === 'search' || (section === 'detail' && detailReturn === 'search') ? 'page' : undefined" @click="openSearchInput"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" data-icon="search"><path v-for="shape in ICONS.search ?? []" :key="shape" :d="shape" /></svg><span class="android-top-search-label">搜索作品或来源</span></button>
+      <div class="android-brand"><h1 v-if="section === 'home'" ref="sectionHeading" tabindex="-1">三叶动漫</h1><strong v-else>三叶动漫</strong></div>
+      <button class="android-top-search" type="button" aria-label="搜索作品与来源" :aria-current="section === 'search' || (section === 'detail' && detailReturn === 'search') ? 'page' : undefined" @click="openSearchInput"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" data-icon="search"><path v-for="shape in ICONS.search ?? []" :key="shape" :d="shape" /></svg><span class="android-top-search-label">搜索</span></button>
       <button class="android-theme-toggle" type="button" :aria-label="appearanceLight ? '切换深色模式' : '切换浅色模式'" @click="updateSettings({ theme: appearanceLight ? 'dark' : 'light' })"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" :data-icon="appearanceLight ? 'moon' : 'sun'"><path v-for="shape in (appearanceLight ? ICONS.moon : ICONS.sun) ?? []" :key="shape" :d="shape" /></svg></button>
     </header>
 
@@ -3950,10 +3980,10 @@ onBeforeUnmount(() => {
 
     <nav class="android-nav" aria-label="安卓功能导航">
       <button v-for="entry in ([['home', '首页'], ['library', '片库'], ['schedule', '排期'], ['history', '历史'], ['settings', '我的']] as const)"
-        :key="entry[0]" type="button" :aria-current="section === entry[0] || (section === 'detail' && detailReturn === entry[0]) ? 'page' : undefined" @click="section = entry[0]"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path v-for="shape in NAV_ICONS[entry[0]]" :key="shape" :d="shape" /></svg></span><small>{{ entry[1] }}</small></button>
+        :key="entry[0]" type="button" :aria-current="section === entry[0] || (section === 'detail' && detailReturn === entry[0]) ? 'page' : undefined" @click="openSection(entry[0], $event)"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path v-for="shape in NAV_ICONS[entry[0]]" :key="shape" :d="shape" /></svg></span><small>{{ entry[1] }}</small></button>
     </nav>
 
-    <div v-if="section !== 'home'" class="android-page-heading"><button v-if="section === 'detail'" class="android-back" type="button" @click="section = detailReturn"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" data-icon="back"><path v-for="shape in ICONS.back ?? []" :key="shape" :d="shape" /></svg> 返回{{ detailReturn === 'search' ? '搜索结果' : detailReturn === 'library' ? '片库' : '上一页' }}</button><h1>{{ section === 'search' ? '搜索作品' : section === 'detail' ? (watchPage ? '观看作品' : '作品详情') : section === 'library' ? '番剧仓库' : section === 'history' ? '继续观看' : section === 'schedule' ? '一周排期' : '我的空间' }}</h1></div>
+    <div v-if="section !== 'home'" class="android-page-heading"><button v-if="section === 'detail'" class="android-back" type="button" @click="openSection(detailReturn, $event)"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" data-icon="back"><path v-for="shape in ICONS.back ?? []" :key="shape" :d="shape" /></svg> 返回{{ detailReturn === 'search' ? '搜索结果' : detailReturn === 'library' ? '片库' : '上一页' }}</button><h1 ref="sectionHeading" tabindex="-1">{{ section === 'search' ? '搜索作品' : section === 'detail' ? (watchPage ? '观看作品' : '作品详情') : section === 'library' ? '番剧仓库' : section === 'history' ? '继续观看' : section === 'schedule' ? '一周排期' : '我的空间' }}</h1></div>
 
     <div v-if="section === 'detail' && watchPage && !selected && !sourceError" class="android-watch-top android-watch-placeholder" role="status">
       <AndroidCover v-if="previewCover && !failedCovers.has(previewCover)" :src="previewCover" loading="eager" alt="" referrerpolicy="no-referrer" @error="coverFailed(previewCover)" />
@@ -4003,18 +4033,19 @@ onBeforeUnmount(() => {
             <button v-if="autoNextRemaining > 0" type="button" class="android-player-ghost" @click.stop="cancelAutoNext">取消自动连播</button>
           </div>
         </div>
-        <button v-else-if="!playing && !backgroundPaused" type="button" class="android-player-big-play" aria-label="播放" @click.stop="onBigPlayTap"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" data-icon="play"><path v-for="shape in ICONS.play ?? []" :key="shape" :d="shape" /></svg></button>
-        <div v-if="stageAlert" class="android-player-alert" :class="{ 'android-player-alert--calm': !stageAlert.urgent, 'android-player-alert--resume': stageAlert.action === 'resume' }" :role="stageAlert.action === 'resume' ? 'status' : 'alert'">
+        <button v-else-if="canTogglePlayback && !playing" type="button" class="android-player-big-play" aria-label="播放" @click.stop="onBigPlayTap"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" data-icon="play"><path v-for="shape in ICONS.play ?? []" :key="shape" :d="shape" /></svg></button>
+        <div v-if="stageAlert" class="android-player-alert" :class="{ 'android-player-alert--calm': !stageAlert.urgent, 'android-player-alert--resume': stageAlert.action === 'resume' }" :role="stageAlert.urgent ? 'alert' : 'status'">
           <template v-if="stageAlert.action === 'resume'">
             <span class="android-player-resume-mark" aria-hidden="true"><svg class="android-icon" viewBox="0 0 24 24"><path v-for="shape in ICONS.play ?? []" :key="shape" :d="shape" /></svg></span>
-            <span class="android-player-resume-copy"><small>播放已暂停</small><strong>从后台回来了</strong><p>继续刚才的进度</p></span>
+            <span class="android-player-resume-copy"><strong>播放已暂停</strong><p>从后台返回后可继续观看</p></span>
             <button type="button" @click.stop="resumeFromBackground()">继续播放<svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true"><path v-for="shape in ICONS.arrow ?? []" :key="shape" :d="shape" /></svg></button>
           </template>
           <template v-else>
             <svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" :data-icon="stageAlert.icon"><path v-for="shape in ICONS[stageAlert.icon] ?? []" :key="shape" :d="shape" /></svg>
             <p>{{ stageAlert.text }}</p>
-            <button v-if="stageAlert.action === 'switch'" type="button" @click.stop="switchToFallbackLine()">切换线路</button>
+            <button v-if="stageAlert.action === 'switch'" type="button" @click.stop="switchToFallbackLine()">{{ slowPlayerStartup ? '尝试备用线路' : '切换线路' }}</button>
             <button v-else-if="stageAlert.action === 'retry'" type="button" @click.stop="void retryCurrentLine()">重试当前线路</button>
+            <button v-else-if="stageAlert.action === 'seek'" type="button" @click.stop="retryHlsSeek">重试定位</button>
             <button v-if="playerError && nativeRetryAvailable" type="button" @click.stop="void retryWithNativePlayer()">用原生播放器重试</button>
           </template>
         </div>
@@ -4052,18 +4083,18 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <div class="android-player-controls-row">
-            <button type="button" class="android-player-play" :aria-label="playing ? '暂停播放' : '开始播放'" @click.stop="togglePlayback"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" :data-icon="playing ? 'pause' : 'play'"><path v-for="shape in (playing ? ICONS.pause : ICONS.play) ?? []" :key="shape" :d="shape" /></svg></button>
+            <button type="button" class="android-player-play" :disabled="!canTogglePlayback || playbackEnded" :aria-label="playing ? '暂停播放' : '开始播放'" @click.stop="togglePlayback"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" :data-icon="playing ? 'pause' : 'play'"><path v-for="shape in (playing ? ICONS.pause : ICONS.play) ?? []" :key="shape" :d="shape" /></svg></button>
             <span class="android-player-time">{{ formatPlaybackTime(seekPositionSeconds) }}<em>/ {{ formatPlaybackTime(playbackDuration) }}</em></span>
             <button v-if="nextEpisode" type="button" class="android-player-tool android-player-tool--text android-player-next-tool" :aria-label="nextEpisodeLabel" @click.stop="playNextEpisode">下一集</button>
             <span class="android-player-spacer" aria-hidden="true"></span>
             <button type="button" class="android-player-tool android-player-icon" aria-haspopup="dialog" aria-label="音量" data-chrome-menu="volume" :aria-expanded="chromeMenu === 'volume'" :aria-pressed="!!video?.muted" @click.stop="toggleChromeMenu('volume', $event)"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" :data-icon="video?.muted ? 'mute' : 'volume'"><path v-for="shape in (video?.muted ? ICONS.mute : ICONS.volume) ?? []" :key="shape" :d="shape" /></svg></button>
-            <button type="button" class="android-player-tool android-player-tool--text" aria-haspopup="dialog" data-chrome-menu="episodes" :aria-expanded="chromeMenu === 'episodes'" @click.stop="toggleChromeMenu('episodes', $event)">选集</button>
+            <button v-if="playerEpisodes.length > 1" type="button" class="android-player-tool android-player-tool--text" aria-haspopup="dialog" data-chrome-menu="episodes" :aria-expanded="chromeMenu === 'episodes'" @click.stop="toggleEpisodePanel">{{ movieLike ? '线路' : '选集' }}</button>
             <button v-if="hasAudioChoices" type="button" class="android-player-tool android-player-tool--text" aria-haspopup="dialog" data-chrome-menu="tracks" :aria-expanded="chromeMenu === 'tracks'" @click.stop="toggleChromeMenu('tracks', $event)">音轨</button>
             <button type="button" class="android-player-tool android-player-tool--advanced" aria-haspopup="dialog" data-chrome-menu="quality" :aria-expanded="chromeMenu === 'quality'" @click.stop="toggleChromeMenu('quality', $event)">{{ effectiveQualityProfile !== 'off' ? ANIME4K_PROFILE_LABELS[effectiveQualityProfile] : chosenQuality < 0 ? '画质' : `${qualityLevels[chosenQuality]?.label.split(' · ')[0] || '画质'}${qualityPending ? '…' : ''}` }}</button>
             <button type="button" class="android-player-tool android-player-tool--advanced" aria-haspopup="dialog" data-chrome-menu="fps" :aria-expanded="chromeMenu === 'fps'" @click.stop="toggleChromeMenu('fps', $event)">{{ frameTarget !== 'off' ? frameTarget === 'auto' ? '自动帧率' : `${frameTarget} FPS` : chosenFps === 'auto' ? '帧率' : `${chosenFps} FPS${fpsPending ? '…' : ''}` }}</button>
             <button type="button" class="android-player-tool android-player-icon" :aria-label="stageFullscreen ? '退出横屏' : '横屏放大'" @click.stop="togglePlayerFullscreen"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" :data-icon="stageFullscreen ? 'shrink' : 'expand'"><path v-for="shape in (stageFullscreen ? ICONS.shrink : ICONS.expand) ?? []" :key="shape" :d="shape" /></svg></button>
           </div>
-          <div v-if="chromeMenu" ref="playerMenu" class="android-player-menu" role="dialog" aria-modal="false" tabindex="-1" :style="menuAnchorStyle" :aria-label="chromeMenu === 'quality' ? '画质选项' : chromeMenu === 'fps' ? '帧率选项' : chromeMenu === 'volume' ? '音量选项' : chromeMenu === 'tracks' ? '音轨选项' : '选集选项'" @click.stop @keydown="onPlayerMenuKeydown">
+          <div v-if="chromeMenu && chromeMenu !== 'episodes'" ref="playerMenu" class="android-player-menu" role="dialog" aria-modal="false" tabindex="-1" :style="menuAnchorStyle" :aria-label="chromeMenu === 'quality' ? '画质选项' : chromeMenu === 'fps' ? '帧率选项' : chromeMenu === 'volume' ? '音量选项' : '音轨选项'" @click.stop @keydown="onPlayerMenuKeydown">
             <template v-if="chromeMenu === 'quality'">
               <div class="android-player-list-group">
                 <button type="button" class="android-player-list-item" :aria-pressed="isQualityOptionActive('off')" @click="changeQualityProfile('off')">关闭</button>
@@ -4115,17 +4146,28 @@ onBeforeUnmount(() => {
                 <button v-for="track in audioTracks" :key="track.key" type="button" class="android-player-list-item" :aria-pressed="selectedAudioTrack === track.index" @click="changeAudioTrack(track.index)">{{ track.label }}</button>
               </div>
             </template>
-            <template v-else>
-              <p v-if="!playerEpisodes.length">当前视频没有其他选项</p>
-              <div v-for="group in episodeGroups" :key="group.key" class="android-player-menu-group">
-                <h4 v-if="episodeGroups.length > 1">{{ group.key }}</h4>
-                <button v-for="episode in group.episodes" :key="`${episode.id}:${episode.lineId || 'main'}`" type="button"
-                  :disabled="episode.id === activeEpisodeId && (episode.lineId || 'main') === activeLineId"
-                  :aria-label="`播放${episodeLabel(episode)}`" @click="closeChromeMenu(true); playSourceEpisode(episode)">{{ episodeLabel(episode) }}</button>
-              </div>
-            </template>
           </div>
         </div>
+        <dialog v-if="chromeMenu === 'episodes'" ref="playerMenu" class="android-episode-panel" :aria-label="movieLike ? '播放线路' : '选集'" aria-modal="true"
+          @cancel.prevent="closeChromeMenu(true)" @keydown="onPlayerMenuKeydown" @click.stop="($event.target === playerMenu) && closeChromeMenu(true)" @dblclick.stop @pointerdown.stop>
+          <section class="android-episode-panel-content">
+            <header class="android-episode-panel-heading">
+              <h3>{{ movieLike ? '播放线路' : '选集' }}<small>{{ detailEpisodeList.length }} {{ movieLike ? '条线路' : '集' }}</small></h3>
+              <button type="button" :aria-label="movieLike ? '关闭线路面板' : '关闭选集面板'" @click="closeChromeMenu(true)">×</button>
+            </header>
+            <div v-if="episodeGroups.length > 1" class="android-episode-panel-filters" role="group" aria-label="选择播放线路">
+              <button v-for="group in episodeGroups" :key="group.key" type="button" :aria-pressed="detailGroup?.key === group.key" @click="chooseEpisodeGroup(group.key)">{{ group.key }}</button>
+            </div>
+            <div v-if="detailEpisodeRanges.length > 1" class="android-episode-panel-filters" role="group" aria-label="选集分段">
+              <button v-for="(range, index) in detailEpisodeRanges" :key="range" type="button" :aria-pressed="episodePage === index" @click="episodePage = index">{{ range }}</button>
+            </div>
+            <div :key="`${detailGroup?.key}:${episodePage}`" class="android-episode-panel-grid" :class="{ 'android-episode-panel-grid--lines': movieLike }" role="group" :aria-label="movieLike ? '可用线路' : '可用集数'">
+              <button v-for="episode in detailEpisodes" :key="`${episode.id}:${episode.lineId || 'main'}`" type="button"
+                :disabled="isActiveEpisode(episode)" :aria-current="isActiveEpisode(episode) ? 'true' : undefined"
+                :aria-label="`播放${episodeLabel(episode)}`" @click="closeChromeMenu(true); playSourceEpisode(episode)">{{ episodeLabel(episode) }}</button>
+            </div>
+          </section>
+        </dialog>
       </div>
       <!-- 放大/全屏时这些提示看不见（舞台 fixed inset:0），此时由舞台内的 .android-player-alert 接管。 -->
       <div v-if="playerError && !stageFullscreen" class="android-player-error" role="alert">
@@ -4148,29 +4190,30 @@ onBeforeUnmount(() => {
     <section v-if="section === 'home' || (section === 'library' && usingSubscription)" class="android-home" aria-label="订阅作品仓库">
       <section v-if="section === 'home' && homeContinue.length" class="android-home-continue" aria-label="最近观看"><div class="android-sheet-heading"><h2>继续观看</h2><button type="button" class="android-secondary-button" @click="section = 'history'">全部</button></div><div class="android-continue-shelf"><button v-for="entry in homeContinue" :key="historySourceBindingKey(entry)" type="button" @click="continueWatching(entry)"><AndroidCover :src="historyCover(entry)" alt="" loading="lazy" /><strong>{{ entry.title }}</strong><small>{{ entry.episodeTitle }} · {{ historyProgress(entry) }}</small></button></div></section>
       <template v-if="section === 'library' && usingSubscription">
-        <div class="android-section-heading"><h2>订阅作品</h2><button type="button" :disabled="repositoryLoading" @click="loadRepository(true)">{{ repositoryLoading ? '读取中…' : '刷新作品' }}</button></div>
+        <div class="android-section-heading"><h2 ref="repositoryHeading" tabindex="-1">订阅作品</h2><button type="button" :disabled="repositoryLoading" @click="loadRepository(true)">{{ repositoryLoading ? '读取中…' : '刷新作品' }}</button></div>
         <p class="android-repository-count" role="status">已显示 {{ displayedRepositoryEntries.length }} 部 · 已读取 {{ repositoryEntries.length }} 部<template v-if="repositoryHasNextPage"> · 还有后续页面</template><template v-else-if="repositoryHits.length && !repositoryIsDirectory"> · 当前只显示搜索候选</template><template v-else-if="repositoryTruncated"> · 部分页面达到读取上限</template><template v-else-if="repositoryHits.length && !repositoryError && !repositoryLoading"> · 当前来源已读完</template></p>
-        <div class="android-repository-toolbar"><input v-model="repositoryQuery" aria-label="筛选已读取作品" placeholder="筛选已读取作品" autocomplete="off" /><button type="button" class="android-repository-sort-toggle" :aria-expanded="repositorySortOpen" aria-controls="android-repository-sort-options" @click="repositorySortOpen = !repositorySortOpen">排序：{{ repositoryOrder === 'source' ? '来源顺序' : '名称' }} <span aria-hidden="true">{{ repositorySortOpen ? '⌃' : '⌄' }}</span></button></div>
-        <div v-if="repositorySortOpen" id="android-repository-sort-options" class="android-repository-sort-options" role="group" aria-label="作品排序方式" @keydown.esc="repositorySortOpen = false">
-          <button type="button" :aria-pressed="repositoryOrder === 'source'" @click="repositoryOrder = 'source'; repositorySortOpen = false">来源顺序<small>按当前来源返回的次序</small></button>
-          <button type="button" :aria-pressed="repositoryOrder === 'title'" @click="repositoryOrder = 'title'; repositorySortOpen = false">名称<small>已读取作品按名称排列</small></button>
+        <div class="android-repository-toolbar"><input v-model="repositoryQuery" aria-label="筛选已读取作品" placeholder="筛选已读取作品" autocomplete="off" /><button ref="repositorySortToggle" type="button" class="android-repository-sort-toggle" :aria-expanded="repositorySortOpen" aria-controls="android-repository-sort-options" @click="toggleRepositorySort">排序：{{ repositoryOrder === 'source' ? '来源顺序' : '名称' }} <span aria-hidden="true">{{ repositorySortOpen ? '⌃' : '⌄' }}</span></button></div>
+        <div v-show="repositorySortOpen" id="android-repository-sort-options" ref="repositorySortOptions" class="android-repository-sort-options" role="group" aria-label="作品排序方式" @keydown.esc.stop.prevent="closeRepositorySort">
+          <button type="button" :aria-pressed="repositoryOrder === 'source'" @click="chooseRepositoryOrder('source')">来源顺序<small>按当前来源返回的次序</small></button>
+          <button type="button" :aria-pressed="repositoryOrder === 'title'" @click="chooseRepositoryOrder('title')">名称<small>已读取作品按名称排列</small></button>
         </div>
         <p v-if="repositoryLoading" class="android-empty" role="status">加载中…</p>
-        <p v-if="repositoryError" class="android-error" role="alert">{{ repositoryError }} <button type="button" :disabled="repositoryLoading" @click="loadRepository(true)">重试读取</button></p>
-        <ul class="android-list android-catalog android-subscription-catalog"><li v-for="(entry, index) in displayedRepositoryEntries" :key="sourceHitKey(entry)">
+        <p v-if="repositoryError" class="android-error" role="alert">{{ repositoryError }} <button v-if="!repositoryMoreFailed" type="button" :disabled="repositoryLoading" @click="loadRepository(true)">重试读取</button></p>
+        <ul ref="repositoryCards" class="android-list android-catalog android-subscription-catalog"><li v-for="(entry, index) in displayedRepositoryEntries" :key="sourceHitKey(entry)">
           <button type="button" class="android-catalog-open" :aria-label="`查看 ${entry.title} 详情`" @click="openRepositoryHit(entry)">
             <AndroidCover :src="displayCover(entry.title, entry.sourceUrl, entry.coverUrl) || placeholderCover" alt="" width="160" height="224" :loading="index < 4 ? 'eager' : 'lazy'" :fetchpriority="index < 2 ? 'high' : 'auto'" decoding="async" referrerpolicy="no-referrer" @error="coverFailed(displayCover(entry.title, entry.sourceUrl, entry.coverUrl))" />
             <span class="android-catalog-copy"><strong>{{ entry.title }}</strong><small>{{ entry.sourceName || '订阅来源' }}</small></span>
           </button>
         </li></ul>
         <p v-if="repositoryQuery && !repositoryEntries.length && repositoryHits.length" class="android-empty">已读取的作品中没有匹配项，可换个词或继续读取。</p>
-        <button v-if="repositoryDisplayLimit < repositoryEntries.length || repositoryHasNextPage" class="android-repository-more" type="button" :disabled="repositoryLoading" @click="showMoreRepository">{{ repositoryDisplayLimit < repositoryEntries.length ? '显示更多已读取作品' : '读取下一页' }}</button>
+        <button v-if="repositoryMoreLoading || repositoryDisplayLimit < repositoryEntries.length || repositoryHasNextPage" class="android-repository-more" type="button" :aria-disabled="repositoryLoading || undefined" @click="advanceRepository">{{ repositoryMoreLoading ? '正在读取下一页…' : repositoryDisplayLimit < repositoryEntries.length ? '显示更多已读取作品' : repositoryMoreFailed ? '重试下一页' : '读取下一页' }}</button>
         <button v-if="!repositoryHits.length && !repositoryLoading" type="button" @click="section = 'search'">搜索具体作品</button>
       </template>
       <template v-else>
       <div class="android-hero">
-        <div class="android-hero-copy"><span class="android-hero-tag">{{ catalogSnapshot[0]?.updateText || '精选推荐' }}</span><h2>{{ catalogSnapshot[0]?.title }}</h2><p>精选 {{ catalogSnapshot.length }} 部作品 · {{ snapshotLineCount }} 条播放线路</p><button type="button" :disabled="sourceLoading" @click="browseBundledItem(catalogSnapshot[0]!)">查看作品详情 <svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" data-icon="arrow"><path v-for="shape in ICONS.arrow ?? []" :key="shape" :d="shape" /></svg></button></div>
+        <div class="android-hero-copy"><span class="android-hero-tag">{{ catalogSnapshot[0]?.updateText || '精选推荐' }}</span><h2>{{ catalogSnapshot[0]?.title }}</h2><p>精选 {{ catalogSnapshot.length }} 部作品 · {{ snapshotLineCount }} 条播放线路</p></div>
         <div class="android-hero-art"><AndroidCover v-if="catalogSnapshot[0]?.coverUrl" :src="catalogSnapshot[0].coverUrl" loading="eager" alt="" decoding="async" /></div>
+        <button type="button" class="android-hero-action" :disabled="sourceLoading" @click="browseBundledItem(catalogSnapshot[0]!)">查看作品详情 <svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" data-icon="arrow"><path v-for="shape in ICONS.arrow ?? []" :key="shape" :d="shape" /></svg></button>
       </div>
       <div class="android-section-heading"><h2>推荐作品</h2><button type="button" @click="section = 'library'">我的片库 <svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" data-icon="arrow"><path v-for="shape in ICONS.arrow ?? []" :key="shape" :d="shape" /></svg></button></div>
       <ul class="android-list android-catalog"><li v-for="entry in catalogSnapshot" :key="entry.id">
@@ -4191,19 +4234,25 @@ onBeforeUnmount(() => {
       </template>
     </section>
 
-    <section v-if="section === 'search'" class="android-panel android-page-section" aria-label="公开来源搜索">
+    <section v-if="section === 'search'" class="android-panel android-page-section android-search-page" aria-label="公开来源搜索">
       <form class="android-search-form" @submit.prevent="searchSources">
-        <input id="source-keyword" ref="sourceKeywordInput" v-model="sourceKeyword" aria-label="作品关键词" maxlength="50" required placeholder="输入作品名称" enterkeyhint="search" autocomplete="off" />
-        <button type="submit" :disabled="sourceLoading || (searchLoading && searchInFlightKeyword === `${searchScopeKey()}\u0000${sourceKeyword.trim().toLocaleLowerCase()}`)">{{ searchLoading ? '读取中…' : '搜索来源' }}</button>
+        <div class="android-search-field">
+          <input id="source-keyword" ref="sourceKeywordInput" v-model="sourceKeyword" aria-label="作品关键词" maxlength="50" required placeholder="输入作品名称" enterkeyhint="search" autocomplete="off" />
+          <button v-if="sourceKeyword" class="android-search-clear" type="button" aria-label="清空搜索关键词" @click="clearSearchInput">×</button>
+        </div>
+        <button type="submit" :disabled="!sourceKeyword.trim() || searchLoading">{{ searchLoading ? '搜索中…' : '搜索来源' }}</button>
       </form>
       <div class="android-source-filters android-search-scope" role="group" aria-label="搜索范围">
         <button type="button" :aria-pressed="searchScope === 'current'" @click="searchScope = 'current'">当前来源</button>
         <button type="button" :aria-pressed="searchScope === 'all'" @click="searchScope = 'all'">全部已保存来源</button>
         <button v-if="searchScope === 'all' && searchLoading" type="button" @click="cancelAggregateSearch">取消搜索</button>
       </div>
-      <ul v-if="searchScope === 'all' && aggregateStates.length" class="android-search-source-states" aria-label="各来源搜索状态" aria-live="polite">
-        <li v-for="state in aggregateStates" :key="state.key" :data-status="state.status"><span>{{ state.name }}</span><span>{{ aggregateStatusLabels[state.status] }}<template v-if="state.count"> · {{ state.count }} 条</template></span></li>
-      </ul>
+      <details v-if="searchScope === 'all' && aggregateStates.length" class="android-search-source-progress">
+        <summary><span>各来源进度</span><small>{{ aggregateStates.length }} 个来源</small></summary>
+        <ul class="android-search-source-states" aria-label="各来源搜索状态">
+          <li v-for="state in aggregateStates" :key="state.key" :data-status="state.status"><span>{{ state.name }}</span><span>{{ aggregateStatusLabels[state.status] }}<template v-if="state.count"> · {{ state.count }} 条</template></span></li>
+        </ul>
+      </details>
       <section v-if="recentKeywords.length && !sourceKeyword.trim()" class="android-search-memory" aria-label="搜索记录"><div class="android-search-memory-heading"><h2>最近搜索</h2><button type="button" class="android-secondary-button" @click="clearSearchMemory">清空</button></div><div class="android-search-memory-list"><div v-for="word in recentKeywords" :key="word" class="android-search-memory-item"><button type="button" class="android-search-memory-word" @click="sourceKeyword = word; searchSources()">{{ word }}</button><button type="button" class="android-search-memory-remove" :aria-label="`删除搜索记录 ${word}`" @click="removeSearchMemory(word)">×</button></div></div></section>
       <section v-if="bundledSearchResults.length" class="android-search-local-results" aria-label="随包已有线路">
         <div class="android-search-results-heading"><h2 class="android-search-source-heading">随包已有线路</h2><span>{{ bundledSearchResults.length }} 部作品</span></div>
@@ -4217,14 +4266,18 @@ onBeforeUnmount(() => {
         </ul>
       </section>
       <!-- 一级标题是页面 h1，这里必须是 h2：原来用 h3 会让文档大纲从 1 直接跳到 3。 -->
-      <div class="android-search-results-heading"><h2 class="android-search-source-heading">在线来源</h2><span v-if="groupedSearchHits.length">{{ groupedSearchHits.length }} 部作品</span></div>
+      <div v-if="sourceKeyword.trim()" class="android-search-results-heading"><h2 class="android-search-source-heading">在线来源</h2><span v-if="groupedSearchHits.length">{{ groupedSearchHits.length }} 部作品</span></div>
       <div v-if="searchSourceGroups.length > 1" class="android-source-filters" role="group" aria-label="筛选搜索来源">
         <button type="button" :aria-pressed="!searchSourceFilter" @click="searchSourceFilter = ''">全部 {{ groupedSearchHits.length }}</button>
         <button v-for="group in searchSourceGroups" :key="group.key" type="button" :aria-pressed="searchSourceFilter === group.key" @click="searchSourceFilter = group.key">{{ group.name }} {{ group.count }}</button>
       </div>
       <p v-if="searchLoading" role="status" class="android-search-hint">{{ searchProgress }}<template v-if="bundledSearchResults.length"> · 站内线路已显示</template></p>
       <p v-if="searchNotice || showingPreviousSearchResults" role="status" class="android-search-hint">{{ searchNotice }}<template v-if="showingPreviousSearchResults">{{ searchNotice ? '，' : '' }}当前显示上次搜索结果</template></p>
-      <p v-if="sourceError" role="alert" class="android-error"><span>{{ sourceError }}</span> <button type="button" :disabled="searchLoading" @click="searchSources">重新搜索</button></p>
+      <p v-if="sourceError" role="alert" class="android-error">
+        <span>{{ sourceError }}</span>
+        <button v-if="searchSourceUnavailable" type="button" @click="showSourcePicker">选择来源</button>
+        <button v-else type="button" :disabled="searchLoading" @click="searchSources">重新搜索</button>
+      </p>
       <p v-else-if="sourceSearched && !searchLoading && !searchNotice && !sourceHits.length && !bundledSearchResults.length" class="android-empty">没有找到匹配作品</p>
       <ul v-if="sourceHits.length" class="android-list android-source-results"><li v-for="(hit, hitIndex) in visibleSourceHits" :key="sourceHitKey(hit)">
         <AndroidCover v-if="displayCover(hit.title, hit.sourceUrl, hit.coverUrl) && !failedCovers.has(displayCover(hit.title, hit.sourceUrl, hit.coverUrl))" class="android-cover" :src="displayCover(hit.title, hit.sourceUrl, hit.coverUrl)" alt="" :loading="hitIndex < 2 ? 'eager' : 'lazy'" decoding="async" referrerpolicy="no-referrer" @error="coverFailed(displayCover(hit.title, hit.sourceUrl, hit.coverUrl))" />
@@ -4236,19 +4289,6 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-if="section === 'detail' && sourcePreview" class="android-panel android-detail" aria-label="作品详情">
-        <div class="android-detail-episodes">
-          <p v-if="sourceLoading && !sourcePreview.episodes.length" role="status">正在加载选集…</p>
-          <p v-else-if="!sourcePreview.episodes.length">暂无选集，请刷新或换源。</p>
-          <p v-else-if="!currentPreviewEpisodes.length" class="android-error" role="alert">选集来源与当前订阅不一致。 <button type="button" @click="previewSource(sourcePreview.sourceUrl, true, sourcePreview)">重新读取选集</button></p>
-          <div v-else class="android-sheet-heading"><h3>{{ movieLike ? '播放线路' : '选集' }}<small class="android-episode-count"> · {{ detailGroup?.episodes.length || 0 }} {{ movieLike ? '条线路' : '集' }}</small></h3><button v-if="!movieLike" type="button" class="android-secondary-button" @click="episodeDescending = !episodeDescending; episodePage = 0">{{ episodeDescending ? '倒序' : '正序' }}</button></div>
-          <div v-if="episodeGroups.length > 1" class="android-source-filters" role="group" aria-label="选择播放线路"><button v-for="group in episodeGroups" :key="group.key" type="button" :aria-pressed="detailGroup?.key === group.key" @click="chooseEpisodeGroup(group.key)">{{ group.key }}</button></div>
-          <div v-if="detailGroup && detailEpisodeList.length > 30" class="android-episode-ranges" role="group" aria-label="选集分段"><button v-for="index in Math.ceil(detailEpisodeList.length / 30)" :key="index" type="button" :aria-pressed="episodePage === index - 1" @click="episodePage = index - 1">{{ (index - 1) * 30 + 1 }}–{{ Math.min(index * 30, detailEpisodeList.length) }}</button></div>
-          <div v-for="group in (detailGroup ? [detailGroup] : [])" :key="group.key" class="android-episode-group">
-            <h4>{{ group.key }}</h4>
-            <div class="android-episode-grid"><button v-for="episode in detailEpisodes" :key="`${episode.id}:${episode.lineId || 'main'}`" type="button"
-              :aria-label="`播放${episodeLabel(episode)}`" :aria-pressed="selected !== null && activeEpisodeId === episode.id && activeLineId === (episode.lineId || 'main')" @click="playSourceEpisode(episode)">{{ episodeLabel(episode) }}</button></div>
-          </div>
-        </div>
         <div class="android-detail-hero">
           <AndroidCover v-if="previewCover && !failedCovers.has(previewCover)" class="android-detail-cover" :src="previewCover" alt="" loading="eager" decoding="async" referrerpolicy="no-referrer" @error="coverFailed(previewCover)" />
           <AndroidCover v-else class="android-detail-cover" :src="placeholderCover" alt="暂无封面" loading="eager" />
@@ -4261,11 +4301,27 @@ onBeforeUnmount(() => {
             <details class="android-detail-more"><summary>更多</summary><div class="android-detail-more-content"><button v-if="!previewSaved" type="button" :disabled="previewSaving" @click="savePreview">保存到本机</button><button type="button" :disabled="sourceLoading" @click="previewSource(sourcePreview.sourceUrl, true, sourcePreview)">刷新选集</button><div class="android-setting-row"><label for="android-auto-play">自动连播</label><input id="android-auto-play" type="checkbox" :checked="settings.autoPlay" @change="updateSettings({ autoPlay: ($event.target as HTMLInputElement).checked })" /></div></div></details>
           </div>
         </div>
+        <div class="android-detail-episodes">
+          <p v-if="sourceLoading && !sourcePreview.episodes.length" role="status">正在加载选集…</p>
+          <p v-else-if="!sourcePreview.episodes.length">暂无选集，请刷新或换源。</p>
+          <p v-else-if="!currentPreviewEpisodes.length" class="android-error" role="alert">选集来源与当前订阅不一致。 <button type="button" @click="previewSource(sourcePreview.sourceUrl, true, sourcePreview)">重新读取选集</button></p>
+          <div v-else class="android-sheet-heading"><h3>{{ movieLike ? '播放线路' : '选集' }}<small class="android-episode-count">{{ detailGroup?.episodes.length || 0 }} {{ movieLike ? '条线路' : '集' }}</small></h3><button v-if="!movieLike" type="button" class="android-secondary-button android-episode-order" :aria-pressed="episodeDescending" @click="toggleEpisodeOrder">{{ episodeDescending ? '倒序' : '正序' }}</button></div>
+          <div v-if="sourceError" class="android-detail-playback-error">
+            <p role="alert" class="android-error">{{ sourceError }}</p>
+            <button v-if="canRetryFailedNativeLine" type="button" class="android-secondary-button" :aria-disabled="nativeLineRetryPending || undefined" @click="retryCurrentLine">{{ nativeLineRetryPending ? '正在重试…' : '重试当前线路' }}</button>
+          </div>
+          <div v-if="episodeGroups.length > 1" class="android-source-filters" role="group" aria-label="选择播放线路"><button v-for="group in episodeGroups" :key="group.key" type="button" :aria-pressed="detailGroup?.key === group.key" @click="chooseEpisodeGroup(group.key)">{{ group.key }}</button></div>
+          <div v-if="detailEpisodeRanges.length > 1" class="android-episode-ranges" role="group" aria-label="选集分段"><button v-for="(range, index) in detailEpisodeRanges" :key="range" type="button" :aria-pressed="episodePage === index" @click="episodePage = index">{{ range }}</button></div>
+          <div v-for="group in (detailGroup ? [detailGroup] : [])" :key="group.key" class="android-episode-group">
+            <h4 class="android-episode-group-name">{{ group.key }}</h4>
+            <div class="android-episode-grid" :class="{ 'android-episode-grid--lines': movieLike }"><button v-for="episode in detailEpisodes" :key="`${episode.id}:${episode.lineId || 'main'}`" type="button"
+              :aria-label="`播放${episodeLabel(episode)}`" :aria-pressed="isActiveEpisode(episode)" :disabled="sourceLoading" @click="playSourceEpisode(episode)">{{ episodeLabel(episode) }}</button></div>
+          </div>
+        </div>
         <details open class="android-summary android-detail-description"><summary>剧情简介</summary><p>{{ sourcePreview.summary ? displayText(sourcePreview.summary) : sourceLoading ? '正在加载详情…' : '该来源暂未提供剧情简介。' }}</p></details>
-        <p v-if="sourceError" role="alert" class="android-error">{{ sourceError }}</p>
     </section>
 
-    <p v-if="error" class="android-error" role="alert">{{ error }} <button v-if="retryAction" type="button" @click="retryAction()">重试读取</button></p>
+    <p v-if="error && (section === 'library' || section === 'settings')" class="android-error" role="alert">{{ error }} <button v-if="retryAction" type="button" @click="retryAction()">重试读取</button></p>
 
     <section v-if="section === 'library' && !usingSubscription" class="android-page-section android-library" aria-label="本地作品">
       <div class="android-section-title">
@@ -4311,19 +4367,46 @@ onBeforeUnmount(() => {
           <button type="button" @click="continueWatching(entry)">{{ entry.completed ? '重新观看' : '继续播放' }}</button>
         </li>
       </ul>
-      <button v-if="history.length" type="button" class="android-history-clear android-secondary-button" :class="{ 'is-armed': clearArmed }" :disabled="clearRunning" :aria-pressed="clearArmed" @click="clearHistory">{{ clearRunning ? '正在清除…' : clearArmed ? '再点一次确认清除' : '清除观看历史' }}</button>
+      <button
+        v-if="history.length"
+        type="button"
+        class="android-history-clear android-secondary-button"
+        :class="{ 'is-armed': clearArmed }"
+        :disabled="clearRunning"
+        :aria-pressed="clearArmed"
+        @keydown.enter="$event.repeat && $event.preventDefault()"
+        @keydown.esc="disarmClearHistory"
+        @click="clearHistory"
+      >{{ clearRunning ? '正在清除…' : clearArmed ? '再点一次确认清除' : '清除观看历史' }}</button>
+      <div role="status">
+        <p v-if="clearArmed" class="android-repository-note">3 秒内再次确认，超时自动取消。</p>
+      </div>
     </section>
 
     <section v-if="section === 'schedule'" class="android-panel android-page-section" aria-label="一周排期">
       <template v-if="usingSubscription"><p class="android-empty">当前订阅未提供排期信息。</p><button type="button" @click="section = 'library'">查看订阅作品</button></template>
       <template v-else>
       <p>随包排期 · {{ new Date(catalogSnapshotAsOf).toLocaleDateString('zh-CN') }}</p>
-      <button v-if="markedScheduleItems.length" type="button" class="android-secondary-button" :disabled="calendarSaving" @click="exportScheduleCalendar">{{ calendarSaving ? '正在保存…' : `保存提醒日历 · ${markedScheduleItems.length}` }}</button>
+      <button v-if="markedScheduleItems.length" type="button" class="android-secondary-button" :aria-disabled="calendarSaving || undefined" @click="exportScheduleCalendar">{{ calendarSaving ? '正在保存…' : `保存提醒日历 · ${markedScheduleItems.length}` }}</button>
       <p v-if="scheduleNotice" role="status" class="android-repository-note">{{ scheduleNotice }}</p>
       <div v-for="day in snapshotSchedule" :key="day.label" :class="{ 'is-empty': !day.items.length }">
         <h2>{{ day.label }}</h2>
         <p v-if="!day.items.length">暂无</p>
-        <ul v-else class="android-list"><li v-for="item in day.items" :key="item.id"><div><strong>{{ item.title }}</strong><small>更新时间：{{ item.time }}</small></div><button type="button" :aria-pressed="hasScheduleMarker(item, day.label, item.time)" @click="toggleScheduleMarker(item, day.label, item.time)">{{ hasScheduleMarker(item, day.label, item.time) ? '已标记' : '标记提醒' }}</button><button type="button" :disabled="sourceLoading" @click="browseBundledItem(item)">查看</button></li></ul>
+        <ul v-else class="android-list android-schedule-list">
+          <li v-for="item in day.items" :key="reminderKey(item, day.label, item.time)">
+            <div><strong>{{ item.title }}</strong><small>更新时间：{{ item.time }}</small></div>
+            <div class="android-schedule-actions">
+              <button type="button"
+                :aria-disabled="pendingScheduleMarkers.has(reminderKey(item, day.label, item.time)) || undefined"
+                :aria-pressed="hasScheduleMarker(item, day.label, item.time)" @click="toggleScheduleMarker(item, day.label, item.time)">
+                {{ pendingScheduleMarkers.has(reminderKey(item, day.label, item.time))
+                  ? (hasScheduleMarker(item, day.label, item.time) ? '正在取消…' : '正在标记…')
+                  : (hasScheduleMarker(item, day.label, item.time) ? '已标记' : '标记提醒') }}
+              </button>
+              <button type="button" :disabled="sourceLoading" @click="browseBundledItem(item)">查看</button>
+            </div>
+          </li>
+        </ul>
       </div>
       </template>
     </section>
@@ -4379,9 +4462,10 @@ onBeforeUnmount(() => {
           <button type="button" class="android-secondary-button android-cache-clear" :disabled="coverCacheClearing" @click="clearCoverImages">{{ coverCacheClearing ? '正在清理…' : '清理封面缓存' }}</button>
         </div>
 
-        <AndroidDiagnostics v-show="personalPanel === 'diagnostics'" />
-        <AndroidBackup v-show="personalPanel === 'backup'" @restored="restorePersonalViews" />
-        <AndroidDownloads v-show="personalPanel === 'downloads'" @play="playDownloaded" />
+        <AndroidDiagnostics v-if="openedPersonalPanels.has('diagnostics')" v-show="personalPanel === 'diagnostics'" />
+        <AndroidBackup v-if="openedPersonalPanels.has('backup')" v-show="personalPanel === 'backup'" @restored="restorePersonalViews" />
+        <AndroidDownloads v-if="openedPersonalPanels.has('downloads')" v-show="personalPanel === 'downloads'" @play="playDownloaded" />
+        <AndroidFeedback v-if="openedPersonalPanels.has('feedback')" v-show="personalPanel === 'feedback'" />
       </section>
 
       <section class="android-setting-group android-personal-about" aria-label="应用设置">

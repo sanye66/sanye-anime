@@ -248,28 +248,33 @@ test('PC 聚合搜索合并同作品跨来源结果并保留来源选择', { tim
   }
 })
 
-test('服务端进度冲突停止覆盖，用户明确读取后跳到最新并保留暂停倍速', async context => {
+test('服务端进度冲突停止覆盖，用户明确读取后跳到最新并保留暂停倍速', { timeout: 20000 }, async context => {
   const browser = await chromium.launch()
   try {
     for (const scenario of [
       { completed: false, remote: 240, expected: 240 },
       { completed: true, remote: 1198, expected: 0 },
       { completed: false, remote: 1300, expected: 0 },
-    ]) await context.test(`完成=${scenario.completed} 位置=${scenario.remote}`, async () => {
+      { completed: false, remote: 530, expected: 530, delayedRead: true },
+    ]) await context.test(scenario.delayedRead ? '首次读取未完成时本机已拖动' : `完成=${scenario.completed} 位置=${scenario.remote}`, async () => {
     const page = await browser.newPage()
-    let writes = 0
     let reads = 0
+    let cloud = { animeId: 133, episodeId: 101, positionSeconds: 30, durationSeconds: 1200, completed: false, revision: 8 }
     const saved = []
     const progress = { animeId: 133, episodeId: 101, positionSeconds: scenario.remote, durationSeconds: 1200, completed: scenario.completed, revision: 9 }
-    await page.route('**/api/v1/**', route => {
+    let finishRead
+    const delayed = new Promise(resolve => { finishRead = resolve })
+    await page.route('**/api/v1/**', async route => {
       const endpoint = new URL(route.request().url()).pathname
-      if (endpoint.endsWith('/continue-watching') && route.request().method() === 'PUT') {
+      if (endpoint.endsWith('/continue-watching/133/101') && route.request().method() === 'PUT') {
         saved.push(route.request().postDataJSON())
-        writes++
-        if (writes === 1) return route.fulfill({ status: 409, json: { code: 409, message: '进度已更新' } })
+        if (saved.at(-1).revision !== cloud.revision) return route.fulfill({ status: 409, json: { code: 409, message: '进度已更新' } })
         return route.fulfill({ json: { code: 0, data: { ...route.request().postDataJSON(), revision: 10 } } })
       }
-      if (endpoint.endsWith('/continue-watching/133/101')) { reads++; return route.fulfill({ json: { code: 0, data: progress } }) }
+      if (endpoint.endsWith('/continue-watching/133/101')) {
+        if (++reads === 1 && scenario.delayedRead) await delayed
+        return route.fulfill({ json: { code: 0, data: cloud } })
+      }
       if (endpoint.endsWith('/continue-watching')) return route.fulfill({ json: { code: 0, data: [] } })
       if (endpoint.endsWith('/anime/133')) return route.fulfill({ json: { code: 0, data: { id: 133, title: '进度冲突验收', type: '电视动画', tags: [], characters: [], similar: [] } } })
       if (endpoint.endsWith('/anime/133/episodes')) return route.fulfill({ json: { code: 0, data: [{ id: 101, episodeNo: 1, title: '第一集', playbackUrl: 'https://media.example.org/conflict.mp4', mimeType: 'video/mp4', sourcePageUrl: 'https://source.example.org/1' }] } })
@@ -279,31 +284,93 @@ test('服务端进度冲突停止覆盖，用户明确读取后跳到最新并�
     await page.goto(`${origin}/anime/133`)
     await page.locator('video').waitFor()
     await page.locator('video').evaluate(video => {
-      window.__position = 90
+      window.__position = 0
       Object.defineProperty(video, 'readyState', { configurable: true, get: () => 4 })
       Object.defineProperty(video, 'duration', { configurable: true, get: () => 1200 })
       Object.defineProperty(video, 'currentTime', { configurable: true, get: () => window.__position, set: value => { window.__position = value } })
       video.pause()
       video.playbackRate = 1.5
       video.dispatchEvent(new Event('loadeddata'))
-      video.dispatchEvent(new Event('pause'))
     })
+    if (!scenario.delayedRead) await page.waitForFunction(() => document.querySelector('video').currentTime === 30)
+    assert.equal(saved.length, 0)
+    cloud = progress
+    await page.locator('video').evaluate(video => {
+      video.currentTime = 90
+      video.dispatchEvent(new Event('seeked'))
+    })
+    finishRead()
     await page.getByLabel('观看进度冲突').waitFor()
-    const before = writes
+    const writesBeforeReload = scenario.delayedRead ? 0 : 1
+    assert.equal(saved.length, writesBeforeReload)
+    if (!scenario.delayedRead) assert.equal(saved[0].revision, 8)
+    assert.equal(await page.locator('video').evaluate(video => video.currentTime), 90)
     await page.locator('video').evaluate(video => { video.dispatchEvent(new Event('pause')); video.dispatchEvent(new Event('seeked')) })
     await page.waitForTimeout(80)
-    assert.equal(writes, before)
+    assert.equal(saved.length, writesBeforeReload)
     await page.getByRole('button', { name: '读取并跳到最新进度' }).click()
     await page.getByLabel('观看进度冲突').waitFor({ state: 'hidden' })
-    assert.ok(reads >= 2)
+    assert.equal(reads, 2)
     assert.deepEqual(await page.locator('video').evaluate(video => ({ position: video.currentTime, paused: video.paused, rate: video.playbackRate })), { position: scenario.expected, paused: true, rate: 1.5 })
     await page.locator('video').evaluate(video => video.dispatchEvent(new Event('seeked')))
     await page.waitForTimeout(80)
-    assert.equal(writes, before + 1)
-    assert.equal(saved.at(-1).positionSeconds, scenario.expected)
+    assert.equal(saved.length, writesBeforeReload)
+    const next = scenario.expected + 30
+    const put = page.waitForResponse(response => response.request().method() === 'PUT'
+      && response.url().endsWith('/continue-watching/133/101') && response.ok())
+    await page.locator('video').evaluate((video, next) => {
+      video.currentTime = next
+      video.dispatchEvent(new Event('seeked'))
+    }, next)
+    await put
+    assert.equal(saved.at(-1).positionSeconds, next)
     assert.equal(saved.at(-1).revision, 9)
     await page.close()
     })
   } finally { await browser.close() }
 })
 
+test('旧版收藏服务仍可本机续播，未回退到无条件写入', { timeout: 12000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    const writes = []
+    await page.route('**/api/v1/**', route => {
+      const request = route.request()
+      const endpoint = new URL(request.url()).pathname
+      if (endpoint.includes('/continue-watching')) {
+        if (request.method() !== 'GET') writes.push(endpoint)
+        if (endpoint.endsWith('/continue-watching/133/101')) return route.fulfill({ status: 500, json: { code: 1000, data: null } })
+        return route.fulfill({ json: { code: 0, data: [] } })
+      }
+      if (endpoint.endsWith('/anime/133')) return route.fulfill({ json: { code: 0, data: { id: 133, title: '旧版进度验收', type: '电视动画', tags: [], characters: [], similar: [] } } })
+      if (endpoint.endsWith('/anime/133/episodes')) return route.fulfill({ json: { code: 0, data: [{ id: 101, episodeNo: 1, title: '第一集', playbackUrl: 'https://media.example.org/legacy.mp4', mimeType: 'video/mp4', sourcePageUrl: 'https://source.example.org/1' }] } })
+      return route.fulfill({ json: { code: 0, data: { items: [], total: 0 } } })
+    })
+    await page.route('https://media.example.org/**', () => new Promise(() => {}))
+    const stubMedia = async () => {
+      await page.locator('video').evaluate(video => {
+        window.__position = 0
+        Object.defineProperty(video, 'readyState', { configurable: true, get: () => 4 })
+        Object.defineProperty(video, 'duration', { configurable: true, get: () => 1200 })
+        Object.defineProperty(video, 'currentTime', { configurable: true, get: () => window.__position, set: value => { window.__position = value } })
+        video.dispatchEvent(new Event('loadedmetadata'))
+        video.dispatchEvent(new Event('loadeddata'))
+      })
+    }
+    await page.goto(`${origin}/anime/133`)
+    await page.getByText('当前进度仅保存在本机', { exact: false }).waitFor()
+    await stubMedia()
+    await page.locator('video').evaluate(video => {
+      video.currentTime = 90
+      video.dispatchEvent(new Event('pause'))
+    })
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('sanye:player:progress:133:101')).currentTime), 90)
+    await page.reload()
+    await stubMedia()
+    assert.equal(await page.locator('video').evaluate(video => video.currentTime), 90)
+    assert.deepEqual(writes, [])
+  } finally {
+    await browser.close()
+  }
+})

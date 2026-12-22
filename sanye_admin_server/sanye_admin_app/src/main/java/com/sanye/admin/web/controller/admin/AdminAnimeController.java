@@ -1,6 +1,8 @@
 package com.sanye.admin.web.controller.admin;
 
 import com.sanye.admin.common.core.domain.AjaxResult;
+import com.sanye.admin.common.annotation.Log;
+import com.sanye.admin.common.enums.BusinessType;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.MediaType;
@@ -83,14 +85,15 @@ public class AdminAnimeController {
     @PostMapping("/import-url")
     @PreAuthorize("@ss.hasPermi('anime:content:edit')")
     public AjaxResult importUrl(@RequestBody Map<String, Object> request) {
+        if (Boolean.TRUE.equals(request.get("publish"))) {
+            return AjaxResult.error("网址导入只保存草稿，请通过审核状态接口发布。");
+        }
         Map<String, Object> body = restClient.post()
                 .uri(animeServiceUrl + "/api/v1/manage/anime/import-url")
                 .header("X-Caller-Name", "sanye-admin-server")
                 .header("X-Internal-Token", manageToken)
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of(
-                        "sourceUrl", request.get("sourceUrl") == null ? "" : request.get("sourceUrl").toString(),
-                        "publish", Boolean.TRUE.equals(request.get("publish"))))
+                .body(Map.of("sourceUrl", request.get("sourceUrl") == null ? "" : request.get("sourceUrl").toString()))
                 .retrieve()
                 .body(new ParameterizedTypeReference<Map<String, Object>>() { });
         return unwrap(body);
@@ -126,6 +129,7 @@ public class AdminAnimeController {
     /** 代理更新作品发布状态。 */
     @PatchMapping("/{id}/status")
     @PreAuthorize("@ss.hasPermi('anime:content:status')")
+    @Log(title = "作品审核状态", businessType = BusinessType.UPDATE, isSaveResponseData = false)
     public AjaxResult updateStatus(@PathVariable long id, @RequestBody Map<String, String> request) {
         Map<String, Object> body = restClient.patch()
                 .uri(animeServiceUrl + "/api/v1/manage/anime/{id}/status", id)

@@ -9,6 +9,9 @@ const title = ref('')
 const url = ref('')
 const error = ref('')
 const busy = ref(false)
+const changingDownload = ref('')
+const openingDownload = ref('')
+const deletingDownload = ref('')
 const confirming = ref('')
 const opened = ref(false)
 const root = ref<HTMLElement | null>(null)
@@ -50,21 +53,55 @@ async function add() {
 async function play(id: string) {
   if (busy.value || disposed) return
   const request = ++revision
+  openingDownload.value = id
   busy.value = true; error.value = ''
   try {
     const item = await androidDownloads.play(id)
     if (!disposed && request === revision) emit('play', item)
   } catch (failure) { if (!disposed && request === revision) error.value = message(failure) }
-  finally { if (!disposed && request === revision) busy.value = false }
+  finally {
+    if (!disposed && request === revision) {
+      openingDownload.value = ''
+      busy.value = false
+    }
+  }
 }
-async function remove(id: string) {
-  if (confirming.value !== id) return
-  await action(() => androidDownloads.remove(id, true), () => {
-    confirming.value = ''
-    void nextTick(() => refreshButton.value?.focus())
-  })
+async function changeDownload(id: string, state: DownloadState) {
+  if (busy.value || disposed || state === 'completed') return
+  changingDownload.value = id
+  try {
+    await action(() => state === 'queued' || state === 'downloading'
+      ? androidDownloads.cancel(id)
+      : androidDownloads.retry(id))
+  } finally {
+    changingDownload.value = ''
+  }
+}
+
+function downloadActionLabel(id: string, state: DownloadState) {
+  const cancellable = state === 'queued' || state === 'downloading'
+  if (changingDownload.value === id) return cancellable ? '正在取消…' : '正在重试…'
+  return cancellable ? '取消下载' : '重新下载'
+}
+async function remove(id: string, event: MouseEvent) {
+  if (busy.value || disposed || confirming.value !== id) return
+  const restoreFocus = event.currentTarget === document.activeElement
+  const index = snapshot.value.items.findIndex(item => item.id === id)
+  deletingDownload.value = id
+  try {
+    await action(() => androidDownloads.remove(id, true), () => { confirming.value = '' })
+  } finally { deletingDownload.value = '' }
+  await nextTick()
+  if (!restoreFocus || !opened.value || confirming.value === id || document.activeElement !== document.body) return
+  const rows = root.value?.querySelectorAll<HTMLElement>('.android-download-item')
+  const adjacent = rows?.[Math.min(index, rows.length - 1)]
+  const target = adjacent?.querySelector<HTMLButtonElement>('[data-delete-download]')
+    ?? adjacent?.querySelector<HTMLButtonElement>('.android-utility-actions button')
+    ?? refreshButton.value
+  target?.focus()
 }
 function askRemove(id: string) {
+  if (busy.value) return
   confirming.value = id
   void nextTick(() => {
     const target = [...root.value?.querySelectorAll<HTMLElement>('button') || []]
@@ -73,6 +110,7 @@ function askRemove(id: string) {
   })
 }
 function keepDownload() {
+  if (busy.value) return
   const id = confirming.value
   confirming.value = ''
   void nextTick(() => {
@@ -110,15 +148,15 @@ onUnmounted(() => { disposed = true; ++revision; clearTimeout(timer) })
           <progress v-if="item.state === 'downloading'" :value="item.total ? item.bytes : undefined" :max="item.total || 1" :aria-label="`${item.title} 下载进度`"></progress>
           <p v-if="item.error" class="android-error">{{ item.error }}</p>
           <div class="android-utility-actions">
-            <button v-if="item.state === 'completed'" type="button" class="android-secondary-button" :disabled="busy" @click="play(item.id)">{{ item.position > 0 && item.position < item.duration - 5 ? '继续观看' : '离线播放' }}</button>
-            <button v-if="item.state === 'downloading' || item.state === 'queued'" type="button" class="android-secondary-button" :disabled="busy" @click="action(() => androidDownloads.cancel(item.id))">取消下载</button>
-            <button v-if="item.state === 'failed' || item.state === 'cancelled'" type="button" class="android-secondary-button" :disabled="busy" @click="action(() => androidDownloads.retry(item.id))">重新下载</button>
-            <button v-if="item.state !== 'downloading'" type="button" class="android-secondary-button" :data-delete-download="item.id" :disabled="busy" @click="askRemove(item.id)">删除下载</button>
+            <button v-if="item.state === 'completed'" type="button" class="android-secondary-button" :aria-disabled="busy || undefined" @click="play(item.id)">{{ openingDownload === item.id ? '正在打开…' : item.position > 0 && item.position < item.duration - 5 ? '继续观看' : '离线播放' }}</button>
+            <button v-else type="button" class="android-secondary-button" :aria-disabled="busy || undefined"
+              @click="changeDownload(item.id, item.state)">{{ downloadActionLabel(item.id, item.state) }}</button>
+            <button v-if="item.state !== 'downloading'" type="button" class="android-secondary-button" :data-delete-download="item.id" :aria-disabled="busy || undefined" @click="askRemove(item.id)">删除下载</button>
           </div>
           <div v-if="confirming === item.id" class="android-download-confirm" role="group" aria-label="确认删除下载">
             <p>删除“{{ item.title }}”的下载文件和任务？此操作不会删除收藏或观看历史。</p>
-            <button type="button" class="android-secondary-button" :data-confirm-download="item.id" :disabled="busy" @click="remove(item.id)">确认删除</button>
-            <button type="button" class="android-secondary-button" :disabled="busy" @click="keepDownload">保留</button>
+            <button type="button" class="android-secondary-button" :data-confirm-download="item.id" :aria-disabled="busy || undefined" @click="remove(item.id, $event)">{{ deletingDownload === item.id ? '正在删除…' : '确认删除' }}</button>
+            <button type="button" class="android-secondary-button" :aria-disabled="busy || undefined" @click="keepDownload">保留</button>
           </div>
         </li>
       </ul>

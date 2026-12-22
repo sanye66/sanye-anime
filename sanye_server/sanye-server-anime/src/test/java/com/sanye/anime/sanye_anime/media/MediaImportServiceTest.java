@@ -75,15 +75,13 @@ class MediaImportServiceTest {
     }
 
     @Test
-    void pageWithoutIframeProducesEmptyResultAndReplacesOldSnapshot() {
+    void pageWithoutPlaybackKeepsOldSnapshot() {
         mediaStore.replaceEpisodes(1, java.util.List.of(
                 new AnimeEpisode(1, 1, "旧集", "https://example.com/old", "https://player.example/old", "text/html", "测试")));
         fetcher.pages.put("https://example.com/p/65395/153/0", "<html><head><title>无播放器</title></head><body></body></html>");
 
-        var imported = service.importFrom(1, "https://example.com/p/65395/153/0");
-
-        assertTrue(imported.isEmpty());
-        assertTrue(mediaStore.episodesOf(1).isEmpty());
+        assertThrows(BusinessException.class, () -> service.importFrom(1, "https://example.com/p/65395/153/0"));
+        assertEquals("旧集", mediaStore.episodesOf(1).getFirst().title());
     }
 
     @Test

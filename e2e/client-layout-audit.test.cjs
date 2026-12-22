@@ -29,7 +29,14 @@ test('client navigation and search controls fit their containers in both themes'
           await page.goto(origin + route)
           await page.locator('.page-stack').waitFor()
           await page.evaluate(theme => document.documentElement.dataset.sanyeTheme = theme, theme)
-          const search = page.getByRole('textbox', { name: '全局搜索', exact: true })
+          const searchPage = route.startsWith('/search')
+          const search = page.getByRole('textbox', { name: searchPage ? '搜索作品' : '全局搜索', exact: true })
+          if (searchPage) {
+            assert.equal(await page.getByRole('search').count(), 1)
+            await page.locator('main').focus()
+            await page.keyboard.press('Control+k')
+            assert.equal(await search.evaluate(node => node === document.activeElement), true)
+          }
           await search.fill('布局验收长标题')
           const measured = await page.evaluate(() => {
             const rect = node => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height } }

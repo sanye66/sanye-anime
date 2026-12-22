@@ -52,7 +52,6 @@ export function installSeekControl(player: Artplayer) {
   let lastPreviewSeekAt = 0
   let seekStartedAt = 0
   let lastSeekCostMs = 0
-  let pendingFinal: number | null = null
   let resumeAfterSeek = false
   let resumeRetry: (() => void) | null = null
   let resumeScheduled = false
@@ -90,15 +89,7 @@ export function installSeekControl(player: Artplayer) {
   const measureSeek = () => {
     if (seekStartedAt) lastSeekCostMs = performance.now() - seekStartedAt
     seekStartedAt = 0
-    if (pendingFinal !== null) {
-      const final = pendingFinal
-      pendingFinal = null
-      if (Math.abs(player.video.currentTime - final) > SEEK_ALIGN_TOLERANCE_SECONDS) {
-        player.video.currentTime = final
-        return
-      }
-    }
-    if (pointer === null && resumeAfterSeek) {
+    if (pointer === null && !player.video.seeking && resumeAfterSeek) {
       resumePlayback()
     }
   }
@@ -141,7 +132,6 @@ export function installSeekControl(player: Artplayer) {
     event.preventDefault(); event.stopImmediatePropagation()
     pointer = event.pointerId
     wasPlaying = !player.video.paused || resumeAfterSeek
-    pendingFinal = null
     resumeAfterSeek = false
     origin = player.video.currentTime
     player.video.pause()
@@ -162,13 +152,12 @@ export function installSeekControl(player: Artplayer) {
     suppressClickUntil = performance.now() + 400
     const final = commit ? target : origin
     resumeAfterSeek = wasPlaying
-    if (player.video.seeking) {
-      pendingFinal = final
-    } else if (Math.abs(player.video.currentTime - final) > SEEK_ALIGN_TOLERANCE_SECONDS) {
+    // 提交最终位置时让媒体元素取代低优先级的旧预览；旧分片在弱网下可能长时间不返回。
+    if (Math.abs(player.video.currentTime - final) > SEEK_ALIGN_TOLERANCE_SECONDS) {
       player.video.currentTime = final
     }
     if (player.duration > 0) player.emit('setBar', 'played', (commit ? target : player.video.currentTime) / player.duration)
-    if (!player.video.seeking && pendingFinal === null && resumeAfterSeek) {
+    if (!player.video.seeking && resumeAfterSeek) {
       resumePlayback()
     }
   }
@@ -194,7 +183,6 @@ export function installSeekControl(player: Artplayer) {
   player.on('video:timeupdate', preview)
   player.on('destroy', () => {
     pointer = null
-    pendingFinal = null
     resumeAfterSeek = false
     resumeScheduled = false
     clearResumeRetry()
@@ -209,4 +197,5 @@ export function installSeekControl(player: Artplayer) {
     player.video.removeEventListener('seeked', measureSeek)
     player.off('video:timeupdate', preview)
   })
+  return () => pointer !== null ? wasPlaying : resumeAfterSeek || !player.video.paused
 }

@@ -64,6 +64,16 @@ export function nextWeeklyStart(dayIndex: number, time: string, now: Date): Date
   return start
 }
 
+/** 系统通知需要至少 30 秒提前量，额外留 5 秒给桥接调用。 */
+export function planSystemReminder(dayIndex: number, time: string, now = new Date()) {
+  const start = nextWeeklyStart(dayIndex, time, now)
+  if (!start) return null
+  const preferred = start.getTime() - 15 * 60_000
+  const triggerAt = Math.max(preferred, now.getTime() + 35_000)
+  if (triggerAt >= start.getTime()) return null
+  return { triggerAt, shortened: triggerAt !== preferred }
+}
+
 function stableId(item: ScheduleCalendarItem, start: Date): string {
   let hash = 2166136261
   for (const character of `${start.getTime()}|${item.dayIndex}|${item.time}|${item.title}|${item.episode}`) {

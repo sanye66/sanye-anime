@@ -1,5 +1,13 @@
+<script lang="ts">
+const actionsBySession = new WeakMap<object, {
+  revision: number
+  activeId: Ref<string | null>
+  pendingClosure: Map<string, string>
+}>()
+</script>
+
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, reactive, ref, watch, type Ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download } from '@element-plus/icons-vue'
 import { adminApi, type AdminFeedback, type FeedbackStatus } from '@/api/admin'
@@ -7,41 +15,65 @@ import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 const loading = ref(false)
+const listFailed = ref(false)
 const rows = ref<AdminFeedback[]>([])
 const tab = ref<'全部' | FeedbackStatus>('全部')
-const importingId = ref<string | null>(null)
+const revision = auth.sessionRevision
+const savedActions = actionsBySession.get(auth)
+const actions = savedActions?.revision === revision
+  ? savedActions
+  : { revision, activeId: ref<string | null>(null), pendingClosure: reactive(new Map<string, string>()) }
+actionsBySession.set(auth, actions)
+const { activeId, pendingClosure } = actions
+const listReady = computed(() => !loading.value && !listFailed.value && auth.hasPerm('feedback:list'))
+const canUpdateStatus = computed(() => listReady.value && auth.hasPerm('feedback:status'))
+const canImport = computed(() => canUpdateStatus.value && auth.hasPerm('anime:content:edit'))
 
-const demoRows: AdminFeedback[] = [
-  { id: 'f1', title: 'AI 回答包含了未观看集数的内容', user: '用户 10382', type: '剧透反馈', priority: '高', time: '10 分钟前', status: '待处理' },
-  { id: 'f2', title: '《无职转生 · 第一季》角色资料有一处错误', user: '用户 10211', type: '内容纠错', priority: '中', time: '1 小时前', status: '处理中' },
-  { id: 'f3', title: '希望增加按情绪找番', user: '用户 09931', type: '功能建议', priority: '低', time: '昨天', status: '已关闭' },
-  { id: 'f4', title: '申请导入：https://example.com/p/900/', user: '用户 09932', type: '作品导入申请', priority: '中', time: '刚刚', status: '待处理', content: '申请导入：https://example.com/p/900/\n说明：希望补充这部作品。' },
-]
-
-/** 加载反馈列表，服务异常时展示用于联调的演示数据。 */
+/** 加载反馈列表。 */
 async function load() {
+  if (loading.value || activeId.value !== null) return
   loading.value = true
+  listFailed.value = false
+  rows.value = []
   try {
-    rows.value = await adminApi.feedback()
+    const result = await adminApi.feedback()
+    if (!Array.isArray(result)) throw new Error('反馈列表响应异常')
+    rows.value = result
+    for (const row of result) {
+      if (row.status === '已关闭') pendingClosure.delete(row.id)
+    }
   } catch {
-    rows.value = demoRows
+    listFailed.value = true
   } finally {
     loading.value = false
   }
 }
-void load()
+if (activeId.value === null) {
+  void load()
+} else {
+  loading.value = true
+  watch(activeId, () => {
+    loading.value = false
+    void load()
+  }, { once: true })
+}
 
 const filtered = computed(() => (tab.value === '全部' ? rows.value : rows.value.filter((row) => row.status === tab.value)))
 
 /** 按待处理→处理中→已关闭→待处理循环推进反馈状态。 */
 async function advance(row: AdminFeedback) {
+  if (!canUpdateStatus.value || activeId.value !== null || pendingClosure.has(row.id)) return
   const next: FeedbackStatus = row.status === '待处理' ? '处理中' : row.status === '处理中' ? '已关闭' : '待处理'
+  activeId.value = row.id
   try {
-    await adminApi.feedbackStatus(row.id, next)
-    row.status = next
+    const updated = await adminApi.feedbackStatus(row.id, next)
+    if (updated?.status !== next) throw new Error('反馈状态响应异常')
+    row.status = updated.status
     ElMessage.success(`反馈 #${row.id} 状态已更新为「${next}」`)
   } catch {
     ElMessage.error(`反馈 #${row.id} 状态更新失败`)
+  } finally {
+    activeId.value = null
   }
 }
 
@@ -51,27 +83,41 @@ function requestUrl(row: AdminFeedback) {
 
 /** 审核客户端提交的作品 URL，确认后由管理端执行真实导入。 */
 async function importRequest(row: AdminFeedback) {
+  if (!canImport.value || activeId.value !== null || row.type !== '作品导入申请' || row.status === '已关闭') return
   const sourceUrl = requestUrl(row)
-  if (!sourceUrl) {
-    ElMessage.warning('这条申请中没有可用的 HTTPS 地址')
-    return
-  }
-  importingId.value = row.id
+  activeId.value = row.id
   try {
-    const result = await adminApi.animeImportUrl(sourceUrl, false)
-    await adminApi.feedbackStatus(row.id, '已关闭')
-    row.status = '已关闭'
-    ElMessage.success(`已审核导入《${result.anime.title}》，视频资源 ${result.episodesImported} 条`)
-  } catch {
-    ElMessage.error('审核导入失败，请检查来源白名单和页面格式')
+    if (!pendingClosure.has(row.id)) {
+      if (!sourceUrl) {
+        ElMessage.warning('这条申请中没有可用的 HTTPS 地址')
+        return
+      }
+      try {
+        const result = await adminApi.animeImportUrl(sourceUrl, false)
+        pendingClosure.set(row.id, `已导入《${result.anime.title}》，作品状态为「${result.anime.status}」，视频资源 ${result.episodesImported} 条`)
+      } catch {
+        ElMessage.error('作品导入失败，请检查来源白名单和页面格式')
+        return
+      }
+    }
+    if (auth.sessionRevision !== revision) return
+    try {
+      const updated = await adminApi.feedbackStatus(row.id, '已关闭')
+      if (updated?.status !== '已关闭') throw new Error('反馈关闭响应异常')
+      row.status = updated.status
+      ElMessage.success(`${pendingClosure.get(row.id)}，申请已关闭`)
+      pendingClosure.delete(row.id)
+    } catch {
+      ElMessage.warning('作品已导入，关闭申请失败。请重试关闭。')
+    }
   } finally {
-    importingId.value = null
+    activeId.value = null
   }
 }
 
 /** 将当前反馈列表导出为带 BOM 的 CSV，兼容中文表格软件。 */
 function exportRows() {
-  if (!rows.value.length) return
+  if (!listReady.value || activeId.value !== null || !rows.value.length) return
   const headers = ['反馈', '用户', '类型', '优先级', '时间', '状态']
   const values = rows.value.map((row) => [row.title, row.user, row.type, row.priority, row.time, row.status])
   const escapeCell = (value: string) => `"${value.replace(/"/g, '""')}"`
@@ -99,7 +145,7 @@ function exportRows() {
         <h2>用户反馈</h2>
         <p>处理用户问题，记录 AI 质量和内容修正结果。</p>
       </div>
-      <el-button :disabled="loading || !rows.length" :icon="Download" @click="exportRows">导出记录</el-button>
+      <el-button :disabled="!listReady || activeId !== null || !rows.length" :icon="Download" @click="exportRows">导出记录</el-button>
     </div>
     <el-radio-group v-model="tab" class="admin-toolbar">
       <el-radio-button value="全部">全部</el-radio-button>
@@ -107,12 +153,16 @@ function exportRows() {
       <el-radio-button value="处理中">处理中</el-radio-button>
       <el-radio-button value="已关闭">已关闭</el-radio-button>
     </el-radio-group>
-    <el-table v-loading="loading" :data="filtered" class="admin-table" empty-text="这个状态下没有反馈">
+    <el-alert v-if="listFailed" title="反馈列表加载失败" type="error" :closable="false" show-icon>
+      <el-button link type="danger" @click="load">重试加载</el-button>
+    </el-alert>
+    <el-table v-else v-loading="loading" :data="filtered" class="admin-table" :empty-text="loading ? '正在加载反馈' : '这个状态下没有反馈'">
       <el-table-column label="反馈">
         <template #default="{ row }">
           <strong>{{ row.title }}</strong>
           <small class="admin-sub">{{ row.user }} · {{ row.type }} · {{ row.time }}</small>
           <small v-if="row.content && row.content !== row.title" class="admin-sub feedback-content">{{ row.content }}</small>
+          <small v-if="row.status !== '已关闭' && pendingClosure.has(row.id)" class="admin-sub">{{ pendingClosure.get(row.id) }}。申请尚未关闭。</small>
         </template>
       </el-table-column>
       <el-table-column label="优先级" width="110">
@@ -131,10 +181,10 @@ function exportRows() {
       </el-table-column>
       <el-table-column label="操作" width="240">
         <template #default="{ row }">
-          <el-button v-if="row.type === '作品导入申请' && auth.hasPerm('anime:content:edit')" size="small" type="success" plain :loading="importingId === row.id" @click="importRequest(row)">
-            审核导入
+          <el-button v-if="row.type === '作品导入申请' && row.status !== '已关闭' && canImport" size="small" type="success" plain :disabled="activeId !== null" :loading="activeId === row.id" @click="importRequest(row)">
+            {{ pendingClosure.has(row.id) ? '重试关闭' : '审核导入' }}
           </el-button>
-          <el-button v-if="auth.hasPerm('feedback:status')" size="small" type="primary" plain @click="advance(row)">
+          <el-button v-if="canUpdateStatus && (row.status === '已关闭' || !pendingClosure.has(row.id))" size="small" type="primary" plain :disabled="activeId !== null" @click="advance(row)">
             {{ row.status === '待处理' ? '开始处理' : row.status === '处理中' ? '关闭' : '重新打开' }}
           </el-button>
         </template>

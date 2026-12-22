@@ -73,6 +73,10 @@ test('当前页选订阅、记忆搜索、当前线路分段选集与首页续�
     await page.getByRole('button', { name: '正序', exact: true }).click()
     assert.equal(await page.locator('.android-detail .android-episode-grid button').first().innerText(), '第65集')
     await page.getByRole('button', { name: '倒序', exact: true }).click()
+    assert.equal(await page.getByRole('group', { name: '选集分段' }).getByRole('button', { name: '1–30', exact: true }).getAttribute('aria-pressed'), 'true')
+    const titleBeforeEpisodes = await page.locator('.android-detail-hero').evaluate(hero =>
+      hero.getBoundingClientRect().top < document.querySelector('.android-detail-episodes').getBoundingClientRect().top)
+    assert.equal(titleBeforeEpisodes, true, '长选集前先显示作品及播放入口')
     const output = path.resolve(__dirname, '../.runtime/android-front-experience'); await mkdir(output, { recursive: true })
     for (const width of [320, 390, 430]) {
       await page.setViewportSize({ width, height: 844 })
@@ -89,6 +93,13 @@ test('当前页选订阅、记忆搜索、当前线路分段选集与首页续�
       await page.locator('.android-detail-more summary').click()
     }
     await page.getByRole('button', { name: '搜索作品与来源' }).click()
+    await page.getByLabel('作品关键词').fill('作品')
+    await page.locator('.android-source-results li').waitFor()
+    await page.getByLabel('作品关键词').fill('本轮新的关键词')
+    assert.equal(await page.locator('.android-source-results li').count(), 0, '新关键词防抖期间隐藏旧结果')
+    await page.getByRole('button', { name: '清空搜索关键词' }).click()
+    assert.equal(await page.getByLabel('作品关键词').inputValue(), '')
+    assert.equal(await page.getByRole('heading', { name: '在线来源' }).isVisible(), false)
     await page.getByRole('button', { name: '切换浅色模式' }).click()
     await page.getByRole('button', { name: '切换来源订阅' }).click()
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
@@ -105,7 +116,7 @@ test('当前页选订阅、记忆搜索、当前线路分段选集与首页续�
     await page.getByRole('button', { name: '我的', exact: true }).click()
     await page.screenshot({ path: path.join(output, 'personal-tabs.png'), fullPage: true })
     assert.equal(await page.getByRole('group', { name: '我的功能' }).count(), 1)
-    assert.equal(await page.locator('.android-personal-nav button').count(), 5)
+    assert.equal(await page.locator('.android-personal-nav button').count(), 6)
     assert.deepEqual(errors, [])
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
 })

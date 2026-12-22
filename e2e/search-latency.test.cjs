@@ -2,6 +2,41 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { chromium } = require('playwright')
 
+test('完整搜索先返回空结果时继续等待优先来源，重复提交不重启请求', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch()
+  let releasePreferred
+  const preferredGate = new Promise(resolve => { releasePreferred = resolve })
+  try {
+    const page = await browser.newPage()
+    let requests = 0
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url())
+      if (!url.pathname.endsWith('/search/external')) return route.fulfill({ json: { code: 0, data: [] } })
+      requests++
+      if (!url.searchParams.has('preferredOnly')) return route.fulfill({ json: { code: 0, data: [] } })
+      await preferredGate
+      return route.fulfill({ json: { code: 0, data: [{ title: '迟到的优先候选', sourceUrl: 'https://example.org/priority/show' }] } })
+    })
+    const complete = page.waitForResponse(response => response.url().includes('/search/external?')
+      && !new URL(response.url()).searchParams.has('preferredOnly'))
+    await page.goto(`${process.env.BASE ?? 'http://127.0.0.1:4173'}/search?keyword=优先来源待定`)
+    await complete
+    await page.waitForFunction(() => performance.getEntriesByType('resource').some(entry =>
+      entry.name.includes('/search/external?') && !new URL(entry.name).searchParams.has('preferredOnly')))
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await page.locator('.search-results').getAttribute('aria-busy'), 'true', '优先来源尚未返回，页面应继续显示搜索中')
+    assert.equal(await page.getByRole('heading', { name: '没有找到匹配作品' }).count(), 0)
+    await page.locator('.large-search').getByRole('button', { name: '搜索', exact: true }).click()
+    releasePreferred()
+    await page.getByText('迟到的优先候选', { exact: true }).waitFor()
+    assert.equal(requests, 2)
+    assert.equal(await page.locator('.search-results').getAttribute('aria-busy'), 'false')
+  } finally {
+    releasePreferred()
+    await browser.close()
+  }
+})
+
 test('fast complete results render before preferred results; repeat search reuses successful results', { timeout: 20000 }, async () => {
   const browser = await chromium.launch()
   let releasePreferred

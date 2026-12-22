@@ -39,7 +39,7 @@ jobs:
       - name: Require successful CI for the candidate commit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node sanye_deploy/release/check-ci.mjs
+        run: node sanye_deploy/release/check-ci.mjs "$RUNNER_TEMP/sanye_candidate_ci.json"
       - name: Install pinned Maven
         run: bash sanye_deploy/setup-ci-maven.sh
       - name: Build from clean checkout
@@ -54,7 +54,9 @@ jobs:
         env:
           RELEASE_COMMIT: ${{ github.sha }}
           RELEASE_REGISTRY: ghcr.io/${{ github.repository_owner }}
-        run: node sanye_deploy/release/prepare.mjs prepare "$RUNNER_TEMP/sanye_candidate"
+        run: |
+          node sanye_deploy/release/prepare.mjs prepare "$RUNNER_TEMP/sanye_candidate"
+          cp "$RUNNER_TEMP/sanye_candidate_ci.json" "$RUNNER_TEMP/sanye_candidate/ci-evidence.json"
       - name: 生成候选漏洞报告
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -89,7 +91,9 @@ jobs:
           REGISTRY_TOKEN: ${{ github.token }}
         run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
       - name: Build and publish candidate images
-        run: node sanye_deploy/release/build.mjs "$RUNNER_TEMP/sanye_candidate" --push
+        run: node sanye_deploy/release/build.mjs "$RUNNER_TEMP/sanye_candidate" --push --candidate-evidence
+      - name: 按注册表摘要扫描运行镜像并生成发布清单
+        run: node sanye_deploy/release/scan-images.mjs "$RUNNER_TEMP/sanye_candidate"
       - name: Preserve candidate provenance
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

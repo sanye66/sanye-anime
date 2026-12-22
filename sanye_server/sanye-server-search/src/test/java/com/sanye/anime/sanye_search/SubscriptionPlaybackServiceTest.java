@@ -22,6 +22,31 @@ import static org.junit.jupiter.api.Assertions.*;
 class SubscriptionPlaybackServiceTest {
     private final ObjectMapper mapper = new ObjectMapper();
     @Test
+    void delimitedApiSelectsOnlyNamedDirectRoadAndKeepsAllEpisodes() throws Exception {
+        String content = """
+            {"exportedMediaSourceDataList":{"mediaSources":[{"factoryId":"web-json-api","version":1,
+              "arguments":{"name":"光速资源","apiConfig":{
+                "searchUrl":"https://api.example/?wd={keyword}","listPath":"$.list[*]",
+                "namePath":"$.vod_name","sourcePath":"$.vod_id","sourceTemplate":"https://api.example/?ids={source}",
+                "titlePath":"$.list[0].vod_name","delimitedRoad":{"namesPath":"$.list[0].vod_play_from",
+                  "urlsPath":"$.list[0].vod_play_url","name":"direct"}}}}]}}
+            """;
+        var svc = service(Map.of(
+                "https://api.example/?wd=sample", "{\"list\":[{\"vod_name\":\"样本作品\",\"vod_id\":7}]}",
+                "https://api.example/?ids=7", """
+                    {"list":[{"vod_name":"样本作品","vod_play_from":"cloud$$$direct",
+                      "vod_play_url":"正片$https://media.example/wrong.m3u8$$$第1集$https://media.example/1.m3u8#坏链接$http://media.example/bad.m3u8#第2集$https://media.example/2.m3u8"}]}
+                    """
+        ), new ArrayList<>());
+        var hit = svc.search(content, "sample", 10).getFirst();
+        var preview = svc.preview(content, hit.sourceUrl(), hit.title());
+        assertEquals("样本作品", preview.title());
+        assertEquals(List.of("https://media.example/1.m3u8", "https://media.example/2.m3u8"),
+                preview.episodes().stream().map(SubscriptionPlaybackService.Episode::playbackUrl).toList());
+        assertThrows(BusinessException.class, () -> svc.preview(content.replace("\"name\":\"direct\"", "\"name\":\"missing\""), hit.sourceUrl(), hit.title()));
+    }
+
+    @Test
     void restrictedJsonApiSourceSearchesAndBuildsDirectEpisodes() throws Exception {
         String content = mapper.writeValueAsString(Map.of("exportedMediaSourceDataList", Map.of("mediaSources", List.of(
                 Map.of("factoryId", "web-json-api", "version", 1, "arguments", Map.of("name", "API 来源", "apiConfig", Map.of(

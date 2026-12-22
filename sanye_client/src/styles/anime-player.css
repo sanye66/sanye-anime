@@ -5,6 +5,8 @@
   left: 50%;
   bottom: 58px;
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -13,9 +15,23 @@
   background: rgba(4, 12, 24, .82);
   color: #eef4dc;
   font-size: 11px;
+  width: max-content;
+  max-width: calc(100% - 16px);
   pointer-events: none;
   transform: translateX(-50%);
 }
+.player-buffering-action {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.player-buffering-action:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .player-buffering-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sanye-sun); animation: player-buffer-pulse 900ms ease-in-out infinite alternate; }
 .anime-player-ended {
   position: absolute;
@@ -34,7 +50,9 @@
 .anime-player-ended strong { font-family: Georgia, "Times New Roman", serif; font-size: 22px; font-weight: 500; }
 .anime-player-ended > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; pointer-events: auto; }
 .anime-player-ended .primary-button,
-.anime-player-ended .secondary-button { min-width: 92px; }
+.anime-player-ended .secondary-button { min-width: 92px; min-height: 44px; }
+.player-error-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 12px; }
+.player-error-actions :is(button, a) { min-width: 44px; min-height: 44px; }
 @keyframes player-buffer-pulse {
   from { opacity: .35; transform: scale(.78); }
   to { opacity: 1; transform: scale(1); }

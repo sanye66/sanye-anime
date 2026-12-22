@@ -2,10 +2,12 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v0.4 |
-| 文档状态 | 设计基线，覆盖基础设施、应用、业务、前端与 AI 成本 |
+| 文档版本 | v0.5 |
+| 文档状态 | 隔离监控配置已提供，业务采集与受控通知待环境 |
 | 关联文档 | [详细技术设计](./technical-design.md)、[接口与字段契约](./api-contract.md)、[按板块开发与测试方案](./module-dev-test-plan.md)、[开发任务清单](./development-tasks.md) |
-| 更新时间 | 2026-10-13 |
+| 更新时间 | 2026-12-15 |
+
+更新记录：2026-12-15，v0.5，新增 Prometheus、Alertmanager 和 Grafana 隔离部署配置、路由与规则验收步骤。依据本节与[评审记录](./document-review.md)。
 
 ## 本轮配置修正（2026-10-13）
 
@@ -156,6 +158,50 @@ anime 的 `/actuator/prometheus` 提供 `sanye_event_outbox_records{state="PENDI
 
 ## 8. 落地与门禁
 
-- 部署：`sanye_deploy/monitoring/` 提供 Prometheus、Grafana、Alertmanager 与导出器 compose 配置，配置即代码。
+- 部署入口为 [Compose 配置](../sanye_deploy/monitoring/compose.yaml)。默认项目为 `sanye_monitoring`，Prometheus、Alertmanager 和 Grafana 共用独立内部网络。复用项目已锁定 Nginx 镜像提供宿主机回环入口。默认采集 Prometheus 与 Alertmanager 自身，Grafana 以只读访客模式提供可用性和触发中告警概览。外部通知目标与基础设施导出器待环境。
 - 任务映射：T-G-03（备份恢复与监控）、TODO-014（可观测性与故障手册）、GAP-011（可观测性）、T-H-01（回归含监控验证）。
 - 上线门禁：指标面板可查、告警规则生效、日志脱敏复查通过、合成监控上线。
+
+### 8.1 隔离验收
+
+从仓库根目录执行。先确认回环端口 `19090`、`19093`、`13000` 可用。端口冲突时可分别通过 `SANYE_PROMETHEUS_PORT`、`SANYE_ALERTMANAGER_PORT` 和 `SANYE_GRAFANA_PORT` 选择同机空闲端口。
+
+```powershell
+$compose = 'sanye_deploy/monitoring/compose.yaml'
+docker compose -f $compose config --quiet
+docker compose -f $compose run --rm --no-deps --entrypoint /bin/promtool sanye_prometheus check config /etc/prometheus/prometheus.yml
+docker compose -f $compose run --rm --no-deps --entrypoint /bin/promtool sanye_prometheus test rules /etc/prometheus/prometheus-rules.test.yml
+docker compose -f $compose run --rm --no-deps --entrypoint /bin/amtool sanye_alertmanager check-config /etc/alertmanager/alertmanager.yml
+docker compose -f $compose run --rm --no-deps --entrypoint /bin/amtool sanye_alertmanager config routes test --config.file=/etc/alertmanager/alertmanager.yml --verify.receivers=critical severity=critical
+docker compose -f $compose run --rm --no-deps --entrypoint /bin/amtool sanye_alertmanager config routes test --config.file=/etc/alertmanager/alertmanager.yml --verify.receivers=warning severity=warning
+docker compose -f $compose run --rm --no-deps --entrypoint /bin/amtool sanye_alertmanager config routes test --config.file=/etc/alertmanager/alertmanager.yml --verify.receivers=unclassified severity=info
+docker compose -f $compose up -d
+Invoke-RestMethod 'http://127.0.0.1:19090/api/v1/targets'
+Invoke-RestMethod 'http://127.0.0.1:19090/api/v1/rules'
+Invoke-WebRequest 'http://127.0.0.1:19093/-/ready'
+Invoke-RestMethod 'http://127.0.0.1:13000/api/dashboards/uid/sanye-monitoring'
+```
+
+等两轮抓取后，核对两个内部目标均为 `up`、规则组已加载、Alertmanager 就绪且 Grafana 概览可读。需要验收链路时，记录开始时间后停止 Alertmanager，等待 Prometheus 的 `SanyeServiceDown` 在 `/api/v1/rules` 中从等待变为触发。启动 Alertmanager 后，可另外使用下一节的合成规则验证恢复与通知交付。结束时运行 `docker compose -f $compose down`，保留本次项目的监控卷。
+
+### 8.2 受控业务采集与通知
+
+1. 在受控环境复制 [业务采集基线](../sanye_deploy/monitoring/prometheus.yml)。用目标环境认可的内部地址和端口替换其中的 `host.docker.internal` 条目，并保留 `sanye_alertmanager:9093`。设置 `SANYE_PROMETHEUS_CONFIG` 指向该文件，按目标网络策略开放最少的采集访问。默认内部网络无法访问外部目标，目标环境需要单独配置网络。若使用 Grafana 对外访问，部署时启用当前环境的鉴权配置。
+2. 复制 [Alertmanager 路由](../sanye_deploy/monitoring/alertmanager.yml) 到受控配置目录，通过 `SANYE_ALERTMANAGER_CONFIG` 挂载。在 `critical` 和 `warning` 接收器里分别加入已确定的测试通知接收端，并启用恢复通知。采用受控密钥挂载或代理；仓库里只保留空接收器。先重复 `amtool` 的三条路由断言，确认分级和兜底。
+3. 在受控配置目录准备以下临时规则文件。用 `SANYE_PROMETHEUS_RULES` 挂载该文件并重建 Prometheus。记录 Prometheus 的触发时间、Alertmanager `/api/v2/alerts/groups` 的接收器名称和通知接收端的投递时间或回执编号。测试前可在受控路由副本缩短分组间隔。
+
+   ```yaml
+   groups:
+     - name: sanye-route-smoke
+       rules:
+         - alert: SanyeRouteCriticalSmoke
+           expr: vector(1)
+           labels:
+             severity: critical
+         - alert: SanyeRouteWarningSmoke
+           expr: vector(1)
+           labels:
+             severity: warning
+   ```
+
+4. 原位把两条临时规则的表达式改为 `vector(0) == 1`，保留规则组和告警标签。执行 `docker compose -f $compose kill -s SIGHUP sanye_prometheus` 重载规则。等待接收端收到相同告警的恢复通知，保留触发与恢复的脱敏回执，再切回正式规则和网络配置。设置分级负责人并复核业务采集、预期故障触发和通知送达后，才登记真实环境验收证据。

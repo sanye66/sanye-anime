@@ -51,7 +51,9 @@ final class SanyeReminderState {
     }
 
     static JsonArray withScheduled(JsonArray items, String id, String title, String body, long triggerAt, long now) {
-        JsonArray normalized = normalize(items, now);
+        if (triggerAt <= now) throw new IllegalArgumentException("提醒时间必须晚于当前时间");
+        // 已到计划时间的闹钟仍可能等待系统派发，登记另一条提醒时不能提前删除。
+        JsonArray normalized = normalize(items, 0);
         JsonObject previous = find(normalized, id);
         JsonArray next = without(normalized, id);
         Set<Integer> codes = new HashSet<>();

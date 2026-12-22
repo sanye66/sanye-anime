@@ -6,16 +6,18 @@ import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 const loading = ref(false)
+const listFailed = ref(false)
 const keyword = ref('')
 const tab = ref<'全部' | AnimeStatus>('全部')
 const rows = ref<AdminAnime[]>([])
 const dialogVisible = ref(false)
 const editingId = ref<string | null>(null)
 const saving = ref(false)
+const detailLoading = ref(false)
+const updatingStatus = ref(false)
 const urlImportDialogVisible = ref(false)
 const urlImportSaving = ref(false)
 const urlImportSourceUrl = ref('')
-const urlImportPublish = ref(false)
 const importDialogVisible = ref(false)
 const importSaving = ref(false)
 const importAnime = ref<AdminAnime | null>(null)
@@ -35,50 +37,57 @@ const form = ref({
   coverUrl: '',
 })
 
-const demoRows: AdminAnime[] = [
-  { id: '127', title: '你的名字', originalTitle: '君の名は。', type: '剧场版', source: '已核验', status: '已发布', updated: '2026-08-24' },
-  { id: '133', title: '无职转生 · 第一季', originalTitle: '无职转生：到了异世界就拿出真本事', type: '电视动画', source: '已核验', status: '已发布', updated: '2026-08-24' },
-  { id: '136', title: '无职转生 · 第二季', originalTitle: '无职转生Ⅱ～到了异世界就拿出真本事～', type: '电视动画', source: '已核验', status: '已发布', updated: '2026-08-24' },
-  { id: '135', title: '无职转生 · 第二季 Part.2', originalTitle: '无职转生Ⅱ到了异世界就拿出真本事Part2', type: '电视动画', source: '已核验', status: '已发布', updated: '2026-08-24' },
-  { id: '128', title: '无职转生 · 第三季', originalTitle: '无职转生Ⅲ 到了异世界就拿出真本事 第三季', type: '电视动画', source: '已核验', status: '已发布', updated: '2026-08-24' },
-  { id: '137', title: '无职转生 · OAD 特别篇', originalTitle: '无职转生：到了异世界就拿出真本事 OAD', type: '电视动画', source: '已核验', status: '已发布', updated: '2026-08-24' },
-]
-
-/** 加载作品管理列表，接口失败时使用演示数据维持页面可用。 */
+/** 加载作品管理列表。 */
 async function load() {
+  if (loading.value) return
   loading.value = true
+  listFailed.value = false
+  rows.value = []
   try {
-    rows.value = await adminApi.anime()
+    const result = await adminApi.anime()
+    if (!Array.isArray(result)) throw new Error('作品列表响应异常')
+    rows.value = result
   } catch {
-    rows.value = demoRows
+    listFailed.value = true
   } finally {
     loading.value = false
   }
 }
 void load()
 
+const listReady = computed(() => !loading.value && !listFailed.value && auth.hasPerm('anime:content:list'))
+const canEdit = computed(() => listReady.value && auth.hasPerm('anime:content:edit'))
+const canUpdateStatus = computed(() => listReady.value && auth.hasPerm('anime:content:status'))
+const busy = computed(() => detailLoading.value || updatingStatus.value || saving.value || importSaving.value || urlImportSaving.value)
+
 const filtered = computed(() =>
   rows.value.filter((row) => {
     const matchTab = tab.value === '全部' || row.status === tab.value
     const query = keyword.value.trim().toLowerCase()
-    const matchQuery = !query || `${row.title}${row.originalTitle}`.toLowerCase().includes(query)
+    const matchQuery = !query || `${row.id} ${row.title} ${row.originalTitle}`.toLowerCase().includes(query)
     return matchTab && matchQuery
   }),
 )
 
 /** 调用管理代理更新作品状态，并同步表格行状态。 */
 async function updateStatus(row: AdminAnime, status: AnimeStatus) {
+  if (!canUpdateStatus.value || busy.value) return
+  updatingStatus.value = true
   try {
-    await adminApi.animeStatus(row.id, status)
-    row.status = status
-    ElMessage.success(`《${row.title}》状态已更新为「${status}」`)
+    const updated = await adminApi.animeStatus(row.id, status)
+    if (updated?.status !== status) throw new Error('作品状态响应异常')
+    row.status = updated.status
+    ElMessage.success(`《${row.title}》状态已更新为「${updated.status}」`)
   } catch {
     ElMessage.error(`《${row.title}》状态更新失败`)
+  } finally {
+    updatingStatus.value = false
   }
 }
 
 /** 重置表单并打开新建作品弹窗。 */
 function openCreate() {
+  if (!canEdit.value || busy.value) return
   editingId.value = null
   form.value = {
     title: '', originalTitle: '', type: '', year: undefined, language: '', broadcastYear: undefined,
@@ -90,15 +99,18 @@ function openCreate() {
 
 /** 打开 URL 一键导入弹窗，入口放在内容管理设置操作区。 */
 function openUrlImport() {
+  if (!canEdit.value || busy.value) return
   urlImportSourceUrl.value = ''
-  urlImportPublish.value = false
   urlImportDialogVisible.value = true
 }
 
 /** 读取作品详情并填充编辑表单。 */
 async function openEdit(row: AdminAnime) {
+  if (!canEdit.value || busy.value) return
+  detailLoading.value = true
   try {
     const detail = await adminApi.animeDetail(row.id)
+    if (!canEdit.value) return
     editingId.value = detail.id
     form.value = {
       title: detail.title,
@@ -117,11 +129,14 @@ async function openEdit(row: AdminAnime) {
     dialogVisible.value = true
   } catch {
     ElMessage.error('作品详情加载失败')
+  } finally {
+    detailLoading.value = false
   }
 }
 
 /** 校验并提交新建/编辑表单，成功后重新加载列表。 */
 async function saveForm() {
+  if (!canEdit.value || busy.value || !dialogVisible.value) return
   if (!form.value.title.trim() || !form.value.type.trim()) {
     ElMessage.warning('标题与类型不能为空')
     return
@@ -160,6 +175,7 @@ async function saveForm() {
 
 /** 打开媒体元数据导入弹窗，默认清空上一次来源地址。 */
 function openImport(row: AdminAnime) {
+  if (!canEdit.value || busy.value) return
   importAnime.value = row
   importSourceUrl.value = ''
   importDialogVisible.value = true
@@ -167,12 +183,12 @@ function openImport(row: AdminAnime) {
 
 /** 校验来源地址并调用管理代理导入剧集元数据。 */
 async function importEpisodes() {
+  if (!canEdit.value || busy.value || !importDialogVisible.value || !importAnime.value) return
   const sourceUrl = importSourceUrl.value.trim()
   if (!/^https:\/\//i.test(sourceUrl)) {
     ElMessage.warning('来源地址必须以 https:// 开头')
     return
   }
-  if (!importAnime.value) return
   importSaving.value = true
   try {
     const rows = await adminApi.animeEpisodesImport(importAnime.value.id, sourceUrl)
@@ -187,6 +203,7 @@ async function importEpisodes() {
 
 /** 使用一个授权详情页导入作品简介、封面和视频资源。 */
 async function importAnimeByUrl() {
+  if (!canEdit.value || busy.value || !urlImportDialogVisible.value) return
   const sourceUrl = urlImportSourceUrl.value.trim()
   if (!/^https:\/\//i.test(sourceUrl)) {
     ElMessage.warning('来源地址必须以 https:// 开头')
@@ -194,8 +211,8 @@ async function importAnimeByUrl() {
   }
   urlImportSaving.value = true
   try {
-    const result = await adminApi.animeImportUrl(sourceUrl, urlImportPublish.value)
-    ElMessage.success(`已导入《${result.anime.title}》，视频资源 ${result.episodesImported} 条`)
+    const result = await adminApi.animeImportUrl(sourceUrl, false)
+    ElMessage.success(`已导入《${result.anime.title}》，作品状态为「${result.anime.status}」，视频资源 ${result.episodesImported} 条`)
     urlImportDialogVisible.value = false
     await load()
   } catch {
@@ -215,8 +232,8 @@ async function importAnimeByUrl() {
         <p>覆盖创建、审核、发布与下架。</p>
       </div>
       <div class="content-actions">
-        <el-button :disabled="!auth.hasPerm('anime:content:edit')" @click="openUrlImport">URL 导入</el-button>
-        <el-button type="primary" :disabled="!auth.hasPerm('anime:content:edit')" @click="openCreate">＋ 新建内容</el-button>
+        <el-button :disabled="!canEdit || busy" @click="openUrlImport">URL 导入</el-button>
+        <el-button type="primary" :disabled="!canEdit || busy" @click="openCreate">＋ 新建内容</el-button>
       </div>
     </div>
     <div class="admin-toolbar">
@@ -228,7 +245,10 @@ async function importAnimeByUrl() {
         <el-radio-button value="已下架">已下架</el-radio-button>
       </el-radio-group>
     </div>
-    <el-table v-loading="loading" :data="filtered" class="admin-table" empty-text="没有符合条件的作品">
+    <el-alert v-if="listFailed" title="作品列表加载失败" type="error" :closable="false" show-icon>
+      <el-button link type="danger" @click="load">重试加载</el-button>
+    </el-alert>
+    <el-table v-else v-loading="loading" :data="filtered" class="admin-table" :empty-text="loading ? '正在加载作品' : '没有符合条件的作品'">
       <el-table-column label="作品">
         <template #default="{ row }">
           <strong>{{ row.title }}</strong>
@@ -247,11 +267,11 @@ async function importAnimeByUrl() {
       <el-table-column prop="updated" label="更新时间" width="130" />
       <el-table-column label="操作" width="340">
         <template #default="{ row }">
-          <el-button size="small" :disabled="!auth.hasPerm('anime:content:edit')" @click="openEdit(row)">编辑</el-button>
-          <el-button v-if="auth.hasPerm('anime:content:status') && row.status === '待审核'" size="small" type="success" @click="updateStatus(row, '已发布')">通过</el-button>
-          <el-button v-if="auth.hasPerm('anime:content:status') && row.status === '已发布'" size="small" type="danger" @click="updateStatus(row, '已下架')">下架</el-button>
-          <el-button v-if="auth.hasPerm('anime:content:status') && row.status === '已下架'" size="small" type="success" @click="updateStatus(row, '已发布')">重新发布</el-button>
-          <el-button v-if="auth.hasPerm('anime:content:edit')" size="small" @click="openImport(row)">导入播放源</el-button>
+          <el-button size="small" :disabled="!canEdit || busy" @click="openEdit(row)">编辑</el-button>
+          <el-button v-if="canUpdateStatus && (row.status === '草稿' || row.status === '已下架')" :disabled="busy" size="small" @click="updateStatus(row, '待审核')">提交审核</el-button>
+          <el-button v-if="canUpdateStatus && row.status === '待审核'" :disabled="busy" size="small" type="success" @click="updateStatus(row, '已发布')">通过并发布</el-button>
+          <el-button v-if="canUpdateStatus && row.status === '已发布'" :disabled="busy" size="small" type="danger" @click="updateStatus(row, '已下架')">下架</el-button>
+          <el-button v-if="canEdit" :disabled="busy" size="small" @click="openImport(row)">导入播放源</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -306,7 +326,7 @@ async function importAnimeByUrl() {
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="saveForm">保存</el-button>
+        <el-button type="primary" :disabled="!canEdit || busy" :loading="saving" @click="saveForm">保存</el-button>
       </template>
     </el-dialog>
 
@@ -315,14 +335,11 @@ async function importAnimeByUrl() {
         <el-form-item label="作品详情页地址" required>
           <el-input v-model="urlImportSourceUrl" placeholder="https://example.com/p/..." />
         </el-form-item>
-        <el-form-item label="发布状态">
-          <el-switch v-model="urlImportPublish" active-text="导入后发布" inactive-text="保存为草稿" />
-        </el-form-item>
-        <p class="admin-dialog-note">导入会读取公开页面中的标题、简介、年份、标签、封面和视频资源；不会下载视频文件。请确认该来源已获授权。</p>
+        <p class="admin-dialog-note">新作品导入后进入草稿，发布须经过内容审核。请确认该来源已获授权。</p>
       </el-form>
       <template #footer>
         <el-button @click="urlImportDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="urlImportSaving" @click="importAnimeByUrl">开始导入</el-button>
+        <el-button type="primary" :disabled="!canEdit || busy" :loading="urlImportSaving" @click="importAnimeByUrl">开始导入</el-button>
       </template>
     </el-dialog>
 
@@ -335,7 +352,7 @@ async function importAnimeByUrl() {
       </el-form>
       <template #footer>
         <el-button @click="importDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="importSaving" @click="importEpisodes">开始导入</el-button>
+        <el-button type="primary" :disabled="!canEdit || busy" :loading="importSaving" @click="importEpisodes">开始导入</el-button>
       </template>
     </el-dialog>
   </div>

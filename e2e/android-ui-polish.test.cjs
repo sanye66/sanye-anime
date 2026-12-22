@@ -70,6 +70,7 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
         PluginHeaders: [
           { name: 'SanyeCatalog', methods: methodNames.map((name) => ({ name, rtype: 'promise' })) },
           { name: 'SanyeSource', methods: ['search', 'preview'].map((name) => ({ name, rtype: 'promise' })) },
+          { name: 'SanyeFeedback', methods: [{ name: 'share', rtype: 'promise' }] },
         ],
         nativePromise: async (_, method, options) => {
           if (method === 'list') return { items }
@@ -97,7 +98,7 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
     await page.evaluate(() => { window.__uiCover = new URL(document.querySelector('.android-catalog img').getAttribute('src'), location.href).href })
     // 顶栏品牌只保留文字：左上角的方块标已按要求移除，品牌名仍是「三叶动漫」。
     assert.equal(await page.locator('.android-brand-mark').count(), 0, '左上角的品牌方块标记应已移除')
-    assert.equal(await page.locator('.android-brand strong').textContent(), '三叶动漫')
+    assert.equal(await page.locator('.android-brand').getByRole('heading', { level: 1 }).textContent(), '三叶动漫')
 
     const report = []
     for (const theme of ['dark', 'light']) {
@@ -203,7 +204,7 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
             assert.deepEqual(await page.getByRole('list', { name: '本机资料概览' }).getByRole('listitem').allTextContents(), [
               '2本机作品', '1收藏', '2观看记录',
             ])
-            assert.equal(await page.locator('.android-personal-nav button').count(), 5)
+            assert.equal(await page.locator('.android-personal-nav button').count(), 6)
             assert.equal(await page.locator('.android-personal-nav button[aria-pressed="true"]').count(), 1)
             assert.equal(await page.locator('.android-personal-stage').getAttribute('data-active-panel'), 'subscriptions')
             assert.equal(await page.locator('#android-background-playback').evaluate(element => getComputedStyle(element).appearance), 'none')
@@ -212,6 +213,14 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
             assert.equal(await page.locator('.android-setting-group').filter({ hasText: '数据' }).count(), 0, '「我的」仍在显示用户看不懂的数据区块')
             assert.equal(state.layoutRows, state.gridRows, '设置行应为「左名称 + 右控件」的两列排版')
             assert.equal(state.firstListBorder, '1px', '设置分组应是一张有描边的卡片')
+            await page.getByRole('button', { name: '反馈', exact: true }).click()
+            const description = page.getByLabel('问题或建议')
+            await description.fill('切换线路后保留选集位置。')
+            assert.equal(await description.evaluate(node => getComputedStyle(node).backgroundColor === getComputedStyle(node.form.querySelector('select')).backgroundColor), true, '反馈正文与类型控件应共用主题底色')
+            assert.equal(await page.locator('.android-personal-stage').getAttribute('data-active-panel'), 'feedback')
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), '反馈表单不得横向溢出')
+            await page.screenshot({ path: path.join(output, `feedback-${theme}-${width}.png`) })
+            await page.getByRole('button', { name: '订阅', exact: true }).click()
           }
           if (entry.label === 'library') {
             assert.equal(await page.locator('.android-library-grid').evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(' ').length), 2, '手机片库应采用两列海报网格')
@@ -254,10 +263,10 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
       }
     }
     await fs.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 1), 'utf8')
-    // 「我的」不再有下拉：画质与帧率的档位统一在播放器放大后的浮层里选。
+    // 反馈类型属于反馈面板，退出后不应出现在可操作控件中。
     await page.getByRole('button', { name: '我的', exact: true }).click()
     await page.getByRole('heading', { name: '我的空间' }).waitFor()
-    assert.equal(await page.locator('.android-app select').count(), 0, '「我的」不应再有任何下拉控件')
+    assert.equal(await page.locator('.android-app select:visible').count(), 0, '反馈面板收起后不应有可见下拉控件')
 
     // 详情页的动作与选集在浅色主题下也必须走同一套芯片，不能再出现深色实心块。
     await page.locator('.android-top-search').click()
@@ -285,25 +294,77 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
     for (const theme of ['dark', 'light']) {
       await page.emulateMedia({ colorScheme: theme })
       for (const width of [320, 390]) {
-        for (const section of ['settings', 'history']) {
+        for (const section of ['home', 'settings', 'history', 'search', 'feedback']) {
           await page.reload()
           await page.setViewportSize({ width, height: 844 })
           await page.locator('.android-home').waitFor()
-          await openSection(page, pages.find((entry) => entry.label === section))
+          if (section !== 'home') await openSection(page, pages.find((entry) => entry.label === (section === 'feedback' ? 'settings' : section)))
+          if (section === 'feedback') await page.getByRole('button', { name: '反馈', exact: true }).click()
+          const keyword = page.getByLabel('作品关键词')
+          if (section === 'search') await keyword.fill('夏目友人帐')
           await page.evaluate(() => {
             const elements = [...document.querySelectorAll('.android-app, .android-app *')]
             const sizes = elements.map((element) => parseFloat(getComputedStyle(element).fontSize))
             elements.forEach((element, index) => { element.style.fontSize = `${sizes[index] * 2}px` })
           })
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${section} 的 ${width}px 双倍字体不应溢出`)
-          if (section === 'settings') {
+          assert.ok(await page.locator('.android-top-search-label').evaluate(node => node.scrollWidth <= node.clientWidth), `${theme}/${width}px 的顶栏搜索文案应完整显示`)
+          if (section === 'home') {
+            const openFeatured = page.getByRole('button', { name: '查看作品详情', exact: true })
+            const lines = await openFeatured.evaluate(node => {
+              const text = [...node.childNodes].find(child => child.nodeType === Node.TEXT_NODE && child.textContent.trim())
+              const range = document.createRange()
+              range.selectNodeContents(text)
+              return [...range.getClientRects()].filter(box => box.width > 0).length
+            })
+            assert.equal(lines, 1, '首页推荐操作应完整显示在同一行')
+            await assertTouchTargets([openFeatured], width)
+          } else if (section === 'settings') {
             await page.getByRole('group', { name: '我的功能' }).getByRole('button', { name: '缓存', exact: true }).click()
             const label = page.locator('.android-setting-row strong').filter({ hasText: '媒体缓存' })
             assert.ok(await label.evaluate((element) => element.parentElement.clientWidth >= parseFloat(getComputedStyle(element).fontSize) * 4), '媒体缓存名称应有完整一行的宽度')
             assert.equal(await page.getByText('播放速度', { exact: true }).count(), 0, '设置页不应恢复播放速度入口')
-          } else {
+          } else if (section === 'history') {
             assert.ok((await page.locator('.android-history-copy small').first().textContent()).includes('第2集'), '历史集数显示应与选集一致')
             assert.ok(await page.locator('.android-history-copy').first().evaluate((element) => element.clientWidth >= parseFloat(getComputedStyle(element.querySelector('strong')).fontSize) * 5), '放大字体后历史标题不应被动作按钮挤到仅两个字宽')
+          } else if (section === 'search') {
+            const field = await keyword.evaluate(input => {
+              const style = getComputedStyle(input)
+              const canvas = document.createElement('canvas').getContext('2d')
+              canvas.font = `${style.fontSize} ${style.fontFamily}`
+              return {
+                available: input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+                required: canvas.measureText(input.value).width,
+              }
+            })
+            assert.ok(field.available >= field.required, `搜索框 ${theme}/${width}px 的可用文本宽度 ${field.available}px，小于五字关键词的 ${field.required}px`)
+            console.log(`搜索框 ${theme}/${width}px：可用宽度 ${field.available}px，五字关键词 ${field.required}px`)
+            const clear = page.getByRole('button', { name: '清空搜索关键词' })
+            const scopes = await page.getByRole('group', { name: '搜索范围' }).getByRole('button').all()
+            await assertTouchTargets([clear, page.getByRole('button', { name: '搜索来源' }), ...scopes], width)
+            for (const scope of scopes) {
+              assert.ok(await scope.evaluate(node => {
+                const range = document.createRange()
+                range.selectNodeContents(node)
+                const box = node.getBoundingClientRect()
+                return [...range.getClientRects()].every(rect => rect.left >= box.left && rect.right <= box.right)
+              }), '搜索范围名称应完整显示')
+            }
+            await clear.click()
+            assert.equal(await keyword.inputValue(), '')
+            await keyword.fill('夏目友人帐')
+            await page.setViewportSize({ width, height: 392 })
+            assert.equal(await page.locator('.android-nav').isVisible(), false, '短视窗编辑时底部导航不得遮挡输入')
+            await page.setViewportSize({ width, height: 844 })
+            assert.equal(await page.locator('.android-nav').isVisible(), true, '恢复视窗后底部导航应重新显示')
+          } else {
+            const type = page.getByLabel('反馈类型')
+            const description = page.getByLabel('问题或建议')
+            await assertTouchTargets([type, description, page.getByRole('button', { name: '复制反馈' }), page.getByRole('button', { name: '分享反馈' })], width)
+            await type.selectOption('功能建议')
+            await description.fill('切换线路后保留选集位置。')
+            await page.getByRole('button', { name: '复制反馈' }).click()
+            await page.getByRole('status').filter({ hasText: /反馈已复制|请选中下方反馈文本并复制/ }).waitFor()
           }
           await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
           const covered = await page.evaluate(() => {
@@ -311,7 +372,11 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
             return [...document.querySelectorAll('.android-page-section button')].filter((button) => { const rect = button.getBoundingClientRect(); return button.checkVisibility() && rect.height > 0 && rect.top < innerHeight && rect.bottom > navTop + 1 }).map(button => ({ text: button.textContent, bottom: button.getBoundingClientRect().bottom, navTop, scroll: scrollY, height: document.documentElement.scrollHeight }))
           })
           assert.equal(covered.length, 0, `${section}/${theme}/${width} 页面末尾的操作不得被底部导航遮住：${JSON.stringify(covered)}`)
-          await page.evaluate(() => window.scrollTo(0, 0))
+          if (section === 'feedback') {
+            await page.locator('.android-feedback').evaluate(node => node.scrollIntoView({ block: 'center' }))
+          } else {
+            await page.evaluate(() => window.scrollTo(0, 0))
+          }
           if (section === 'history') await page.waitForFunction(() => [...document.querySelectorAll('.android-history-list img')].filter((image) => image.getBoundingClientRect().top < innerHeight).every((image) => image.complete && image.naturalWidth > 0))
           await page.screenshot({ path: path.join(output, `${section}-${theme}-${width}-font2.png`) })
         }
@@ -322,6 +387,19 @@ test('非首页分区与首页同一套视觉语言，且深/浅主题都不溢�
     await new Promise((resolve) => server.close(resolve))
   }
 })
+
+async function assertTouchTargets(controls, viewportWidth) {
+  for (const control of controls) {
+    await control.scrollIntoViewIfNeeded()
+    const bounds = await control.boundingBox()
+    assert.ok(bounds.width >= 44 && bounds.height >= 44, `${await control.evaluate(node => node.id || node.getAttribute('aria-label') || node.textContent)} 的触控区只有 ${bounds.width} × ${bounds.height}px`)
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewportWidth, '控件不得超出屏幕')
+    assert.ok(await control.evaluate(node => {
+      const rect = node.getBoundingClientRect()
+      return node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+    }), '控件中心不得被其他元素遮挡')
+  }
+}
 
 /** 相对亮度对比度：与文档评审使用的口径一致（>=4.5 视为正文达标）。 */
 function contrast(foreground, background) {

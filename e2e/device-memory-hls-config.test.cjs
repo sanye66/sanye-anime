@@ -38,15 +38,15 @@ test('详情页把受限设备内存档位应用到真实 HLS 会话与分片缓
     }))
 
     await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent('https://memory.example.test/stream.m3u8')}`)
-    await page.waitForFunction(() => {
+    await page.waitForFunction(() => performance.getEntriesByType('resource')
+      .some(entry => /\/artplayer(?:\.js|-.*\.js)/.test(entry.name)))
+    await page.evaluate(async () => {
       const resource = performance.getEntriesByType('resource').find(entry => /\/artplayer(?:\.js|-.*\.js)/.test(entry.name))
-      return Boolean(resource)
+      const { default: Artplayer } = await import(resource.name)
+      window.__getTestHls = () => Artplayer.instances[0]?.hls
     })
-    const actual = await page.evaluate(async () => {
-      const artModule = performance.getEntriesByType('resource').find(entry => /\/artplayer(?:\.js|-.*\.js)/.test(entry.name))
-      const { default: Artplayer } = await import(artModule.name)
-      const player = Artplayer.instances[0]
-      const hls = player?.hls
+    const session = await page.waitForFunction(() => {
+      const hls = window.__getTestHls()
       return hls ? {
         deviceMemory: navigator.deviceMemory,
         maxBufferSize: hls.config.maxBufferSize,
@@ -56,8 +56,9 @@ test('详情页把受限设备内存档位应用到真实 HLS 会话与分片缓
         capLevelOnFPSDrop: hls.config.capLevelOnFPSDrop,
         cacheBudgetBytes: hls.config.fLoader.cacheBudgetBytes,
         cacheStats: hls.config.fLoader.cacheStats(),
-      } : null
+      } : false
     })
+    const actual = await session.jsonValue()
 
     assert.ok(actual, '详情页应创建真实 HLS 会话')
     assert.equal(actual.deviceMemory, 2)

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { animeCatalog, animeCatalogMap, compareAnimeCatalogOrder } from '@/data/animeCatalog'
 import { popularDisplayCatalog } from '@/data/displayCatalog'
@@ -50,6 +50,21 @@ const localPopular = animeCatalog
 const displayHighlights = popularDisplayCatalog.slice(0, 8)
 
 const feed = useHomeFeed()
+const retryingFeed = ref(false)
+const feedRetryButton = ref<HTMLButtonElement>()
+const recentHeading = ref<HTMLHeadingElement>()
+
+async function retryFeed() {
+  if (retryingFeed.value) return
+  retryingFeed.value = true
+  await feed.retry()
+  const restoreFocus = !feed.error.value && document.activeElement === feedRetryButton.value
+  retryingFeed.value = false
+  if (restoreFocus) {
+    await nextTick()
+    recentHeading.value?.focus({ preventScroll: true })
+  }
+}
 
 /** 将最近导入并入最近更新，导入作品优先展示，并按 slug 去重。 */
 const recentAnime = computed<ShelfCard[]>(() => {
@@ -88,12 +103,17 @@ const popularAnime = computed<ShelfCard[]>(() =>
 
 const collectedAnime = ref<string[]>([])
 const collectionError = ref('')
-const collectionPending = ref(false)
+const pendingCollectionTargets = ref(new Map<string, boolean>())
+const savedDuringCollectionLoad = new Set<string>()
 const continueWatching = ref<ContinueWatchingItem[]>([])
 onMounted(async () => {
   void loadContinueWatching()
   if (!desktopMode) return
-  try { collectedAnime.value = (await favoriteApi.list(1, 50)).items.map(item => String(item.anime.id)) }
+  try {
+    const saved = (await favoriteApi.list(1, 50)).items.map(item => String(item.anime.id))
+    collectedAnime.value = [...saved.filter(id => !savedDuringCollectionLoad.has(id)),
+      ...collectedAnime.value.filter(id => savedDuringCollectionLoad.has(id))]
+  }
   catch { collectionError.value = '收藏状态加载失败' }
 })
 
@@ -117,38 +137,33 @@ let heroPointer: { id: number; x: number; y: number } | undefined
 let suppressHeroClick = false
 const currentHero = computed(() => heroSlides[currentHeroIndex.value])
 const currentHeroCover = computed(() => animeCatalogMap[currentHero.value.slug]?.cover ?? placeholderCover)
-/** 切换首页卡片的本地收藏展示状态。 */
-async function toggleCollection(title: string) {
+/** Windows 本地版按作品提交收藏，等待期间保留即时反馈。 */
+async function toggleCollection(item: ShelfCard) {
   if (desktopMode) {
-    if (collectionPending.value) return
-    const item = [...recentAnime.value, ...popularAnime.value].find(item => item.title === title)
-    if (!item) return
-    collectionPending.value = true
+    if (pendingCollectionTargets.value.has(item.slug)) return
+    const target = !isCollected(item)
+    pendingCollectionTargets.value.set(item.slug, target)
     collectionError.value = ''
     try {
-      if (collectedAnime.value.includes(item.slug)) {
-        await favoriteApi.remove(item.slug)
-        collectedAnime.value = collectedAnime.value.filter(id => id !== item.slug)
-      } else {
-        await favoriteApi.add(item.slug)
-        collectedAnime.value = [...collectedAnime.value, item.slug]
-      }
+      if (target) await favoriteApi.add(item.slug)
+      else await favoriteApi.remove(item.slug)
+      savedDuringCollectionLoad.add(item.slug)
+      collectedAnime.value = target
+        ? [...collectedAnime.value.filter(id => id !== item.slug), item.slug]
+        : collectedAnime.value.filter(id => id !== item.slug)
     } catch { collectionError.value = '收藏操作失败，请重试' }
-    finally { collectionPending.value = false }
+    finally { pendingCollectionTargets.value.delete(item.slug) }
     return
   }
-  collectedAnime.value = collectedAnime.value.includes(title)
-    ? collectedAnime.value.filter((item) => item !== title)
-    : [...collectedAnime.value, title]
+  collectedAnime.value = collectedAnime.value.includes(item.title)
+    ? collectedAnime.value.filter(title => title !== item.title)
+    : [...collectedAnime.value, item.title]
 }
 
 /** 判断首页卡片是否已被本地标记收藏。 */
-function isCollected(title: string) {
-  if (desktopMode) {
-    const item = [...recentAnime.value, ...popularAnime.value].find(item => item.title === title)
-    return !!item && collectedAnime.value.includes(item.slug)
-  }
-  return collectedAnime.value.includes(title)
+function isCollected(item: ShelfCard) {
+  if (!desktopMode) return collectedAnime.value.includes(item.title)
+  return pendingCollectionTargets.value.get(item.slug) ?? collectedAnime.value.includes(item.slug)
 }
 
 /** 将轮播索引限制在合法范围并切换当前精选。 */
@@ -274,9 +289,20 @@ function handleHeroClick(event: MouseEvent) {
       </RouterLink>
     </nav>
 
-    <section class="home-section anime-shelf-section recent-section" :aria-busy="feed.loading.value"><div class="section-heading"><div><span class="eyebrow">刚刚抵达片库</span><h2>最近更新</h2></div><span class="section-hint">按更新时间排序</span></div><div v-if="feed.error.value" class="feed-error"><span>远端内容暂不可用，正在显示随包片库。</span><button type="button" class="text-button" @click="feed.retry()">重试</button></div><div class="anime-shelf-grid"><article v-for="anime in recentAnime" :key="anime.title" class="anime-cover-card" :class="`cover-${anime.tone}`"><RouterLink class="anime-cover-link" :to="`/anime/${anime.slug}`" :aria-label="`查看 ${anime.title} 详情`"><img :src="anime.cover" :data-bundled-cover="bundledCover(anime.title)" :alt="`${anime.title} 动漫封面`" loading="lazy" decoding="async" @error="handleCoverFallback" /><span class="cover-shade"></span><span class="cover-episode">{{ anime.episode }}</span><span class="cover-play" aria-hidden="true">查看</span></RouterLink><div class="anime-cover-info"><div><strong>{{ anime.title }}</strong><span>{{ anime.meta }}</span></div><button class="cover-collect" type="button" :aria-label="isCollected(anime.title) ? `取消收藏 ${anime.title}` : `收藏 ${anime.title}`" :aria-pressed="isCollected(anime.title)" @click="toggleCollection(anime.title)">{{ isCollected(anime.title) ? '已收藏' : '收藏' }}</button></div></article></div></section>
+    <section class="home-section anime-shelf-section recent-section" :aria-busy="feed.loading.value && !retryingFeed">
+      <div class="section-heading">
+        <div><span class="eyebrow">刚刚抵达片库</span><h2 ref="recentHeading" tabindex="-1">最近更新</h2></div>
+        <span class="section-hint">按更新时间排序</span>
+      </div>
+      <div v-if="feed.error.value || retryingFeed" class="feed-error feed-retry">
+        <span role="status">{{ retryingFeed ? '正在重新连接，仍可浏览当前片库。' : '远端内容暂不可用，仍可浏览当前片库。' }}</span>
+        <button ref="feedRetryButton" type="button" class="text-button" :aria-disabled="retryingFeed || undefined" @click="retryFeed">
+          {{ retryingFeed ? '重试中…' : '重试' }}
+        </button>
+      </div>
+      <div class="anime-shelf-grid"><article v-for="anime in recentAnime" :key="anime.title" class="anime-cover-card" :class="`cover-${anime.tone}`"><RouterLink class="anime-cover-link" :to="`/anime/${anime.slug}`" :aria-label="`查看 ${anime.title} 详情`"><img :src="anime.cover" :data-bundled-cover="bundledCover(anime.title)" :alt="`${anime.title} 动漫封面`" loading="lazy" decoding="async" @error="handleCoverFallback" /><span class="cover-shade"></span><span class="cover-episode">{{ anime.episode }}</span><span class="cover-play" aria-hidden="true">查看</span></RouterLink><div class="anime-cover-info"><div><strong>{{ anime.title }}</strong><span>{{ anime.meta }}</span></div><button class="cover-collect" type="button" :aria-label="isCollected(anime) ? `取消收藏 ${anime.title}` : `收藏 ${anime.title}`" :aria-pressed="isCollected(anime)" :aria-disabled="pendingCollectionTargets.has(anime.slug) || undefined" @click="toggleCollection(anime)">{{ isCollected(anime) ? '已收藏' : '收藏' }}</button></div></article></div></section>
 
-    <section id="home-popular" class="home-section anime-shelf-section popular-section" tabindex="-1" aria-labelledby="home-popular-title" :aria-busy="feed.loading.value"><div class="section-heading"><h2 id="home-popular-title">热门动漫</h2><span class="section-hint">按本周热度排序</span></div><div class="anime-shelf-grid"><article v-for="anime in popularAnime" :key="anime.slug" class="anime-cover-card" :class="`cover-${anime.tone}`"><RouterLink class="anime-cover-link" :to="`/anime/${anime.slug}`" :aria-label="`查看 ${anime.title} 详情`"><img :src="anime.cover" :data-bundled-cover="bundledCover(anime.title)" :alt="`${anime.title} 动漫封面`" loading="lazy" decoding="async" @error="handleCoverFallback" /><span class="cover-shade"></span><span class="cover-popular">{{ anime.tag }}</span><span class="cover-play" aria-hidden="true">查看</span></RouterLink><div class="anime-cover-info"><div><strong>{{ anime.title }}</strong><span>{{ anime.meta }}</span></div><button class="cover-collect" type="button" :aria-label="isCollected(anime.title) ? `取消收藏 ${anime.title}` : `收藏 ${anime.title}`" :aria-pressed="isCollected(anime.title)" @click="toggleCollection(anime.title)">{{ isCollected(anime.title) ? '已收藏' : '收藏' }}</button></div></article></div></section>
+    <section id="home-popular" class="home-section anime-shelf-section popular-section" tabindex="-1" aria-labelledby="home-popular-title" :aria-busy="feed.loading.value"><div class="section-heading"><h2 id="home-popular-title">热门动漫</h2><span class="section-hint">按本周热度排序</span></div><div class="anime-shelf-grid"><article v-for="anime in popularAnime" :key="anime.slug" class="anime-cover-card" :class="`cover-${anime.tone}`"><RouterLink class="anime-cover-link" :to="`/anime/${anime.slug}`" :aria-label="`查看 ${anime.title} 详情`"><img :src="anime.cover" :data-bundled-cover="bundledCover(anime.title)" :alt="`${anime.title} 动漫封面`" loading="lazy" decoding="async" @error="handleCoverFallback" /><span class="cover-shade"></span><span class="cover-popular">{{ anime.tag }}</span><span class="cover-play" aria-hidden="true">查看</span></RouterLink><div class="anime-cover-info"><div><strong>{{ anime.title }}</strong><span>{{ anime.meta }}</span></div><button class="cover-collect" type="button" :aria-label="isCollected(anime) ? `取消收藏 ${anime.title}` : `收藏 ${anime.title}`" :aria-pressed="isCollected(anime)" :aria-disabled="pendingCollectionTargets.has(anime.slug) || undefined" @click="toggleCollection(anime)">{{ isCollected(anime) ? '已收藏' : '收藏' }}</button></div></article></div></section>
 
     <section v-if="!desktopMode" class="ai-feature-strip"><div class="ai-feature-icon" aria-hidden="true">✦</div><div><h3>让 AI 帮你找相似作品</h3><p>试试「想看一部有夏天、流星和一点点遗憾的故事」。</p></div><RouterLink class="strip-action" to="/ai">开始对话</RouterLink></section>
 
@@ -447,6 +473,12 @@ function handleHeroClick(event: MouseEvent) {
   .home-page .feature-stage .hero-copy-slide { padding-block: 12px; }
   .home-page .feature-stage .hero-copy-slide p { margin: 6px 0 10px; }
   .feature-controls { padding-block: 2px; }
+}
+
+@media (max-width: 360px) and (max-height: 700px) {
+  .home-page .feature-stage {
+    grid-template-areas: "art" "controls" "copy";
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

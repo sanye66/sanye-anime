@@ -1,0 +1,10 @@
+apiVersion: 1
+
+datasources:
+  - name: sanye_prometheus
+    uid: sanye-prometheus
+    type: prometheus
+    access: proxy
+    url: http://sanye_prometheus:9090
+    isDefault: true
+    editable: false

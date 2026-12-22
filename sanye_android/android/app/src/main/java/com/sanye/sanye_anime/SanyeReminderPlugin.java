@@ -41,9 +41,8 @@ public class SanyeReminderPlugin extends Plugin {
             String id = call.getString("id", "").trim();
             String title = call.getString("title", "").trim();
             String body = call.getString("body", "").trim();
-            Double value = call.getDouble("triggerAt");
             long now = System.currentTimeMillis();
-            long triggerAt = value == null ? 0 : value.longValue();
+            long triggerAt = reminderTimestamp(call.getData().opt("triggerAt"));
             if (!validReminder(id, title, body, triggerAt, now)) throw new IllegalArgumentException("提醒参数或时间无效");
             SharedPreferences preferences = getContext().getSharedPreferences(SanyeReminderReceiver.PREFS, Context.MODE_PRIVATE);
             String previous = preferences.getString(SanyeReminderReceiver.ITEMS, "[]");
@@ -84,6 +83,13 @@ public class SanyeReminderPlugin extends Plugin {
             }
             call.resolve();
         } catch (Exception failure) { call.reject(failure.getMessage(), "E_REMINDER", failure); }
+    }
+
+    static long reminderTimestamp(Object value) {
+        if (!(value instanceof Number number)) return 0;
+        double milliseconds = number.doubleValue();
+        if (!Double.isFinite(milliseconds) || milliseconds != Math.rint(milliseconds)) return 0;
+        return number.longValue();
     }
 
     static boolean validReminder(String id, String title, String body, long triggerAt, long now) {

@@ -52,6 +52,8 @@ public class FileController {
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_TYPE, stored.contentType())
                 .header(HttpHeaders.CONTENT_DISPOSITION, stored.contentDisposition())
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'")
                 .body(stored.bytes());
     }
 

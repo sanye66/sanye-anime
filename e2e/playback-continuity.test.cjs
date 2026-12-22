@@ -244,6 +244,7 @@ test('片库归零同步服务端继续观看，加载阶段的零值不覆盖�
   try {
     const page = await browser.newPage()
     let serverPosition = 180
+    let revision = 1
     const puts = []
     await page.route('**/api/v1/**', route => {
       if (route.request().url().includes('/continue-watching')) {
@@ -251,9 +252,10 @@ test('片库归零同步服务端继续观看，加载阶段的零值不覆盖�
           const value = route.request().postDataJSON()
           puts.push(value.positionSeconds)
           serverPosition = value.positionSeconds
-          return route.fulfill({ json: { code: 0, data: value } })
+          return route.fulfill({ json: { code: 0, data: { ...value, revision: ++revision } } })
         }
-        return route.fulfill({ json: { code: 0, data: [{ animeId: 133, episodeId: 101, positionSeconds: serverPosition, durationSeconds: 1200, completed: false }] } })
+        const item = { animeId: 133, episodeId: 101, positionSeconds: serverPosition, durationSeconds: 1200, completed: false, revision }
+        return route.fulfill({ json: { code: 0, data: new URL(route.request().url()).pathname.endsWith('/133/101') ? item : [item] } })
       }
       return route.fulfill({ json: { code: 0, data: { items: [], total: 0 } } })
     })
@@ -270,15 +272,16 @@ test('片库归零同步服务端继续观看，加载阶段的零值不覆盖�
       video.dispatchEvent(new Event('loadeddata'))
       video.dispatchEvent(new Event('pause'))
     })
-    await page.waitForTimeout(100)
+    await page.waitForFunction(() => document.querySelector('video').currentTime === 180)
     assert.equal(puts.length, 0)
+    const saved = page.waitForResponse(response => response.request().method() === 'PUT'
+      && response.url().endsWith('/continue-watching/133/101') && response.ok())
     await page.locator('video').evaluate(video => {
-      window.__position = 180
-      video.dispatchEvent(new Event('timeupdate'))
       window.__position = 0
       video.dispatchEvent(new Event('seeked'))
       video.dispatchEvent(new Event('pause'))
     })
+    await saved
     await page.waitForFunction(() => JSON.parse(localStorage.getItem('sanye:player:progress:133:101') || 'null') === null)
     await page.goto(`${origin}/mine`)
     await page.locator('.mine-continue-card').first().waitFor()

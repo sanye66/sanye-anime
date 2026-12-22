@@ -4,4 +4,26 @@
     <string name="title_activity_main">三叶动漫</string>
     <string name="package_name">com.sanye.sanye_anime</string>
     <string name="custom_url_scheme">com.sanye.sanye_anime</string>
+
+    <!-- 原生播放器与应用界面使用同一默认语言，跟随 Media3 更新控件状态。 -->
+    <string name="exo_controls_play_description">播放</string>
+    <string name="exo_controls_pause_description">暂停</string>
+    <string name="exo_controls_rewind_description">快退</string>
+    <string name="exo_controls_fastforward_description">快进</string>
+    <plurals name="exo_controls_rewind_by_amount_description">
+        <item quantity="other">快退 %d 秒</item>
+    </plurals>
+    <plurals name="exo_controls_fastforward_by_amount_description">
+        <item quantity="other">快进 %d 秒</item>
+    </plurals>
+    <string name="exo_controls_seek_bar_description">播放进度</string>
+    <string name="exo_controls_settings_description">播放设置</string>
+    <string name="exo_controls_playback_speed">播放速度</string>
+    <string name="exo_track_selection_title_audio">音轨</string>
+    <string name="exo_track_selection_auto">自动</string>
+    <string name="exo_track_selection_none">无</string>
+    <string name="exo_controls_show">显示播放器控件</string>
+    <string name="exo_controls_hide">隐藏播放器控件</string>
+    <string name="exo_controls_overflow_show_description">显示其他设置</string>
+    <string name="exo_controls_overflow_hide_description">隐藏其他设置</string>
 </resources>

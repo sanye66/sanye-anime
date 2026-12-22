@@ -48,6 +48,7 @@ async function installBridge(page, catalogItems = [], options = {}) {
   }
   await page.addInitScript((payload) => {
     window.__downloadItems = payload.downloadItems
+    window.__sharedFeedback = []
     const settings = { theme: 'dark', autoPlay: false, playbackRate: 1, qualityProfile: 'off', frameTarget: 'off', volume: 1 }
     const headers = methods => methods.map(name => ({ name, rtype: 'promise' }))
     window.Capacitor = {
@@ -60,10 +61,11 @@ async function installBridge(page, catalogItems = [], options = {}) {
         { name: 'SanyeReminder', methods: headers(['capabilities']) },
         { name: 'SanyeDownload', methods: headers(['list', 'resume', 'enqueue', 'cancel', 'retry', 'remove', 'play', 'recordProgress']) },
         { name: 'SanyeBackupFiles', methods: headers(['save', 'pick', 'saveCalendar']) },
+        { name: 'SanyeFeedback', methods: headers(['share']) },
         { name: 'App', methods: [{ name: 'addListener', rtype: 'callback' }] },
       ],
       nativeCallback: async (_plugin, _method, _options, _callback) => 'listener',
-      nativePromise: async (plugin, method) => {
+      nativePromise: async (plugin, method, _options) => {
         if (plugin === 'App' && method === 'addListener') return { callbackId: 'back', remove: async () => {} }
         if (plugin === 'SanyeReminder' && method === 'capabilities') return { supported: false, permission: 'unsupported' }
         if (plugin === 'SanyeCatalog') {
@@ -81,11 +83,39 @@ async function installBridge(page, catalogItems = [], options = {}) {
           return payload.backupContent ? { cancelled: false, content: payload.backupContent } : { cancelled: true }
         }
         if (plugin === 'SanyeBackupFiles') return { cancelled: true }
+        if (plugin === 'SanyeFeedback' && method === 'share') {
+          window.__sharedFeedback.push(_options.text)
+          throw new Error('模拟系统分享不可用')
+        }
         return {}
       },
     }
   }, payload)
 }
+
+test('安卓底栏可用键盘进入各页，当前页标题接收焦点', async () => {
+  const app = await serveAndroid()
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 800 } })
+    await installBridge(page)
+    await page.goto(app.origin)
+    const nav = page.getByRole('navigation', { name: '安卓功能导航' })
+    for (const [label, title] of [['片库', '番剧仓库'], ['排期', '一周排期'], ['历史', '继续观看'], ['我的', '我的空间'], ['首页', '三叶动漫']]) {
+      const button = nav.getByRole('button', { name: label, exact: true })
+      await button.focus()
+      await page.keyboard.press('Enter')
+      const heading = page.getByRole('heading', { level: 1, name: title, exact: true })
+      await heading.waitFor({ timeout: 3000 })
+      assert.equal(await heading.evaluate(node => node === document.activeElement), true, label)
+      assert.equal(await nav.locator('[aria-current="page"]').count(), 1)
+      assert.equal(await button.getAttribute('aria-current'), 'page')
+    }
+  } finally {
+    await browser.close()
+    await app.close()
+  }
+})
 
 test('安卓来源选择器把焦点限制在弹窗内，Escape 关闭后返回切换按钮', {
   timeout: 30_000,
@@ -176,15 +206,24 @@ test('安卓播放器菜单打开后聚焦首项，Tab 双向循环且 Escape �
     await menu.waitFor({ state: 'hidden' })
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-chrome-menu') === 'quality')
     assert.equal(await trigger.evaluate(node => node === document.activeElement), true)
+    assert.equal(await trigger.evaluate(node => node.matches(':focus-visible')), true)
+    const video = page.locator('.android-player video')
+    await video.dispatchEvent('pause')
+    await controls.getByRole('button', { name: '开始播放' }).waitFor()
+    await video.dispatchEvent('play')
+    await controls.getByRole('button', { name: '暂停播放' }).waitFor()
     await page.waitForTimeout(3400)
-    assert.equal(await controls.evaluate(node => node.hasAttribute('inert')), false)
+    assert.equal(await controls.evaluate(node => node.hasAttribute('inert')), false, '播放恢复后，自动隐藏不得移除当前键盘焦点')
+    assert.equal(await trigger.evaluate(node => node === document.activeElement), true)
+    await trigger.evaluate(node => node.blur())
+    await page.waitForFunction(() => document.querySelector('.android-player-controls')?.hasAttribute('inert'))
   } finally {
     await browser.close()
     await app.close()
   }
 })
 
-test('安卓我的五个业务面板提供可访问名称且没有重复 id', {
+test('安卓订阅管理按需加载，个人面板可访问且反馈失败可手动复制', {
   timeout: 30_000,
 }, async () => {
   const app = await serveAndroid()
@@ -220,8 +259,15 @@ test('安卓我的五个业务面板提供可访问名称且没有重复 id', {
         sourceBindings: [],
       }),
     })
+    const subscriptionRequests = []
+    page.on('request', request => {
+      if (/\/assets\/subscriptionManager-[^/]+\.js$/.test(new URL(request.url()).pathname)) subscriptionRequests.push(request.url())
+    })
     await page.goto(app.origin)
-    await page.getByRole('button', { name: '我的', exact: true }).click()
+    const personal = page.getByRole('button', { name: '我的', exact: true })
+    await personal.waitFor()
+    assert.equal(subscriptionRequests.length, 0, '首页不下载订阅编辑界面')
+    await personal.click()
 
     for (const [panel, details] of [
       ['订阅', null],
@@ -229,6 +275,7 @@ test('安卓我的五个业务面板提供可访问名称且没有重复 id', {
       ['缓存', null],
       ['备份', '本机备份'],
       ['诊断', '播放与搜索诊断'],
+      ['反馈', null],
     ]) {
       const tab = page.getByRole('button', { name: panel, exact: true })
       await tab.click()
@@ -250,6 +297,7 @@ test('安卓我的五个业务面板提供可访问名称且没有重复 id', {
       }
       if (panel === '订阅') {
         await page.getByRole('button', { name: '添加订阅', exact: true }).click()
+        assert.equal(subscriptionRequests.length, 1, '进入个人页后加载订阅管理')
         assert.equal(await page.getByLabel('订阅名称').evaluate(node => node === document.activeElement), true)
       } else if (panel === '备份') {
         await page.getByRole('button', { name: '选择备份', exact: true }).click()
@@ -261,6 +309,26 @@ test('安卓我的五个业务面板提供可访问名称且没有重复 id', {
         const report = page.getByRole('textbox', { name: '诊断文本' })
         await report.waitFor()
         assert.equal(await report.evaluate(node => node === document.activeElement), true)
+      } else if (panel === '反馈') {
+        const share = page.getByRole('button', { name: '分享反馈', exact: true })
+        const copy = page.getByRole('button', { name: '复制反馈', exact: true })
+        const description = page.getByLabel('问题或建议')
+        assert.equal(await share.isDisabled(), true)
+        assert.equal(await copy.isDisabled(), true)
+        await page.getByLabel('反馈类型').selectOption('功能建议')
+        await description.fill('切换线路后保留选集位置。')
+        assert.deepEqual(await page.evaluate(() => window.__sharedFeedback), [])
+        await share.click()
+        await page.getByRole('status').filter({ hasText: '无法打开分享' }).waitFor()
+        assert.deepEqual(await page.evaluate(() => window.__sharedFeedback), ['三叶动漫 · 功能建议\n\n切换线路后保留选集位置。'])
+        assert.equal(await description.inputValue(), '切换线路后保留选集位置。')
+        await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject() }, configurable: true }))
+        await copy.click()
+        const preview = page.getByRole('textbox', { name: '反馈文本' })
+        await preview.waitFor()
+        assert.equal(await preview.inputValue(), '三叶动漫 · 功能建议\n\n切换线路后保留选集位置。')
+        assert.equal(await preview.evaluate(node => node === document.activeElement), true)
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
       }
       const unnamed = await page.locator('button:visible, a[href]:visible, input:not([type="hidden"]):visible, select:visible, textarea:visible, summary:visible').evaluateAll(nodes => nodes.filter(node => {
         const labelled = node.getAttribute('aria-label') || node.getAttribute('aria-labelledby') || node.getAttribute('title')

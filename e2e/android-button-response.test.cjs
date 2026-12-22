@@ -60,7 +60,14 @@ const bridge = (delays) => {
       if (method === 'list') return { items: window.__items }
       if (method === 'listHistory') return { items: window.__history }
       if (method === 'getSettings') return { settings: Object.assign({ theme: 'dark', autoPlay: false, playbackRate: 1, qualityProfile: 'off', frameTarget: 'off' }, window.__settings) }
-      if (method === 'setSettings') { window.__settings = Object.assign({}, window.__settings, options.settings); return { settings: Object.assign({ theme: 'dark', autoPlay: false, playbackRate: 1, qualityProfile: 'off', frameTarget: 'off' }, window.__settings) } }
+      if (method === 'setSettings') {
+        if (Object.hasOwn(options.settings, 'theme') && window.__themeWrite) {
+          await window.__themeWrite
+          throw new Error('模拟主题设置保存失败')
+        }
+        window.__settings = Object.assign({}, window.__settings, options.settings)
+        return { settings: Object.assign({ theme: 'dark', autoPlay: false, backgroundPlayback: false, playbackRate: 1, qualityProfile: 'off', frameTarget: 'off' }, window.__settings) }
+      }
       if (method === 'setFavorite') {
         const target = window.__items.find((item) => item.id === options.id)
         if (target) target.favorite = options.favorite
@@ -145,8 +152,10 @@ const pressToState = async (page, locator, predicate) => {
 }
 
 test('按下即有反馈：按钮 :active 规则、去掉默认高亮与双击缩放等待', async () => {
-  const css = (await fs.readdir(path.resolve(root, 'assets'))).find((name) => name.endsWith('.css'))
-  const text = await fs.readFile(path.resolve(root, 'assets', css), 'utf8')
+  const html = await fs.readFile(path.join(root, 'index.html'), 'utf8')
+  const stylesheet = html.match(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"/)
+  assert.ok(stylesheet, '安卓入口缺少首屏样式表')
+  const text = await fs.readFile(path.resolve(root, stylesheet[1]), 'utf8')
   const activeRules = text.split('}').filter((chunk) => /:active/.test(chunk) && /button/.test(chunk.split('{')[0] || ''))
   assert.ok(activeRules.length >= 1, '构建产物里没有匹配按钮的 :active 规则，按下期间不可能有反馈')
 
@@ -228,6 +237,31 @@ test('主题切换与收藏先本地生效，不等原生写入返回', async ()
   }
 })
 
+test('独立设置接连操作时，失败项回滚且成功项保留', async () => {
+  const { context, page } = await launch()
+  try {
+    await page.getByRole('button', { name: '我的', exact: true }).click()
+    await page.waitForFunction(() => document.querySelector('.android-app')?.dataset.theme === 'dark')
+    await page.evaluate(() => { window.__themeWrite = new Promise(resolve => { window.__finishThemeWrite = resolve }) })
+    const theme = page.locator('.android-theme-toggle')
+    const background = page.getByRole('checkbox', { name: /后台播放/ })
+    await theme.click()
+    await page.waitForFunction(() => document.querySelector('.android-app')?.dataset.theme === 'light')
+    await background.focus()
+    await page.keyboard.press('Space')
+    assert.equal(await background.isChecked(), true)
+    assert.equal(await countCalls(page, 'setSettings'), 1)
+    await page.evaluate(() => window.__finishThemeWrite())
+    await page.waitForFunction(() => document.querySelector('.android-app')?.dataset.theme === 'dark')
+    await page.getByRole('status').filter({ hasText: '设置保存失败' }).waitFor()
+    assert.equal(await background.isChecked(), true)
+    await page.waitForFunction(() => window.__settings?.backgroundPlayback === true)
+    assert.deepEqual(await page.evaluate(() => window.__calls.filter(call => call.method === 'setSettings').map(call => call.options.settings)), [
+      { theme: 'light' }, { backgroundPlayback: true },
+    ])
+  } finally { await context.close() }
+})
+
 test('连点两次不会重复写原生（收藏与保存各只写一次）', async () => {
   const { context, page } = await launch({ setFavorite: 250, save: 250 })
   try {
@@ -284,6 +318,30 @@ test('旧检索在途时改关键词会取代旧检索，而不是被丢弃', as
   }
 })
 
+test('离开搜索页时取消尚未发出的自动搜索', async () => {
+  const { context, page } = await launch()
+  try {
+    await page.locator('.android-top-search').click()
+    const keyword = page.getByLabel('作品关键词')
+    await keyword.waitFor()
+    await page.clock.install()
+    await page.clock.pauseAt(new Date(Date.now() + 100))
+    await keyword.fill('离开页面的检索')
+    await page.getByRole('button', { name: '首页', exact: true }).click()
+    await keyword.waitFor({ state: 'detached' })
+    await page.clock.runFor(400)
+    assert.equal(await countCalls(page, 'search'), 0, '切回首页后不得发起旧搜索')
+
+    await page.locator('.android-top-search').click()
+    await keyword.fill('再次打开的检索')
+    await page.clock.runFor(400)
+    await page.waitForFunction(() => window.__calls.some(entry => entry.method === 'search'))
+    assert.deepEqual(await page.evaluate(() => window.__calls.filter(entry => entry.method === 'search').map(entry => entry.options.keyword)), ['再次打开的检索'])
+  } finally {
+    await context.close()
+  }
+})
+
 test('清除观看历史用应用内两步确认，不再弹原生对话框', async () => {
   const history = [{ mediaUrl: 'https://example.org/a.mp4', title: '样例甲', episodeId: 'direct', episodeTitle: '直链媒体', lineId: 'main', positionSeconds: 30, durationSeconds: 120, completed: false, updatedAt: Date.now() }]
   const { context, page } = await launch({}, history)
@@ -292,9 +350,20 @@ test('清除观看历史用应用内两步确认，不再弹原生对话框', as
     const clear = page.locator('.android-history-clear')
     await clear.waitFor()
     assert.equal((await clear.textContent()).trim(), '清除观看历史')
+    await clear.focus()
+    await page.keyboard.down('Enter')
+    try {
+      await page.keyboard.down('Enter')
+      assert.equal(await countCalls(page, 'clearHistory'), 0, '按住一次 Enter 的自动重复不得确认清除')
+    } finally {
+      await page.keyboard.up('Enter')
+    }
+    await page.keyboard.press('Escape')
+    assert.equal((await clear.textContent()).trim(), '清除观看历史', 'Escape 应取消确认')
     await clear.click()
     await page.waitForTimeout(120)
     assert.match((await clear.textContent()).trim(), /再点一次确认清除/, '第一次点击应进入应用内确认态')
+    assert.equal(await page.getByRole('status').filter({ hasText: '3 秒内再次确认' }).count(), 1)
     assert.equal(await countCalls(page, 'clearHistory'), 0, '第一次点击不应写原生')
     await page.waitForTimeout(3200)
     assert.equal((await clear.textContent()).trim(), '清除观看历史', '3 秒不确认应自动复位')

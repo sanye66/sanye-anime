@@ -57,8 +57,9 @@ const validSample = (sample: PlaybackSample) => sample && typeof sample.started 
   && Number.isFinite(sample.at) && sample.at > 0 && sample.at <= Date.now()
   && ['firstFrameMs', 'watchedSeconds', 'stallSeconds'].every(key => Number.isFinite(sample[key as keyof PlaybackSample])
     && Number(sample[key as keyof PlaybackSample]) >= 0 && Number(sample[key as keyof PlaybackSample]) <= 86400_000)
-export function healthKey(url: string, context?: { content: string; sourceIndex?: number }) {
-  return fingerprint(`${context?.content || 'builtin'}\u0000${context?.sourceIndex ?? ''}\u0000${sourceHost(url)}`)
+export function healthKey(url: string, context?: { content: string; sourceIndex?: number }, lineId = '') {
+  const source = `${context?.content || 'builtin'}\u0000${context?.sourceIndex ?? ''}\u0000${sourceHost(url)}`
+  return fingerprint(lineId ? `${source}\u0000${lineId}` : source)
 }
 try {
   const saved: unknown = JSON.parse(localStorage.getItem(storageKey) || '[]')
@@ -71,8 +72,8 @@ try {
 
 export function recordPlaybackSample(key: string, sample: Omit<PlaybackSample, 'at'>) {
   if (!validKey(key) || !validSample({ ...sample, at: Date.now() })) return
-  // 用户在起播前离开、或只打开几秒，不作为来源质量样本。
-  if (!sample.failed && (!sample.started || sample.watchedSeconds < 10)) return
+  // 起播后严重卡顿导致用户很快换线，也应计入线路质量。
+  if (!sample.failed && (!sample.started || (sample.watchedSeconds < 10 && sample.stallSeconds < 4))) return
   const samples = histories.get(key) || []
   histories.delete(key)
   histories.set(key, [...samples, { ...sample, at: Date.now() }].slice(-30))

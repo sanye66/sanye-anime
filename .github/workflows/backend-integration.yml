@@ -1,6 +1,9 @@
 name: backend-integration
 
 on:
+  push:
+    branches: ["feature-*", "dev", "test", "release"]
+  pull_request:
   workflow_dispatch:
     inputs:
       run_live:
@@ -25,10 +28,10 @@ jobs:
         image: postgres:18.4
         env:
           POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
+          POSTGRES_PASSWORD: sanye_ci_test_only
           POSTGRES_DB: sanye_favorite_test
         ports:
-          - 5432:5432
+          - 5432/tcp
         options: >-
           --health-cmd "pg_isready -U postgres -d sanye_favorite_test"
           --health-interval 5s
@@ -45,12 +48,32 @@ jobs:
         run: bash sanye_deploy/setup-ci-maven.sh
       - name: 收藏与进度并发回归
         env:
-          SANYE_FAVORITE_TEST_DB_URL: jdbc:postgresql://localhost:5432/sanye_favorite_test
+          SANYE_FAVORITE_TEST_DB_URL: jdbc:postgresql://127.0.0.1:${{ job.services.postgres.ports[5432] }}/sanye_favorite_test
+          SANYE_FAVORITE_TEST_DB_PASSWORD: sanye_ci_test_only
         run: mvn -B -f sanye_server/pom.xml -pl sanye-server-favorite -am test
+      - name: 校验真实数据库回归报告
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          reports = Path("sanye_server/sanye-server-favorite/target/surefire-reports")
+          suite = ET.parse(reports / "TEST-com.sanye.anime.sanye_favorite.ContinueWatchingRevisionDatabaseTest.xml").getroot()
+          if int(suite.attrib["tests"]) == 0 or any(int(suite.attrib[key]) for key in ("skipped", "errors", "failures")):
+              raise SystemExit("PostgreSQL 回归必须执行且全部通过")
+          print(f"PostgreSQL 回归通过：{suite.attrib['tests']} 个用例")
+          PY
+      - name: 保留 PostgreSQL 回归报告
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: sanye_postgres-tests-${{ github.sha }}
+          if-no-files-found: warn
+          path: sanye_server/sanye-server-favorite/target/surefire-reports/TEST-com.sanye.anime.sanye_favorite.ContinueWatchingRevisionDatabaseTest.xml
 
   live:
     name: 真实来源专项
-    if: ${{ inputs.run_live == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

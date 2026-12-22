@@ -3,6 +3,7 @@ import { parseEnv } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compose, services, sha256 } from './prepare.mjs';
+import { requireImageScans } from './scan-images.mjs';
 
 export function validateConfig(name, text, namespace) {
   const env = parseEnv(text);
@@ -28,13 +29,15 @@ export function bindConfig(releasePath, planPath) {
   const releaseBytes = readFileSync(releasePath);
   const manifest = JSON.parse(releaseBytes);
   if (!manifest.published) throw new Error('Published release required');
-  compose(manifest);
+  requireImageScans(root, manifest);
   const plan = JSON.parse(readFileSync(planPath));
   for (const key of ['owner', 'target', 'configVersion', 'namespace', 'rollbackManifest', 'backupEvidence', 'migrationReview']) if (typeof plan[key] !== 'string' || !plan[key].trim()) throw new Error(`Deployment plan required: ${key}`);
-  const rollbackBytes = readFileSync(resolve(dirname(planPath), plan.rollbackManifest));
+  const rollbackPath = resolve(dirname(planPath), plan.rollbackManifest);
+  const rollbackBytes = readFileSync(rollbackPath);
   const rollback = JSON.parse(rollbackBytes);
-  if (!rollback.published || rollback.commit === manifest.commit) throw new Error('Distinct published rollback release required');
-  compose(rollback);
+  if (!rollback.published || rollback.deployable === false || rollback.commit === manifest.commit) throw new Error('Distinct published rollback release required');
+  if (rollback.deployable === true) requireImageScans(dirname(rollbackPath), rollback);
+  else compose(rollback);
   const evidence = {};
   for (const key of ['backupEvidence', 'migrationReview']) {
     const bytes = readFileSync(resolve(dirname(planPath), plan[key]));

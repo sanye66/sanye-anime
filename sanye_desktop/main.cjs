@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, dialog, session, shell, ipcMain, Notification } = require('electron')
+const { app, BrowserWindow, Tray, Menu, dialog, session, shell, ipcMain, Notification, protocol, net } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { LocalRuntime } = require('./runtime.cjs')
@@ -9,9 +9,11 @@ const dlna = require('./dlna.cjs')
 const { openExternalMedia } = require('./externalPlayback.cjs')
 const { createReminderScheduler } = require('./reminders.cjs')
 const { createMediaHeaderStore, injectHeaders } = require('./mediaHeaders.cjs')
+const { desktopOrigin, isDesktopUrl, registerDesktopScheme, registerDesktopProtocol, migrateDesktopStorage } = require('./desktopOrigin.cjs')
 
 let runtime, window, tray, quitting = false, starting = Promise.resolve()
-let trayHidden = false, root
+let trayHidden = false, root, withMigrationPage
+registerDesktopScheme(protocol)
 
 // Whatever fails, the app must leave a record instead of disappearing without
 // one; the file is the same one the failure dialog points at.
@@ -85,21 +87,21 @@ async function reportStartupFailure(error) {
 }
 
 async function bootRuntime() {
-  runtime = new LocalRuntime(root, path.join(app.getPath('userData'), 'local-services'),
-    publishStartupStatus,
-    error => { void dialog.showMessageBox({
-      type: 'error', noLink: true, title: '三叶动漫', message: '本地服务已停止', detail: error.message,
-    }).then(() => app.quit()) })
   try {
-    const origin = await runtime.start()
+    await migrateDesktopStorage({ protocol, fetch: net.fetch, BrowserWindow, dataDirectory: app.getPath('userData'), withMigrationPage })
     if (quitting) return
-    await session.defaultSession.cookies.set({ url: origin, name: 'sanyeDesktop', value: runtime.cookie, httpOnly: true, sameSite: 'strict', path: '/' })
+    runtime = new LocalRuntime(root, path.join(app.getPath('userData'), 'local-services'),
+      publishStartupStatus,
+      error => { void dialog.showMessageBox({
+        type: 'error', noLink: true, title: '三叶动漫', message: '本地服务已停止', detail: error.message,
+      }).then(() => app.quit()) })
+    await runtime.start()
     if (quitting) return
-    await window.loadURL(origin)
+    await window.loadURL(desktopOrigin)
     window.setTitle('三叶动漫')
   } catch (error) {
     // Cleanup must not replace the startup error the user needs to report.
-    try { await runtime.stop() } catch {}
+    try { await runtime?.stop() } catch {}
     runtime = null
     if (!quitting) throw error
   }
@@ -143,6 +145,7 @@ function showWindow() {
   window.focus()
 }
 const dataArgument = process.argv.find(value => value.startsWith('--sanye-data-dir='))
+const backgroundReview = Boolean(dataArgument && process.argv.includes('--sanye-background-review'))
 if (dataArgument) {
   const data = dataArgument.slice('--sanye-data-dir='.length)
   if (!path.isAbsolute(data)) throw new Error('Desktop data directory must be absolute')
@@ -161,7 +164,8 @@ else {
   app.on('second-instance', showWindow)
   app.on('activate', showWindow)
   app.whenReady().then(async () => {
-    window = new BrowserWindow({ width: 1280, height: 840, minWidth: 800, minHeight: 600, backgroundColor: '#17191d',
+    withMigrationPage = registerDesktopProtocol(protocol, net.fetch, () => runtime)
+    window = new BrowserWindow({ show: !backgroundReview, width: 1280, height: 840, minWidth: 800, minHeight: 600, backgroundColor: '#17191d',
       icon: path.join(__dirname, 'assets', 'icon.ico'),
       webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: true,
         preload: path.join(__dirname, 'preload.cjs') } })
@@ -198,7 +202,7 @@ else {
     startProgressCompanion(app)
     const reminders = createReminderScheduler(path.join(app.getPath('userData'), 'local-reminders.json'), Notification)
     const trusted = event => {
-      try { return !!runtime?.origin && new URL(event.senderFrame.url).origin === new URL(runtime.origin).origin }
+      try { return event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame && isDesktopUrl(event.senderFrame.url) }
       catch { return false }
     }
     ipcMain.handle('sanye:dlna:discover', event => {
@@ -245,7 +249,7 @@ else {
       return { action: 'deny' }
     })
     window.webContents.on('will-navigate', (event, url) => {
-      if (!runtime?.origin || new URL(url).origin !== runtime.origin) event.preventDefault()
+      if (!isDesktopUrl(url)) event.preventDefault()
     })
     updateRuntime()
   })

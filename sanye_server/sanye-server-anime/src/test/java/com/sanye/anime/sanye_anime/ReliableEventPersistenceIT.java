@@ -51,13 +51,14 @@ class ReliableEventPersistenceIT {
     void outboxFailureRollsBackBusinessStateAndVersion() {
         var working = service(new OutboxRepository(jdbc, mapper));
         long id = working.create("rollback", "original", "TV", 2026, "fixture", "test", "update").id();
+        working.updateStatus(id, "待审核");
         var failing = service(new OutboxRepository(jdbc, mapper) {
             @Override public void append(DomainEvent event) { throw new IllegalStateException("injected outbox failure"); }
         });
         assertThrows(IllegalStateException.class, () -> failing.updateStatus(id, "已发布"));
-        assertEquals("草稿", working.get(id).status());
-        assertEquals(0L, jdbc.queryForObject("select version from sanye_anime.sanye_anime where id=?", Long.class, id));
-        assertEquals(0, jdbc.queryForObject("select count(*) from sanye_anime.sanye_event_outbox where aggregate_id=?", Integer.class, id));
+        assertEquals("待审核", working.get(id).status());
+        assertEquals(1L, jdbc.queryForObject("select version from sanye_anime.sanye_anime where id=?", Long.class, id));
+        assertEquals(1, jdbc.queryForObject("select count(*) from sanye_anime.sanye_event_outbox where aggregate_id=?", Integer.class, id));
     }
 
     @Test
@@ -66,7 +67,7 @@ class ReliableEventPersistenceIT {
         long id = working.create("concurrent", "original", "TV", 2026, "fixture", "test", "update").id();
         try (var executor = Executors.newFixedThreadPool(4)) {
             var work = java.util.stream.IntStream.range(0, 12).mapToObj(i -> (Callable<Void>) () -> {
-                working.updateStatus(id, i % 2 == 0 ? "已发布" : "已下架"); return null;
+                working.update(id, "并发编辑 " + i, null, null, null, null, null, null); return null;
             }).toList();
             for (var future : executor.invokeAll(work)) future.get();
         }
@@ -82,7 +83,7 @@ class ReliableEventPersistenceIT {
         var repository = new OutboxRepository(jdbc, mapper);
         var working = service(repository);
         long id = working.create("restart", "original", "TV", 2026, "fixture", "test", "update").id();
-        working.updateStatus(id, "已发布");
+        working.updateStatus(id, "待审核");
         var first = repository.claim(100).getFirst();
         assertEquals(List.of(), new OutboxRepository(jdbc, mapper).claim(100));
         jdbc.update("update sanye_anime.sanye_event_outbox set next_retry_at=now()-interval '1 second' where event_id=?", first.eventId());

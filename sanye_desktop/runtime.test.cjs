@@ -30,11 +30,18 @@ test('packaged processes cannot resolve developer tools or native libraries from
 
 test('desktop exposes public reading and device collections, never internal/admin endpoints', () => {
   assert.equal(routeService('/api/v1/search?keyword=x', 'GET'), 'search')
+  assert.equal(routeService('/api/v1/search/subscription?url=https%3A%2F%2Fexample.com', 'GET'), 'search')
+  for (const endpoint of ['search', 'preview', 'resolve']) {
+    const url = `/api/v1/search/subscription/${endpoint}`
+    assert.equal(routeService(url, 'POST'), 'search')
+    assert.equal(routeService(url, 'GET'), null)
+  }
+  assert.equal(routeService('/api/v1/search/subscription/unknown', 'POST'), null)
   assert.equal(routeService('/api/v1/anime/1', 'GET'), 'anime')
   assert.equal(routeService('/api/v1/users/me/favorites/1', 'POST'), 'favorite')
   for (const url of ['/api/v1/search/reindex', '/api/v1/admin/anime', '/api/v1/auth/cas/login', '/api/v1/ai/chat']) assert.equal(routeService(url, 'POST'), null)
   assert.equal(routeService('/api/v1/anime/1', 'POST'), null)
-  assert.equal(routeService('/api/v1/anime/import-url', 'POST'), 'anime')
+  assert.equal(routeService('/api/v1/anime/import-url', 'POST'), null)
 })
 
 test('postgres environment is independent from the Windows active code page', () => {

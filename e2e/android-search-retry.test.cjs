@@ -88,7 +88,7 @@ test('连点两次搜索不重复打来源、不出现搜不到', async () => {
  * 原生侧两个搜索入口都失败时返回错误，客户端据此静默重试一次、仍然失败才提示「暂不可用」。
  * 以前原生返回空列表，界面显示「没有找到匹配作品」，用户以为来源里没有这部作品。
  */
-test('来源不可用时静默重试一次并提示暂不可用，而不是显示没有找到', async () => {
+test('在线来源断开时保留随包线路，手动重试后恢复结果', async () => {
   const server = createServer(async (request, response) => {
     const target = path.resolve(root, '.' + decodeURI(request.url || '/'))
     if (target !== root && !target.startsWith(root + path.sep)) { response.writeHead(403).end(); return }
@@ -116,6 +116,10 @@ test('来源不可用时静默重试一次并提示暂不可用，而不是显�
         nativePromise: async (_, method, options) => {
           if (method === 'search') {
             window.__searchCalls += 1
+            if (window.__onlineSearch) {
+              await new Promise(resolve => { window.__finishSearch = resolve })
+              return { hits: [{ title: '恢复后的在线作品', sourceUrl: 'https://example.org/recovered', coverUrl: '', summary: '' }] }
+            }
             // 与原生新语义一致：两个入口都取不到页面时 reject，而不是 resolve({hits:[]})。
             throw new Error('来源搜索暂不可用，请检查网络或稍后重试')
           }
@@ -136,6 +140,17 @@ test('来源不可用时静默重试一次并提示暂不可用，而不是显�
     assert.equal(await page.evaluate(() => window.__searchCalls), 2, '来源不可用时应静默重试一次')
     assert.ok(await page.locator('.android-bundled-search-results li').count() >= 1, '在线来源失败不能带走站内已核验线路')
     assert.equal(await page.getByText('没有找到匹配作品').count(), 0, '来源不可用不得显示成“没有找到匹配作品”')
+    await page.evaluate(() => { window.__onlineSearch = true })
+    await page.getByRole('button', { name: '重新搜索', exact: true }).click()
+    await page.waitForFunction(() => typeof window.__finishSearch === 'function')
+    await page.getByRole('status').filter({ hasText: '站内线路已显示' }).waitFor()
+    const local = page.locator('.android-bundled-search-results button').first()
+    assert.equal(await local.isEnabled(), true)
+    await page.evaluate(() => window.__finishSearch())
+    await page.getByText('恢复后的在线作品', { exact: true }).waitFor()
+    assert.equal(await local.isEnabled(), true)
+    assert.equal(await page.evaluate(() => window.__searchCalls), 3)
+    assert.equal(await page.getByRole('button', { name: '重新搜索', exact: true }).count(), 0)
   } finally {
     await browser.close()
     await new Promise((resolve) => server.close(resolve))

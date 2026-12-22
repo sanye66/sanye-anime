@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const requiredChecks = ['文档一致性检查', '前端类型检查与构建', '后端编译与测试', '浏览器安全回归', '依赖漏洞扫描', '密钥与敏感信息扫描'];
+export const requiredChecks = ['文档一致性检查', '前端类型检查与构建', '后端编译与测试', 'PostgreSQL 并发专项', '浏览器安全回归', '依赖漏洞扫描', '密钥与敏感信息扫描'];
 export function checkProtection(protection) {
   const checks = protection.required_status_checks;
   const names = new Set([...(checks?.contexts ?? []), ...(checks?.checks ?? []).map(check => check.context)]);

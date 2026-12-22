@@ -38,6 +38,7 @@ function fixture(sources, activeSourceIndex = 0, saved) {
     require: name => name === 'vue' ? vue : name === '@capacitor/core'
       ? { Capacitor: { isNativePlatform: () => true }, registerPlugin: () => ({ async fetchSubscription() {
         if (response instanceof Error) throw response
+        if (response instanceof Promise) return { content: await response }
         return { content: response }
       } }) }
       : { http: { async post(endpoint, body) { calls.push({ endpoint, body }); return [{ title: '作品', sourceUrl: 'https://a.example.org/work' }] } } },
@@ -114,6 +115,68 @@ test('本地规则编辑校验字段、预览来源，并在身份变化时要�
   assert.equal(f.sub.exportSubscriptionContent(url), content([source('B')]))
   assert.throws(() => f.sub.updateSubscriptionContent(url, '{}'), /订阅需包含/)
   assert.match(f.sub.activeSubscriptionContent(), /"name":"B"/)
+})
+
+test('本机规则在刷新及重载后保留，确认恢复时按身份重新匹配来源', async () => {
+  for (const preset of ['https://apps.fengctv.com.cn/', 'https://v.dm-ghg.cn/', 'kazumi']) {
+    const f = fixture([source('A')])
+    const presetUrl = preset === 'kazumi' ? f.sub.kazumiPresetUrl : preset
+    f.sub.addSitePreset(presetUrl, '本机订阅名称')
+    const original = f.sub.exportSubscriptionContent(presetUrl)
+    const rules = JSON.parse(original).exportedMediaSourceDataList.mediaSources
+    f.sub.selectSubscription(presetUrl, 0)
+    const edited = content([{ ...rules[0], arguments: { ...rules[0].arguments, note: '本机设置' } }, ...rules.slice(1)].reverse())
+    f.sub.updateSubscriptionContent(presetUrl, edited)
+    assert.equal(f.sub.activeSubscriptionSourceIndex(), rules.length - 1)
+    const saved = JSON.parse(f.storage.get('sanye:subscriptions:v1'))
+    delete saved.items.find(item => item.url === presetUrl).localEdited
+    f.storage.set('sanye:subscriptions:v1', JSON.stringify(saved))
+
+    const sub = fixture([], 0, f.storage).sub
+    assert.equal(sub.activeSubscriptionSourceIndex(), rules.length - 1)
+    assert.equal(sub.subscriptionNeedsRefresh(sub.activeSubscription()), false, '旧版本保存的预设编辑不会被自动刷新覆盖')
+    await sub.refreshSubscription(presetUrl)
+    sub.addSitePreset(presetUrl)
+    assert.equal(sub.exportSubscriptionContent(presetUrl), edited)
+    assert.equal(sub.activeSubscriptionSourceIndex(), rules.length - 1)
+    await sub.restoreSubscriptionRules(presetUrl)
+    assert.equal(sub.exportSubscriptionContent(presetUrl), original)
+    assert.equal(sub.activeSubscription().name, '本机订阅名称')
+    assert.equal(sub.activeSubscription().localEdited, false)
+    assert.equal(sub.activeSubscriptionSourceIndex(), 0)
+  }
+})
+
+test('待返回的普通刷新不会覆盖本机编辑或恢复已删除订阅，远端恢复失败保留编辑', async () => {
+  const f = fixture([source('A'), source('B')])
+  let complete
+  f.respond(new Promise(resolve => { complete = resolve }))
+  const pending = f.sub.refreshSubscription(url)
+  const edited = content([source('B'), source('A')])
+  f.sub.updateSubscriptionContent(url, edited)
+  complete(content([source('C')]))
+  await pending
+  const reloaded = fixture([], 0, f.storage)
+  assert.equal(reloaded.sub.exportSubscriptionContent(url), edited)
+  assert.equal(reloaded.sub.activeSubscriptionSourceIndex(), 1)
+  await reloaded.sub.refreshSubscription(url)
+  assert.equal(reloaded.sub.exportSubscriptionContent(url), edited)
+  reloaded.respond(new Error('离线'))
+  await assert.rejects(reloaded.sub.restoreSubscriptionRules(url), /离线/)
+  assert.equal(reloaded.sub.exportSubscriptionContent(url), edited)
+  assert.equal(reloaded.sub.activeSubscriptionSourceIndex(), 1)
+  reloaded.respond(content([source('B')]))
+  await reloaded.sub.restoreSubscriptionRules(url)
+  assert.equal(reloaded.sub.subscriptionState.value.sourceSelectionRequired, true)
+  assert.equal(reloaded.sub.activeSubscriptionSourceIndex(), -1)
+
+  reloaded.respond(new Promise(resolve => { complete = resolve }))
+  const deleting = reloaded.sub.refreshSubscription(url)
+  reloaded.sub.removeSubscription(url)
+  complete(edited)
+  await deleting
+  assert.equal(reloaded.sub.subscriptionState.value.items.some(item => item.url === url), false)
+  assert.equal(reloaded.sub.subscriptionState.value.active, '')
 })
 
 test('删除已选来源后持久化待选择，后续刷新与重启均不自动选另一来源', async () => {

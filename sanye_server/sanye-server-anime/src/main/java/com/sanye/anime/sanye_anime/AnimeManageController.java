@@ -3,7 +3,6 @@ package com.sanye.anime.sanye_anime;
 import com.sanye.anime.sanye_anime.model.AdminAnimeView;
 import com.sanye.anime.sanye_anime.model.AdminAnimeDetailView;
 import com.sanye.anime.sanye_anime.model.AdminAnimeImportResult;
-import com.sanye.anime.sanye_anime.media.MediaImportService;
 import com.sanye.anime.sanye_core.exception.BusinessException;
 import com.sanye.anime.sanye_core.exception.ErrorCode;
 import com.sanye.anime.sanye_core.security.InternalCallerToken;
@@ -35,20 +34,17 @@ public class AnimeManageController {
     private final HttpServletRequest request;
     private final String allowedCaller;
     private final String internalToken;
-    private final MediaImportService mediaImportService;
     private final AnimeUrlImportService animeUrlImportService;
 
     /** 注入管理服务和请求对象，管理接口由调用方凭证统一保护。 */
     public AnimeManageController(AnimeManageService animeManageService, HttpServletRequest request,
                                  @Value("${sanye.manage.allowed-caller:sanye-admin-server}") String allowedCaller,
                                  @Value("${sanye.manage.internal-token:}") String internalToken,
-                                 MediaImportService mediaImportService,
                                  AnimeUrlImportService animeUrlImportService) {
         this.animeManageService = animeManageService;
         this.request = request;
         this.allowedCaller = allowedCaller;
         this.internalToken = internalToken;
-        this.mediaImportService = mediaImportService;
         this.animeUrlImportService = animeUrlImportService;
     }
 
@@ -83,8 +79,10 @@ public class AnimeManageController {
     public ApiResponse<AdminAnimeImportResult> importUrl(@RequestBody Map<String, Object> body) {
         checkCaller();
         String sourceUrl = body.get("sourceUrl") == null ? "" : body.get("sourceUrl").toString();
-        boolean publish = Boolean.TRUE.equals(body.get("publish"));
-        return ApiResponse.ok(animeUrlImportService.importFrom(sourceUrl, publish), requestId());
+        if (Boolean.TRUE.equals(body.get("publish"))) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "网址导入只保存草稿，请通过审核状态接口发布。");
+        }
+        return ApiResponse.ok(animeUrlImportService.importFrom(sourceUrl), requestId());
     }
 
     /** 更新作品内容；空字段由服务层按保持原值语义处理。 */
@@ -111,7 +109,7 @@ public class AnimeManageController {
     public ApiResponse<List<AnimeMemoryStore.AnimeEpisode>> importEpisodes(@PathVariable long id,
                                                                             @RequestBody Map<String, String> body) {
         checkCaller();
-        return ApiResponse.ok(mediaImportService.importFrom(id, body.get("sourceUrl")), requestId());
+        return ApiResponse.ok(animeUrlImportService.importEpisodes(id, body.get("sourceUrl")), requestId());
     }
 
     /** 校验管理服务调用方名称和内部令牌，阻断未授权写入。 */

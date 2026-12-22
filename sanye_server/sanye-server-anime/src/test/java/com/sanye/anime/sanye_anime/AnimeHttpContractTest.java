@@ -10,6 +10,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -17,20 +18,31 @@ class AnimeHttpContractTest {
 
     private HomeAggregationService homeService;
     private AnimeCatalogService catalogService;
+    private AnimeUrlImportService importService;
     private MockMvc mockMvc;
 
     @BeforeEach
     void configure() {
         homeService = mock(HomeAggregationService.class);
         catalogService = mock(AnimeCatalogService.class);
+        importService = mock(AnimeUrlImportService.class);
         AnimeController controller = new AnimeController(
                 new MockHttpServletRequest(),
                 homeService,
                 catalogService,
-                mock(AnimeUrlImportService.class));
+                importService);
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
+    }
+
+    @Test
+    void legacyPublicImportAlwaysReturnsForbiddenWithoutCallingImporter() throws Exception {
+        mockMvc.perform(post("/api/v1/anime/import-url")
+                        .contentType("application/json").content("{\"sourceUrl\":\"https://example.com/work\"}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(2002));
+        verifyNoInteractions(importService);
     }
 
     @Test

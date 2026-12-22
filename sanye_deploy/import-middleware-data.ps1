@@ -149,30 +149,36 @@ function Invoke-PostgresLines {
 # 通过 docker cp 和容器内 psql 执行 UTF-8 SQL 文件，避免 PowerShell 管道改变中文编码。
 function Invoke-PostgresFile {
     param(
-        [string]$File,
+        [string[]]$File,
         [string]$Database,
         [string]$User,
         [string]$SearchPath
     )
 
-    if (-not (Test-Path -LiteralPath $File)) {
-        throw "未找到 PostgreSQL SQL 文件：$File"
-    }
-    $remoteFile = "/tmp/sanye-import-$([Guid]::NewGuid().ToString('N')).sql"
-    & docker cp $File "$($script:postgresContainer):$remoteFile" 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "复制 SQL 文件失败：$File"
-    }
+    $remoteFiles = @()
     try {
-        $arguments = @('psql', '-1', '-v', 'ON_ERROR_STOP=1', '-U', $User, '-d', $Database)
+        $arguments = @('psql', '-X', '-1', '-v', 'ON_ERROR_STOP=1', '-U', $User, '-d', $Database)
         if (-not [string]::IsNullOrWhiteSpace($SearchPath)) {
             # psql 的 -c 与 -f 在同一会话中按参数顺序执行，确保迁移文件使用目标 schema。
             $arguments += @('-c', "set search_path to $SearchPath;")
         }
-        $arguments += @('-f', $remoteFile)
+        foreach ($localFile in $File) {
+            if (-not (Test-Path -LiteralPath $localFile -PathType Leaf)) {
+                throw "未找到 PostgreSQL SQL 文件：$localFile"
+            }
+            $remoteFile = "/tmp/sanye-import-$([Guid]::NewGuid().ToString('N')).sql"
+            $remoteFiles += $remoteFile
+            & docker cp $localFile "$($script:postgresContainer):$remoteFile" 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "复制 SQL 文件失败：$localFile"
+            }
+            $arguments += @('-f', $remoteFile)
+        }
         Invoke-DockerExec -Container $script:postgresContainer -Arguments $arguments | Out-Null
     } finally {
-        & docker exec $script:postgresContainer rm -f $remoteFile 2>$null | Out-Null
+        if ($remoteFiles.Count -gt 0) {
+            & docker exec $script:postgresContainer rm -f @remoteFiles 2>$null | Out-Null
+        }
     }
 }
 
@@ -351,30 +357,17 @@ function Import-AdminPostgresData {
 
     $schemaFile = Join-Path $script:repoRoot 'sanye_admin_server/sql/sanye_admin_schema.sql'
     $quartzFile = Join-Path $script:repoRoot 'sanye_admin_server/sql/sanye_admin_quartz_schema.sql'
-    $hasAdminTables = Invoke-PostgresSql -Database $script:adminDb -Sql "select case when to_regclass('public.sanye_sys_user') is null then 0 else 1 end;"
-    if (-not (Test-MigrationApplied -Database $script:adminDb -Component 'admin' -Version 'schema')) {
-        if ($hasAdminTables -eq '1') {
-            Write-Warn '管理平台表已存在但没有导入标记，为避免 DROP TABLE 未自动重跑管理平台初始化脚本。'
-        } else {
-            Invoke-PostgresFile -File $schemaFile -Database $script:adminDb -User $script:postgresUser -SearchPath 'public'
-            $schemaChecksum = (Get-FileHash -LiteralPath $schemaFile -Algorithm SHA256).Hash.ToLowerInvariant()
-            $schemaChecksumLiteral = ConvertTo-PostgresLiteral $schemaChecksum
-            Invoke-PostgresSql -Database $script:adminDb -Sql "insert into public.sanye_deploy_migration(component,version,file_name,checksum) values ('admin','schema','sanye_admin_schema.sql',$schemaChecksumLiteral) on conflict (component,version) do nothing;" | Out-Null
-            Write-Ok '已导入管理平台表和种子数据'
-        }
-    }
-    $hasQuartzTables = Invoke-PostgresSql -Database $script:adminDb -Sql "select case when to_regclass('public.sanye_qrtz_job_details') is null then 0 else 1 end;"
-    if (-not (Test-MigrationApplied -Database $script:adminDb -Component 'admin' -Version 'quartz')) {
-        if ($hasQuartzTables -eq '1') {
-            Write-Warn 'Quartz 表已存在但没有导入标记，为避免 DROP TABLE 未自动重跑 Quartz 初始化脚本。'
-        } else {
-            Invoke-PostgresFile -File $quartzFile -Database $script:adminDb -User $script:postgresUser -SearchPath 'public'
-            $quartzChecksum = (Get-FileHash -LiteralPath $quartzFile -Algorithm SHA256).Hash.ToLowerInvariant()
-            $quartzChecksumLiteral = ConvertTo-PostgresLiteral $quartzChecksum
-            Invoke-PostgresSql -Database $script:adminDb -Sql "insert into public.sanye_deploy_migration(component,version,file_name,checksum) values ('admin','quartz','sanye_admin_quartz_schema.sql',$quartzChecksumLiteral) on conflict (component,version) do nothing;" | Out-Null
-            Write-Ok '已导入管理平台 Quartz 表结构'
-        }
-    }
+    # 两个组件独立判断是否首次建表，并在同一事务内完成。导入记录与实际结构均保留。
+    Invoke-PostgresFile -File @($schemaFile, $quartzFile) -Database $script:adminDb -User $script:postgresUser -SearchPath 'public'
+    $schemaChecksum = ConvertTo-PostgresLiteral (Get-FileHash -LiteralPath $schemaFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    $quartzChecksum = ConvertTo-PostgresLiteral (Get-FileHash -LiteralPath $quartzFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    Invoke-PostgresSql -Database $script:adminDb -Sql @"
+insert into public.sanye_deploy_migration(component,version,file_name,checksum) values
+('admin','schema','sanye_admin_schema.sql',$schemaChecksum),
+('admin','quartz','sanye_admin_quartz_schema.sql',$quartzChecksum)
+on conflict (component,version) do nothing;
+"@ | Out-Null
+    Write-Ok '管理平台及 Quartz 数据库结构就绪'
 }
 
 # 查询作品主数据并构造 ES 搜索文档，避免依赖尚未启动的搜索服务。
@@ -539,9 +532,19 @@ function Import-MinioData {
         $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         $contentType = if ($file.Extension -ieq '.svg') { 'image/svg+xml' } else { 'application/octet-stream' }
         $objectKey = "covers/$($file.Name)"
-        $values.Add("(" + (ConvertTo-PostgresLiteral $Bucket) + "," + (ConvertTo-PostgresLiteral $objectKey) + "," + (ConvertTo-PostgresLiteral $file.Name) + "," + (ConvertTo-PostgresLiteral $contentType) + ",$($file.Length)," + (ConvertTo-PostgresLiteral $hash) + ",'PASS',null,'ACTIVE')")
+        $values.Add("(" + (ConvertTo-PostgresLiteral $Bucket) + "," + (ConvertTo-PostgresLiteral $objectKey) + "," + (ConvertTo-PostgresLiteral $file.Name) + "," + (ConvertTo-PostgresLiteral $contentType) + ",$($file.Length)," + (ConvertTo-PostgresLiteral $hash) + ",'PENDING',null,'ACTIVE')")
     }
-    $sql = "insert into sanye_file.sanye_file_object (bucket,object_key,original_name,content_type,size_bytes,sha256,scan_status,owner_user_id,status) values " + ($values -join ',') + " on conflict (object_key) do update set bucket=excluded.bucket, original_name=excluded.original_name, content_type=excluded.content_type, size_bytes=excluded.size_bytes, sha256=excluded.sha256, scan_status='PASS', status='ACTIVE'; select setval('sanye_file.sanye_file_object_id_seq', coalesce((select max(id) from sanye_file.sanye_file_object), 1), true);"
+    $seedRows = $values -join ','
+    $sql = @"
+insert into sanye_file.sanye_file_object as stored
+    (bucket,object_key,original_name,content_type,size_bytes,sha256,scan_status,owner_user_id,status)
+values $seedRows
+on conflict (object_key) do update set bucket=excluded.bucket, original_name=excluded.original_name,
+    content_type=excluded.content_type, size_bytes=excluded.size_bytes, sha256=excluded.sha256,
+    scan_status=case when stored.sha256 is distinct from excluded.sha256 and stored.scan_status in ('PASS','CLEAN')
+        then 'PENDING' else stored.scan_status end
+where stored.owner_user_id is null and stored.bucket=excluded.bucket;
+"@
     Invoke-PostgresSql -Database $script:postgresDb -Sql $sql | Out-Null
     $metadataCount = Invoke-PostgresSql -Database $script:postgresDb -Sql "select count(*) from sanye_file.sanye_file_object where bucket='sanye-anime' and object_key like 'covers/%';"
     if ([int]$metadataCount -lt $files.Count) {

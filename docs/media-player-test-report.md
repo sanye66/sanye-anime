@@ -1,11 +1,17 @@
 # 公开媒体导入与播放器测试报告
 
+更新记录：2026-12-16，v1.52，隔离 Chromium 加载安卓前端并模拟 Capacitor 桥接，以真实本地 30 秒 HLS 分片验证内嵌播放。第二个分片返回一次 HTTP 503 后被重新请求，解除阻断后 2.67 秒播放位置超过 4 秒，缓冲提示消失并无错误播完。通过 `SANYE_ANDROID_HLS_RECOVERY=1` 启用 `e2e/android-playback-resilience.test.cjs` 中的媒体用例，复用 `e2e/quality-fluctuation.test.cjs` 生成的夹具。实体 Android WebView、Media3 和真实弱网待环境。
+
+更新记录：2026-12-16，v1.51，PC 生产构建回归使用本地 30 秒 HLS 分片，阻断第二个分片至缓冲提示出现，再返回一次 HTTP 503。播放器重新请求该分片，解除阻断后 2.58 秒播放位置超过 4 秒，缓冲提示消失，最终无媒体错误播完。记录见本地 `sanye_deploy/.local/quality-fluctuation/segment-recovery.json`，外部 CDN 和安卓真机弱网仍待环境。
+
+更新记录：2026-12-16，v1.50，预热 Vite 依赖并关闭热重载后，隔离 Electron 以 1920×1080、10 秒合成 MP4 循环运行 90 秒。7 个采样点、81 个统计窗口和 20 次定位通过，补帧输出统计中位 120 FPS，内容停留、跳跃、倒退和停顿帧均为 0，来源丢帧统计为 9。报告为本地 `sanye_deploy/.local/pc-long-play-stable-20261216.json`。此结果覆盖本机补帧运行，真实弱网、整集媒体和物理显示刷新率待环境。
+
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.49 |
+| 文档版本 | v1.52 |
 | 文档状态 | 基线（历史媒体测试与当前补帧专项分别记录） |
 | 关联文档 | [播放器设计](./media-player-development.md)、[功能规格](../product/feature-specification.md) |
-| 更新时间 | 2026-11-09 |
+| 更新时间 | 2026-12-16 |
 | 测试日期 | 2026-11-09 |
 | 测试环境 | Windows 本地联调；PostgreSQL、Redis、Elasticsearch 已就绪；CAS 使用本地 Mock；AI 使用 dev 提供者 |
 | 测试范围 | 媒体导入、播放器、管理端入口、接口契约、前端构建与回归 |

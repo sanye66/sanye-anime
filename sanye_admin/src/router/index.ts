@@ -24,17 +24,23 @@ const router = createRouter({
     { path: '/', redirect: '/dashboard' },
     { path: '/login', name: 'login', meta: { title: '登录', public: true }, component: routeLoaders.login },
     { path: '/dashboard', name: 'dashboard', meta: { title: '仪表盘', auth: true }, component: routeLoaders.dashboard },
-    { path: '/content', name: 'content', meta: { title: '内容管理', auth: true }, component: routeLoaders.content },
-    { path: '/official-content', name: 'officialContent', meta: { title: '官网正文', auth: true }, component: routeLoaders.officialContent },
-    { path: '/feedback', name: 'feedback', meta: { title: '用户反馈', auth: true }, component: routeLoaders.feedback },
-    { path: '/jobs', name: 'jobs', meta: { title: '任务管理', auth: true }, component: routeLoaders.jobs },
-    { path: '/jobs/logs', name: 'jobLogs', meta: { title: '任务日志', auth: true }, component: routeLoaders.jobLogs },
-    { path: '/users', name: 'users', meta: { title: '用户管理', auth: true }, component: routeLoaders.users },
-    { path: '/audit', name: 'audit', meta: { title: '权限与审计', auth: true }, component: routeLoaders.audit },
-    { path: '/roles', name: 'roles', meta: { title: '角色管理', auth: true }, component: routeLoaders.roles },
-    { path: '/menus', name: 'menus', meta: { title: '菜单管理', auth: true }, component: routeLoaders.menus },
+    { path: '/content', name: 'content', meta: { title: '内容管理', auth: true, permission: 'anime:content:list' }, component: routeLoaders.content },
+    { path: '/official-content', name: 'officialContent', meta: { title: '官网正文', auth: true, permission: 'legal:content:list' }, component: routeLoaders.officialContent },
+    { path: '/feedback', name: 'feedback', meta: { title: '用户反馈', auth: true, permission: 'feedback:list' }, component: routeLoaders.feedback },
+    { path: '/jobs', name: 'jobs', meta: { title: '任务管理', auth: true, permission: 'monitor:job:list' }, component: routeLoaders.jobs },
+    { path: '/jobs/logs', name: 'jobLogs', meta: { title: '任务日志', auth: true, permission: 'monitor:job:list' }, component: routeLoaders.jobLogs },
+    { path: '/users', name: 'users', meta: { title: '用户管理', auth: true, permission: 'system:user:list' }, component: routeLoaders.users },
+    { path: '/audit', name: 'audit', meta: { title: '权限与审计', auth: true, permission: 'monitor:operlog:list' }, component: routeLoaders.audit },
+    { path: '/roles', name: 'roles', meta: { title: '角色管理', auth: true, permission: 'system:role:list' }, component: routeLoaders.roles },
+    { path: '/menus', name: 'menus', meta: { title: '菜单管理', auth: true, permission: 'system:menu:list' }, component: routeLoaders.menus },
   ],
 })
+
+/** 按目标路由的权限要求同时控制菜单可见性与页面访问。 */
+export function canAccessRoute(to: string): boolean {
+  const permission = router.resolve(to).meta.permission
+  return typeof permission !== 'string' || useAuthStore().hasPerm(permission)
+}
 
 /** 在用户表达导航意图时预取目标页面代码。 */
 export function prefetchRoute(to: string): void {
@@ -56,31 +62,7 @@ router.beforeEach(async (to) => {
   if (to.meta.auth === true && !auth.loggedIn) {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
-  if (to.path === '/content' && !auth.hasPerm('anime:content:list')) {
-    return { path: '/dashboard' }
-  }
-  if (to.path === '/official-content' && !auth.hasPerm('legal:content:list')) {
-    return { path: '/dashboard' }
-  }
-  if (to.path === '/feedback' && !auth.hasPerm('feedback:list')) {
-    return { path: '/dashboard' }
-  }
-  if (to.path === '/jobs' && !auth.hasPerm('monitor:job:list')) {
-    return { path: '/dashboard' }
-  }
-  if (to.path === '/jobs/logs' && !auth.hasPerm('monitor:job:list')) {
-    return { path: '/dashboard' }
-  }
-  if (to.path === '/users' && !auth.hasPerm('system:user:list')) {
-    return { path: '/dashboard' }
-  }
-  if (to.path === '/audit' && !auth.hasPerm('monitor:operlog:list')) {
-    return { path: '/dashboard' }
-  }
-  if (to.path === '/roles' && !auth.hasPerm('system:role:list')) {
-    return { path: '/dashboard' }
-  }
-  if (to.path === '/menus' && !auth.hasPerm('system:menu:list')) {
+  if (!canAccessRoute(to.path)) {
     return { path: '/dashboard' }
   }
   if (to.path === '/login' && auth.loggedIn) {

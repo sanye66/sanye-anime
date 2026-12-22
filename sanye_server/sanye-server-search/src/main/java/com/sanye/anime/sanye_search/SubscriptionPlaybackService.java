@@ -314,10 +314,10 @@ public class SubscriptionPlaybackService {
         List<Episode> episodes = new ArrayList<>();
         JsonNode config = source.config;
         String fallbackChannel = config.path("channelName").asText(source.name);
-        for (JsonNode item : restrictedPath(root, config.path("episodesPath").asText())) {
+        for (String[] item : apiEpisodeEntries(root, config)) {
             if (episodes.size() >= 500) break;
-            String episodeTitle = textAt(item, config.path("episodeNamePath").asText());
-            String media = textAt(item, config.path("playbackPath").asText());
+            String episodeTitle = item[0];
+            String media = item[1];
             if (episodeTitle.isBlank() || media.isBlank()) continue;
             try {
                 URI uri = publicUrl(media);
@@ -331,9 +331,36 @@ public class SubscriptionPlaybackService {
             } catch (Exception ignored) { }
         }
         if (episodes.isEmpty()) throw invalid("API 选集没有可播放媒体");
-        return new Preview(title == null || title.isBlank() ? config.path("title").asText(source.name) : title,
-                sourceUrl, optionalPublicUrl(textAt(root, config.path("coverPath").asText())),
+        String detailTitle = textAt(root, config.path("titlePath").asText());
+        String detailCoverPath = config.path("detailCoverPath").asText();
+        return new Preview(!detailTitle.isBlank() ? detailTitle : title == null || title.isBlank() ? config.path("title").asText(source.name) : title,
+                sourceUrl, optionalPublicUrl(textAt(root, detailCoverPath.isBlank() ? config.path("coverPath").asText() : detailCoverPath)),
                 List.of(source.name), "anime", List.copyOf(episodes), warnings(source));
+    }
+
+    private static List<String[]> apiEpisodeEntries(JsonNode root, JsonNode config) {
+        List<String[]> entries = new ArrayList<>();
+        JsonNode road = config.path("delimitedRoad");
+        if (road.isEmpty()) {
+            for (JsonNode item : restrictedPath(root, config.path("episodesPath").asText())) {
+                entries.add(new String[]{textAt(item, config.path("episodeNamePath").asText()), textAt(item, config.path("playbackPath").asText())});
+            }
+            return entries;
+        }
+        String selectedRoad = road.path("name").asText().trim();
+        if (selectedRoad.isEmpty()) return entries;
+        String[] names = textAt(root, road.path("namesPath").asText()).split(Pattern.quote("$$$"), -1);
+        String[] urls = textAt(root, road.path("urlsPath").asText()).split(Pattern.quote("$$$"), -1);
+        for (int index = 0; index < Math.min(names.length, urls.length); index++) {
+            if (!selectedRoad.equals(names[index].trim())) continue;
+            for (String episode : urls[index].split("#", 1001)) {
+                String[] parts = episode.split(Pattern.quote("$"), 2);
+                if (parts.length == 2) entries.add(new String[]{parts[0].trim(), parts[1].trim()});
+                if (entries.size() >= 1000) break;
+            }
+            break;
+        }
+        return entries;
     }
 
     static List<JsonNode> restrictedPath(JsonNode root, String expression) {

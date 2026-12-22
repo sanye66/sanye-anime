@@ -344,7 +344,13 @@ export async function upsertAnime(adminBase, token, deviceId, metadata, publish 
     ? await adminRequest(adminBase, token, deviceId, `/anime/${existing.id}`, { method: 'PATCH', body: JSON.stringify(cleaned) })
     : await adminRequest(adminBase, token, deviceId, '/anime', { method: 'POST', body: JSON.stringify(cleaned) })
   const anime = saved.data
-  if (publish) {
+  if (publish && anime.status !== '已发布') {
+    if (anime.status !== '待审核') {
+      await adminRequest(adminBase, token, deviceId, `/anime/${anime.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: '待审核' }),
+      })
+    }
     await adminRequest(adminBase, token, deviceId, `/anime/${anime.id}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ status: '已发布' }),

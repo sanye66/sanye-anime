@@ -3,6 +3,48 @@ const assert = require('node:assert/strict')
 const { chromium } = require('playwright')
 const origin = process.env.SANYE_FRONTEND_URL || 'http://127.0.0.1:5190'
 
+test('键盘连续提交保留搜索框焦点，旧关键词结果不会覆盖新结果', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch()
+  let releaseOld
+  const oldGate = new Promise(resolve => { releaseOld = resolve })
+  let markOldStarted
+  const oldStarted = new Promise(resolve => { markOldStarted = resolve })
+  try {
+    const page = await browser.newPage()
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url())
+      if (!url.pathname.endsWith('/search/external')) return route.fulfill({ json: { code: 0, data: [] } })
+      const old = url.searchParams.get('keyword') === '旧关键词'
+      if (old) {
+        markOldStarted(route.request())
+        await oldGate
+      }
+      await route.fulfill({ json: { code: 0, data: [{
+        title: old ? '过期候选' : '最新候选', sourceUrl: old ? 'https://example.org/anime/old' : 'https://example.org/anime/new',
+      }] } })
+    })
+    await page.goto(`${origin}/search`)
+    const search = page.getByRole('textbox', { name: '搜索作品', exact: true })
+    await search.fill('旧关键词')
+    await page.keyboard.press('Enter')
+    const oldRequest = await oldStarted
+    const aborted = page.waitForEvent('requestfailed', { predicate: request => request === oldRequest, timeout: 6000 })
+    assert.equal(await search.evaluate(node => node === document.activeElement), true, '提交后应保留当前搜索框的键盘焦点')
+
+    await page.keyboard.press('Control+a')
+    await page.keyboard.insertText('新关键词')
+    await page.keyboard.press('Enter')
+    await page.getByText('最新候选', { exact: true }).waitFor()
+    assert.match((await aborted).failure()?.errorText || '', /ERR_ABORTED/)
+    releaseOld()
+    assert.equal(await page.getByText('过期候选', { exact: true }).count(), 0)
+    assert.equal(await search.inputValue(), '新关键词')
+  } finally {
+    releaseOld()
+    await browser.close()
+  }
+})
+
 test('来源身份失效时显示重新选择入口，个人页可选择具体站点恢复搜索', async () => {
   const browser = await chromium.launch()
   try {
@@ -91,6 +133,38 @@ test('完整搜索失败时保留已经显示的优先来源', async () => {
     assert.equal(await page.getByRole('link', { name: '直接观看' }).count(), 1)
     assert.equal(await page.getByRole('heading', { name: '搜索失败', exact: true }).count(), 0)
     assert.equal(await page.getByRole('heading', { name: '没有找到匹配作品', exact: true }).count(), 0)
+  } finally {
+    releaseComplete()
+    await browser.close()
+  }
+})
+
+test('完整搜索替换当前焦点所在的优先结果时，键盘可以继续浏览新结果', { timeout: 15000 }, async () => {
+  const browser = await chromium.launch()
+  let releaseComplete
+  const completeGate = new Promise(resolve => { releaseComplete = resolve })
+  try {
+    const page = await browser.newPage()
+    await page.route('**/api/v1/**', async route => {
+      const url = new URL(route.request().url())
+      if (!url.pathname.endsWith('/search/external')) return route.fulfill({ json: { code: 0, data: [] } })
+      const preferred = url.searchParams.has('preferredOnly')
+      if (!preferred) await completeGate
+      return route.fulfill({ json: { code: 0, data: [{
+        title: preferred ? '优先键盘候选' : '完整键盘候选',
+        sourceUrl: preferred ? 'https://example.org/anime/priority' : 'https://example.org/anime/complete',
+        type: '电视动画',
+      }] } })
+    })
+    await page.goto(`${origin}/search?keyword=焦点替换验收`)
+    const oldResult = page.locator('.external-result-row').filter({ hasText: '优先键盘候选' })
+    await oldResult.getByRole('link', { name: '直接观看' }).focus()
+    releaseComplete()
+    const newResult = page.locator('.external-result-row').filter({ hasText: '完整键盘候选' })
+    await newResult.waitFor()
+    assert.equal(await page.locator('.search-results').evaluate(node => node === document.activeElement), true)
+    await page.keyboard.press('Tab')
+    assert.equal(await newResult.getByRole('link', { name: '直接观看' }).evaluate(node => node === document.activeElement), true)
   } finally {
     releaseComplete()
     await browser.close()

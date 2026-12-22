@@ -15,6 +15,9 @@ import java.util.List;
  */
 public interface AnimeCatalogStore {
 
+    default void lockImportTitle(String title) {
+    }
+
     /** 查询全部目录记录，供管理端使用，包含未发布状态。 */
     List<AnimeCard> allCards();
 

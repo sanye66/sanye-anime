@@ -1,15 +1,6 @@
 import { http, type RequestOptions } from './http'
 import type { AnimeCard, AnimeDetail, AnimeEpisode, PageResult } from './types'
 
-export interface AnimeUrlImportResult {
-  anime: {
-    id: string | number
-    title: string
-    status: string
-  }
-  episodesImported: number
-}
-
 export interface AnimeUrlPreviewResult {
   title: string
   originalTitle: string
@@ -76,9 +67,6 @@ export const animeApi = {
   detail: (id: string | number, options?: RequestOptions) => http.get<AnimeDetail>(`/anime/${id}`, options),
   /** 获取已发布作品的剧集媒体元数据。 */
   episodes: (id: string | number, options?: RequestOptions) => http.get<AnimeEpisode[]>(`/anime/${id}/episodes`, options),
-  /** 降级导入：审核链路不可用时由客户端直接提交白名单 URL。 */
-  importUrlFallback: (sourceUrl: string, options?: RequestOptions) =>
-    http.post<AnimeUrlImportResult>('/anime/import-url', { sourceUrl }, { ...options, timeout: options?.timeout ?? 60_000 }),
   /** 读取外部作品预览数据，供站内播放器直接观看，不写入片库。 */
   previewUrl: (sourceUrl: string, options?: RequestOptions) =>
     http.get<AnimeUrlPreviewResult>(`/anime/external-preview?sourceUrl=${encodeURIComponent(sourceUrl)}`, {

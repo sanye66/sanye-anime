@@ -57,6 +57,7 @@ try {
     Invoke-Step 'node' @('sanye_desktop/build-portable.cjs', $work)
     $source = Join-Path $work 'win-unpacked'
     $exe = Join-Path $source '三叶动漫.exe'
+    Invoke-Step 'node' @('sanye_desktop/verify-prepared-build.cjs', (Join-Path $source 'resources/runtime'))
     # Restore the official Electron bytes. Electron-builder rewrites the
     # executable (icon/version resources plus the asar integrity resource), and
     # every rewritten, unsigned executable is a brand-new file that Windows Smart

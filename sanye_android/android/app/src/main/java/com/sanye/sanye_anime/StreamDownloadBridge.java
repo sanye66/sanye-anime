@@ -45,16 +45,13 @@ final class StreamDownloadBridge {
                 new LeastRecentlyUsedCacheEvictor(DownloadStore.MAX_STORAGE_BYTES), database);
         OkHttpDataSource.Factory network = new OkHttpDataSource.Factory(Media3SafeDataSource.networkClient())
                 .setUserAgent("sanye_anime/Media3");
-        CacheDataSource.Factory download = new CacheDataSource.Factory()
-                .setCache(cache)
-                .setUpstreamDataSourceFactory(network)
-                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
         playback = new CacheDataSource.Factory()
                 .setCache(cache)
                 .setUpstreamDataSourceFactory(network)
                 .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE | CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+        // DownloadManager 自己封装缓存；上游再次使用同一缓存会争用同一个缓存锁。
         manager = new DownloadManager(context.getApplicationContext(), database, cache,
-                download, callbacks);
+                network, callbacks);
         manager.resumeDownloads();
     }
 
@@ -98,30 +95,29 @@ final class StreamDownloadBridge {
         missingIndexEntries = 0;
         orphanIndexEntries = 0;
         Set<String> queued = new HashSet<>();
-        for (DownloadStore.Item item : store.streams()) {
+        for (DownloadStore.Item snapshot : store.streams()) {
+            DownloadStore.Item item = store.get(snapshot.id);
             queued.add(item.id);
+            boolean active = item.state.equals("queued") || item.state.equals("downloading");
             Download download = index.getDownload(item.id);
             if (download == null) {
                 missingIndexEntries++;
-                if (item.state.equals("queued") || item.state.equals("downloading")) {
-                    item.state = "downloading";
-                    enqueue(item);
-                }
+                if (active) enqueue(item);
                 continue;
             }
             long bytes = Math.max(0, download.getBytesDownloaded());
             long total = Math.max(0, download.contentLength);
             switch (download.state) {
                 case Download.STATE_COMPLETED:
-                    if (!item.state.equals("completed")) store.completeStream(item, bytes, total == 0 ? bytes : total);
+                    if (active) store.completeStream(item, bytes, Math.max(bytes, total));
                     break;
                 case Download.STATE_FAILED:
-                    if (!item.state.equals("failed")) store.fail(item, streamError(download.failureReason));
+                    if (active) store.fail(item, streamError(download.failureReason));
                     break;
                 case Download.STATE_QUEUED:
                 case Download.STATE_DOWNLOADING:
                 case Download.STATE_RESTARTING:
-                    store.streamDownloading(item, bytes, total, !item.state.equals("downloading"));
+                    if (active) store.streamDownloading(item, bytes, total, !item.state.equals("downloading"));
                     break;
                 case Download.STATE_STOPPED:
                 case Download.STATE_REMOVING:

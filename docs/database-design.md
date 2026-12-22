@@ -1,16 +1,18 @@
 # sanye_anime 数据库设计
 
+更新记录：2026-12-15，v1.15，收藏 V5 用 PostgreSQL 更新触发器推进继续观看版本，包括旧二进制执行的更新。认证 V3 将刷新令牌迁移为 SHA-256 摘要，旧令牌提供一次 168 小时换发窗口。RuoYi 与 Quartz 初始化脚本对完整组件幂等，对残缺组件报错并停止。对应变更已在临时 PostgreSQL 验证；认证旧二进制与新表结构不兼容，正式升级与回退仍须演练。
+
 更新记录：2026-11-05，v1.14，动漫目录新增 V14：`sanye_anime` 增加 `language varchar(16) NOT NULL DEFAULT ''`、可空 `broadcast_year smallint` 与可空 `broadcast_quarter smallint`，增加季度 1–4 约束及 `(language, broadcast_year, broadcast_quarter)` 索引。六部正式作品回填已确认的语言和首播季度；第三季季度未确认时保持空值，不把标题推导结果写回数据库。临时 PostgreSQL 18.4 已实际执行 V1、V3、V14：六条回填结果正确、索引存在，季度 5 被约束拒绝；正式目标库迁移仍按发布门禁单独执行。
 
 更新记录：2026-10-29，v1.13，收藏模块新增 `V4__continue_watching_revision.sql`，为 `sanye_user_continue_watching` 增加 `revision BIGINT NOT NULL DEFAULT 1 CHECK(revision>0)`，已有 V3 记录迁移为 1。插入通过唯一键冲突拒绝重复创建，更新通过归属、作品、集数及已读版本共同匹配并原子递增；零匹配返回冲突，不能采用最大进度代替版本，因为主动回退和归零必须有效。回退客户端前先保留数据库备份；旧客户端不带版本只能创建而不能更新现有记录，禁止以关闭并发检查作为回滚替代。独立本地 PostgreSQL 已执行 V3→V4 旧记录迁移、真实并发新建／更新、回退／归零和归属隔离，日志 `.runtime/progress-revision-database-maven.log`；生产迁移和部署尚未执行。
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.14 |
+| 文档版本 | v1.15 |
 | 文档状态 | 基线（数据唯一基准） |
 | 唯一基准 | 是（表、字段、约束、索引、迁移） |
 | 关联文档 | [接口契约](./api-contract.md)、[环境配置](./environment-config.md)、[安全设计](./security-design.md)、[监控方案](./monitoring-design.md) |
-| 更新时间 | 2026-11-05 |
+| 更新时间 | 2026-12-15 |
 
 ## 安卓设备端本地片库（2026-10-09）
 

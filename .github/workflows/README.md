@@ -2,9 +2,11 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v1.1 |
+| 文档版本 | v1.2 |
 | 文档状态 | 基线 |
-| 更新时间 | 2026-10-13 |
+| 更新时间 | 2026-12-15 |
+
+更新记录：2026-12-15，v1.2，新增同一提交的独立 PostgreSQL 真实并发门禁。候选按镜像摘要逐一扫描，在十二份严格扫描报告齐全并通过后生成可部署清单，实际远端执行待环境。
 | 关联文档 | [流水线基准](../../docs/ci-cd.md)、[质量门禁](../../docs/quality-gates.md) |
 
 更新记录：2026-10-13，v1.1，CI 固定主要 Action 摘要、最小权限和超时；网页回归扩展为 8 个自包含脚本。完整候选要求当前提交普通 CI、安卓和桌面收据，未触发的专项需手动补跑；云端候选编译器与普通 CI 统一 21.0.11，本机保持 21.0.12。候选增加 CycloneDX 物料清单和严格漏洞门禁，未修复高危/严重风险不因登记而发布。远端流程与实际清单未验收，本地证据见[评审记录](../../docs/document-review.md)。
@@ -30,7 +32,8 @@
 - `desktop-check.yml`：推送命中桌面相关路径或创建 PR 时执行（`windows-2025`）。
   - `pnpm test:desktop`、`pnpm typecheck`、`pnpm build`、`pnpm --filter @sanye/sanye_client build:desktop`。
   - 校验桌面服务源码可打包，并保留后端 surefire 报告。
-- `release-candidate.yml`：仅允许从 `test` 分支手动触发，构建候选镜像。
+- `backend-integration.yml`：目标分支 push 与 PR 自动执行隔离 PostgreSQL 专项；真实来源专项仍只手动运行。
+- `release-candidate.yml`：仅允许从 `test` 分支手动触发；以普通 CI、Android、桌面和 PostgreSQL 同提交收据作为构建前置，按最终镜像摘要运行漏洞门禁后生成发布清单。
 
 检查失败是否实际阻止进入 `test` 与 `release`，还取决于远端必需检查及分支保护；本轮未读取或变更远端规则。上述为工作流定义，远端执行结果以作业日志为准，本地等价命令见 [CI/CD](../../docs/ci-cd.md) 第 5 节。
 

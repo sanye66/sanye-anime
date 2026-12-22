@@ -1,0 +1,25 @@
+{
+  "uid": "sanye-monitoring",
+  "title": "三叶动漫监控概览",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": { "from": "now-30m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "采集目标可用性",
+      "datasource": { "type": "prometheus", "uid": "sanye-prometheus" },
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 8 },
+      "targets": [{ "refId": "A", "expr": "up", "legendFormat": "{{job}} {{instance}}" }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "触发中的告警数量",
+      "datasource": { "type": "prometheus", "uid": "sanye-prometheus" },
+      "gridPos": { "x": 0, "y": 8, "w": 24, "h": 8 },
+      "targets": [{ "refId": "A", "expr": "count by (severity) (ALERTS{alertstate=\"firing\"}) or vector(0)", "legendFormat": "{{severity}}" }]
+    }
+  ]
+}

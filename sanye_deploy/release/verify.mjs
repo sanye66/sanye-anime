@@ -4,6 +4,7 @@ import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compose, services, sha256 } from './prepare.mjs';
 import { validateConfig } from './bind-config.mjs';
+import { requireImageScans } from './scan-images.mjs';
 
 export function checkInstance(container, image, service, commit) {
   if (!container.State?.Running || container.State.Health?.Status !== 'healthy') throw new Error('Container is not healthy');
@@ -22,6 +23,7 @@ export async function verify(file, nacosUrl, namespace) {
   const expectedCompose = compose(manifest);
   const deployment = JSON.parse(readFileSync(join(dirname(file), 'deployment.json')));
   if (deployment.releaseSha256 !== sha256(bytes) || deployment.namespace !== namespace) throw new Error('Deployment configuration binding mismatch');
+  requireImageScans(dirname(file), manifest);
   const composeFile = join(dirname(file), 'compose.json');
   if (JSON.stringify(JSON.parse(readFileSync(composeFile))) !== JSON.stringify(expectedCompose)) throw new Error('Compose differs from release manifest');
   const docker = args => execFileSync('docker', args, { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] }).trim();

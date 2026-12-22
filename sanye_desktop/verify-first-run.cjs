@@ -192,21 +192,24 @@ async function main() {
       const child = app.process()
       try {
         const page = await app.firstWindow()
-        await page.waitForURL('http://127.0.0.1:28710/', { timeout: 240000 })
+        await page.waitForURL('sanye://app/', { timeout: 240000 })
         await page.locator('.home-hero').waitFor()
         const catalogResult = await page.evaluate(async () => {
           const response = await fetch('/api/v1/anime')
-          return { url: response.url, body: await response.json() }
+          return { url: response.url, origin: location.origin, body: await response.json() }
         })
         assert.equal(catalogResult.body.code, 0)
         assert.ok(catalogResult.body.data.items.length)
-        assert.equal(new URL(catalogResult.url).origin, 'http://127.0.0.1:28710')
-        const httpOrigins = await page.evaluate(() => [...new Set(performance.getEntriesByType('resource')
-          .map(entry => entry.name).filter(url => /^https?:/i.test(url)).map(url => new URL(url).origin))])
-        assert.deepEqual(httpOrigins, ['http://127.0.0.1:28710'])
+        assert.equal(catalogResult.origin, 'sanye://app')
+        assert.equal(catalogResult.url, 'sanye://app/api/v1/anime')
+        const resourceOrigins = await page.evaluate(() => [...new Set(performance.getEntriesByType('resource')
+          .map(entry => entry.name).filter(url => /^(https?|sanye):/i.test(url)).map(url => new URL(url).origin))])
+        assert.deepEqual(resourceOrigins, ['sanye://app'])
         // The packaged app records where it runs PostgreSQL, which is an
         // ASCII-only mirror whenever the package or data path is not ASCII.
         const layout = JSON.parse(await fs.readFile(path.join(data, 'local-services/runtime-layout.json'), 'utf8'))
+        assert.equal(layout.renderer.origin, 'http://127.0.0.1:28710')
+        assert.equal(layout.renderer.port, 28710)
         assert.ok(isAsciiPath(layout.runtime) && isAsciiPath(layout.database), 'PostgreSQL runtime and data directory must be ASCII-only')
         assert.ok(isAsciiPath(layout.executable) && isAsciiPath(layout.seed), 'PostgreSQL executable and seed file must be ASCII-only')
         if (layout.asciiRoot) assert.ok(isAsciiPath(layout.asciiRoot))
@@ -218,7 +221,7 @@ async function main() {
         assert.ok(Number.isSafeInteger(pgPid) && pgPid > 0)
         const processEvidence = await collectProcessEvidence({ exe, data, launcherPid: child.pid, pgPid, layout })
         report.processEvidence.push({ pass, ...processEvidence })
-        report.httpEvidence.push({ pass, pageOrigin: new URL(page.url()).origin, apiUrl: catalogResult.url, resourceOrigins: httpOrigins, listener: processEvidence.listeners[0] })
+        report.httpEvidence.push({ pass, pageOrigin: catalogResult.origin, apiUrl: catalogResult.url, resourceOrigins, renderer: layout.renderer, listener: processEvidence.listeners[0] })
         report.checks.push(`isolated-environment-pass-${pass}`, `packaged-process-and-module-origins-pass-${pass}`, `local-http-owned-pass-${pass}`)
         const logs = await fs.readdir(path.join(data, 'local-services/logs'))
         assert.ok(!logs.includes('initdb.log'))

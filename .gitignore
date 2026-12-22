@@ -36,6 +36,7 @@ sanye_deploy/import-anime.env
 sanye_deploy/.import-anime.env
 sanye_deploy/logs/
 sanye_deploy/backups/
+.runtime/
 
 # Build and generated output
 target/

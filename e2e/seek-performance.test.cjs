@@ -1,6 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { chromium } = require('playwright')
+const { createServer } = require('node:http')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const origin = process.env.SANYE_FRONTEND_URL || 'http://127.0.0.1:5188'
@@ -246,6 +247,354 @@ test('backward unbuffered seek preempts an unrelated slow fragment', { timeout: 
   } finally { await browser.close() }
 })
 
+test('松开进度条后最终位置立即取代尚未完成的 HLS 预览', { timeout: 20000 }, async () => {
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
+  let releasePreview
+  const previewGate = new Promise(resolve => { releasePreview = resolve })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+    const requests = []
+    await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
+    await page.route('**/scrub-wait/*', async route => {
+      const name = path.basename(new URL(route.request().url()).pathname)
+      requests.push(name)
+      if (name === 'stream2.ts') await previewGate
+      await route.fulfill({ path: path.join(output, name), contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl' })
+        .catch(() => {})
+    })
+    await page.goto(origin)
+    await page.evaluate(async () => {
+      const { default: Artplayer } = await import('/node_modules/.vite/deps/artplayer.js')
+      const { default: Hls } = await import('/node_modules/.vite/deps/hls__js.js')
+      const { installSeekControl, installHlsSeekControl } = await import('/src/video/seekControl.ts')
+      document.body.innerHTML = '<div id="seek-test" style="width:960px;aspect-ratio:16/9"></div>'
+      window.player = new Artplayer({ container: '#seek-test', url: '/scrub-wait/stream.m3u8', type: 'm3u8', muted: true,
+        customType: { m3u8(video, url, art) {
+          const hls = new Hls({ maxBufferLength: 1, maxMaxBufferLength: 2 })
+          hls.loadSource(url)
+          hls.attachMedia(video)
+          installHlsSeekControl(video, hls)
+          art.on('destroy', () => hls.destroy())
+        } },
+      })
+      installSeekControl(player)
+    })
+    await page.waitForFunction(() => player.video.readyState >= 2)
+    const bar = page.locator('.art-control-progress')
+    const box = await bar.boundingBox()
+    const duration = await page.evaluate(() => player.duration)
+    const x = seconds => box.x + box.width * seconds / duration
+    const y = box.y + box.height / 2
+    const preview = page.waitForRequest('**/scrub-wait/stream2.ts', { timeout: 3500 })
+    await page.mouse.move(x(4.5), y)
+    await page.mouse.down()
+    await preview
+    assert.equal(await page.evaluate(() => player.video.seeking), true)
+    await page.mouse.move(x(9), y)
+    const finalRequest = page.waitForRequest('**/scrub-wait/stream4.ts', { timeout: 3000 })
+    await page.evaluate(() => { window.releasedAt = performance.now() })
+    await page.mouse.up()
+    await finalRequest
+    await page.waitForFunction(() => !player.video.seeking && Math.abs(player.currentTime - 9) < 0.25, null, { timeout: 3000 })
+    assert.equal(await page.evaluate(() => player.video.paused), true)
+    assert.equal(requests.filter(name => name === 'stream4.ts').length, 1)
+    const recoveryMs = await page.evaluate(() => performance.now() - window.releasedAt)
+    await fs.writeFile(path.join(output, 'final-scrub-preempts-preview.json'), JSON.stringify({ recoveryMs, requests }, null, 2))
+  } finally {
+    releasePreview()
+    await browser.close()
+  }
+})
+
+test('HLS 起播时持续等待首个分片，播放卡顿计时器不会重新请求它', { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
+  let releaseFragment
+  const fragmentGate = new Promise(resolve => { releaseFragment = resolve })
+  try {
+    const page = await browser.newPage()
+    const media = `${mediaOrigin}/slow-start/stream.m3u8`
+    let firstRequests = 0
+    const firstRequest = page.waitForRequest('**/slow-start/stream0.ts')
+    await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
+    await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, data: {
+      title: '慢分片起播验收片', type: '电影', tags: [], episodes: [
+        { id: 901, episodeNo: 1, title: '正片', playbackUrl: media, mimeType: 'application/vnd.apple.mpegurl' },
+      ],
+    } } }))
+    await page.route('**/slow-start/*', async route => {
+      const name = path.basename(new URL(route.request().url()).pathname)
+      if (name === 'stream0.ts') {
+        firstRequests += 1
+        if (firstRequests === 1) await fragmentGate
+      }
+      await route.fulfill({ path: path.join(output, name), contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
+        headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' } })
+    })
+    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(media)}`)
+    await firstRequest
+    await page.clock.install()
+    await page.locator('.anime-player-frame video').evaluate(video => {
+      void video.play().catch(() => undefined)
+      video.dispatchEvent(new Event('pause'))
+      video.dispatchEvent(new Event('waiting'))
+    })
+    await page.clock.fastForward(10_500)
+    const restarted = await page.getByText('网络较慢，正在重试…', { exact: true }).count()
+    assert.equal(restarted, 0, '首帧前不应由播放卡顿逻辑重连')
+    releaseFragment()
+    await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.2)
+    assert.equal(firstRequests, 1, '首次请求应持续到收完首个分片')
+  } finally {
+    releaseFragment()
+    await browser.close()
+  }
+})
+
+test('正在接收首分片时保留起播提示，停滞时显示重新加载', { timeout: 50000 }, async () => {
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
+  const fragment = await fs.readFile(path.join(output, 'stream0.ts'))
+  let firstResponse
+  const server = createServer(async (request, response) => {
+    const name = path.basename(request.url)
+    response.setHeader('Access-Control-Allow-Origin', '*')
+    response.setHeader('Cache-Control', 'no-store')
+    response.setHeader('Content-Type', name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl')
+    if (name === 'stream0.ts') {
+      if (request.url.startsWith('/no-data/')) return
+      response.setHeader('Content-Length', fragment.length)
+      response.write(fragment.subarray(0, fragment.length >> 1))
+      firstResponse = response
+      return
+    }
+    try { response.end(await fs.readFile(path.join(output, name))) } catch { response.writeHead(404).end() }
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const serverOrigin = `http://127.0.0.1:${server.address().port}`
+    for (const outcome of ['finish', 'stall', 'no-data']) {
+      const media = `${serverOrigin}/${outcome}/stream.m3u8`
+      const page = await browser.newPage()
+      const firstRequest = page.waitForRequest(`**/${outcome}/stream0.ts`, { timeout: 6000 })
+      await page.clock.install()
+      await page.addInitScript(() => {
+        window.firstFragmentBytes = 0
+        const open = XMLHttpRequest.prototype.open
+        XMLHttpRequest.prototype.open = function (method, url, ...options) {
+          if (String(url).endsWith('/stream0.ts')) this.addEventListener('progress', event => { window.firstFragmentBytes = event.loaded })
+          return open.call(this, method, url, ...options)
+        }
+      })
+      await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
+      await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, data: {
+        title: '首分片传输验收片', type: '电影', tags: [], episodes: [
+          { id: 901, episodeNo: 1, title: '正片', playbackUrl: media, mimeType: 'application/vnd.apple.mpegurl' },
+        ],
+      } } }))
+      await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${mediaOrigin}/slow-start`)}`)
+      await firstRequest
+      const loading = page.getByText('当前线路连接较慢', { exact: true })
+      const reload = page.getByRole('button', { name: '重新加载', exact: true })
+      if (outcome === 'no-data') {
+        await page.clock.fastForward(15_500)
+        await reload.waitFor({ timeout: 2500 })
+        await page.close()
+        continue
+      }
+      await page.waitForFunction(() => window.firstFragmentBytes > 0, null, { polling: 100, timeout: 6000 })
+      await page.clock.fastForward(15_500)
+      assert.equal(await loading.count(), 1, '首分片已有数据时继续显示加载')
+      assert.equal(await reload.count(), 0)
+      if (outcome === 'finish') {
+        firstResponse.end(fragment.subarray(fragment.length >> 1))
+        await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.2)
+        assert.equal(await reload.count(), 0)
+      } else {
+        await page.clock.fastForward(5_500)
+        await reload.waitFor({ timeout: 2500 })
+      }
+      await page.close()
+    }
+  } finally {
+    await browser.close()
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+test('桌面播放器控制栏随可用宽度换行，设置和全屏可点按', { timeout: 30000 }, async () => {
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
+  try {
+    const page = await browser.newPage()
+    const media = `${mediaOrigin}/narrow-player/stream.m3u8`
+    await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
+    await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, data: {
+      title: '控制栏排版验收片', type: '电影', tags: [], episodes: [
+        { id: 901, episodeNo: 1, title: '正片', playbackUrl: media, mimeType: 'application/vnd.apple.mpegurl' },
+      ],
+    } } }))
+    await page.route('**/narrow-player/*', route => {
+      const name = path.basename(new URL(route.request().url()).pathname)
+      return route.fulfill({ path: path.join(output, name), headers: { 'Access-Control-Allow-Origin': '*' },
+        contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl' })
+    })
+    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(media)}`)
+    await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.1)
+    const frame = page.locator('.anime-player-frame')
+    await frame.locator('video').evaluate(video => video.pause())
+    for (const width of [1280, 800, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 })
+      await frame.hover()
+      const clipped = await frame.evaluate(frame => {
+        const outer = frame.getBoundingClientRect()
+        return [...frame.querySelectorAll('.art-controls .art-control')].filter(control => {
+          if (!control.getClientRects().length) return false
+          const rect = control.getBoundingClientRect()
+          return rect.left < outer.left - 1 || rect.right > outer.right + 1 || rect.top < outer.top - 1 || rect.bottom > outer.bottom + 1
+        }).map(control => control.className)
+      })
+      assert.deepEqual(clipped, [], `宽度 ${width} 有控件被裁切`)
+      await frame.locator('.art-control-fullscreen').click({ trial: true, timeout: 2500 })
+      await frame.locator('.art-control-setting').click({ timeout: 2500 })
+      await frame.locator('.art-settings').waitFor({ state: 'visible' })
+      await frame.locator('.art-control-setting').click({ timeout: 2500 })
+      for (const name of ['interpolation', 'anime4k', 'localSubtitle']) {
+        const selector = frame.locator(`.art-control-${name}`)
+        await selector.hover()
+        const list = selector.locator('.art-selector-list')
+        await page.waitForFunction(control => {
+          const menu = control.querySelector('.art-selector-list')
+          return menu && getComputedStyle(menu).opacity === '1'
+        }, await selector.elementHandle(), { timeout: 2500 })
+        assert.equal(await list.evaluate(menu => {
+          const frame = menu.closest('.anime-player-frame').getBoundingClientRect()
+          const box = menu.getBoundingClientRect()
+          return box.left >= frame.left && box.right <= frame.right && box.top >= frame.top
+        }), true, `${width} 像素下 ${name} 菜单完整显示`)
+        const choices = list.locator('.art-selector-item')
+        await choices.first().click({ trial: true, timeout: 2500 })
+        if (width === 320) await choices.last().click({ trial: true, timeout: 2500 })
+      }
+    }
+    const subtitleMenu = frame.locator('.art-control-localSubtitle')
+    const chooser = page.waitForEvent('filechooser')
+    await subtitleMenu.getByText('导入本地字幕', { exact: true }).click()
+    await (await chooser).setFiles([])
+    await page.mouse.move(0, 0)
+    const rate = frame.locator('.art-control-interpolation')
+    const trigger = rate.locator('.art-selector-value')
+    await trigger.focus()
+    assert.equal(await trigger.evaluate(node => document.activeElement === node), true, '帧率入口可获键盘焦点')
+    await page.keyboard.press('Enter')
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'true')
+    assert.equal(await rate.locator('.art-selector-item.art-current').evaluate(node => document.activeElement === node), true)
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Enter')
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
+    assert.equal(await rate.locator('.art-selector-item.art-current').textContent(), '原始')
+    assert.equal(await trigger.evaluate(node => document.activeElement === node), true)
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Escape')
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
+    assert.equal(await trigger.evaluate(node => document.activeElement === node), true)
+    await page.keyboard.press('Tab')
+    const nextFocus = await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 180))
+    assert.ok(nextFocus && !nextFocus.startsWith('<body'), nextFocus)
+    const play = frame.getByRole('button', { name: '播放', exact: true })
+    await play.focus({ timeout: 2000 })
+    await page.keyboard.press('Enter')
+    await frame.getByRole('button', { name: '暂停', exact: true }).waitFor({ timeout: 3000 })
+    assert.equal(await frame.locator('video').evaluate(video => video.paused), false)
+    await page.keyboard.press('Space')
+    await play.waitFor({ timeout: 3000 })
+    assert.equal(await frame.locator('video').evaluate(video => video.paused), true)
+    const full = frame.getByRole('button', { name: '网页全屏', exact: true })
+    await full.focus()
+    await page.keyboard.press('Enter')
+    const webFullscreen = page.locator('.art-fullscreen-web')
+    await webFullscreen.waitFor({ timeout: 3000 })
+    assert.equal(await webFullscreen.locator('.art-control-fullscreenWeb').evaluate(node => node === document.activeElement), true)
+    await page.keyboard.press('Enter')
+    await webFullscreen.waitFor({ state: 'hidden', timeout: 3000 })
+    assert.equal(await full.evaluate(node => node === document.activeElement), true)
+    const volume = frame.locator('.art-control-volume')
+    const wasMuted = await frame.locator('video').evaluate(video => video.muted)
+    await volume.focus()
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(muted => document.querySelector('video')?.muted === muted, !wasMuted)
+    await frame.getByRole('button', { name: wasMuted ? '静音' : '取消静音', exact: true }).waitFor({ timeout: 3000 })
+    const settings = frame.locator('.art-control-setting')
+    await settings.focus()
+    await page.keyboard.press('Enter')
+    await frame.locator('.art-settings').waitFor({ state: 'visible' })
+    await page.keyboard.press('Enter')
+    await frame.locator('.art-settings').waitFor({ state: 'hidden' })
+  } finally { await browser.close() }
+})
+
+test('单线路 HLS 定位久等后可重试，第一片从目标下载并恢复原播放意图', { timeout: 45000 }, async () => {
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
+  let releaseObsolete
+  const obsolete = new Promise(resolve => { releaseObsolete = resolve })
+  try {
+    for (const wasPlaying of [false, true]) {
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+      const requests = []
+      const media = `${mediaOrigin}/seek-retry/stream.m3u8`
+      await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
+      await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, data: {
+        title: '定位重试验收片', type: '电影', tags: [], episodes: [
+          { id: 901, episodeNo: 1, title: '正片', playbackUrl: media, mimeType: 'application/vnd.apple.mpegurl' },
+        ],
+      } } }))
+      await page.route('**/seek-retry/*', async route => {
+        const name = path.basename(new URL(route.request().url()).pathname)
+        requests.push(name)
+        const attempts = requests.filter(item => item === 'stream.m3u8').length
+        if (attempts === 1 && (name === 'stream1.ts' || name === 'stream4.ts')) await obsolete
+        await route.fulfill({ path: path.join(output, name), contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
+          headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' } }).catch(() => {})
+      })
+      await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(media)}`)
+      await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.2)
+      const video = page.locator('.anime-player-frame video')
+      if (!wasPlaying) await video.evaluate(element => element.pause())
+      await page.clock.install()
+      const bar = page.locator('.art-control-progress')
+      const box = await bar.boundingBox()
+      const duration = await video.evaluate(element => element.duration)
+      assert.ok(box && duration > 9)
+      const firstTargetRequest = page.waitForRequest('**/seek-retry/stream4.ts')
+      await page.mouse.click(box.x + box.width * 8.6 / duration, box.y + box.height / 2)
+      await firstTargetRequest
+      await page.waitForFunction(() => document.querySelector('video')?.seeking)
+      await page.clock.fastForward(600)
+      const retry = page.getByRole('button', { name: '重试定位', exact: true })
+      assert.equal(await retry.count(), 0)
+      await page.clock.fastForward(7600)
+      await retry.waitFor({ timeout: 3500 })
+      const touchTarget = await retry.boundingBox()
+      assert.ok(touchTarget?.height >= 44)
+      await retry.focus()
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(wasPlaying => {
+        const element = document.querySelector('video')
+        return element && !element.seeking && element.readyState >= 2
+          && element.currentTime >= 8.3 && element.currentTime < 10.5 && element.paused === !wasPlaying
+      }, wasPlaying, { timeout: 9500 })
+      const secondManifest = requests.lastIndexOf('stream.m3u8')
+      assert.ok(secondManifest > 0, '只重建一次播放器')
+      assert.equal(requests[secondManifest + 1], 'stream4.ts', '重新定位直接取目标分片')
+      assert.equal(await retry.count(), 0)
+      assert.equal(await page.locator('.anime-player-frame').evaluate(frame => frame === document.activeElement), true,
+        '键盘触发重试后，焦点应停留在播放器')
+      await page.close()
+    }
+  } finally {
+    releaseObsolete()
+    await browser.close()
+  }
+})
+
 test('fragment cache avoids repeat network requests and handles ranges, eviction, abort, live and no-store', { timeout: 60000 }, async () => {
   const browser = await chromium.launch()
   try {
@@ -379,6 +728,22 @@ test('detail page HLS decodes and resumes interpolation after cached seek with n
     await page.waitForTimeout(450)
     await page.mouse.click(detailCenter.x, detailCenter.y)
     await page.waitForFunction(() => !player.video.paused)
+    await page.evaluate(async () => {
+      const video = player.video
+      const paused = new Promise(resolve => video.addEventListener('pause', resolve, { once: true }))
+      video.pause()
+      await paused
+      Object.defineProperty(video, 'seeking', { configurable: true, value: true })
+      video.dispatchEvent(new Event('seeking'))
+    })
+    const seekNotice = page.locator('.player-buffering-overlay').filter({ hasText: '正在跳转到所选进度' })
+    await seekNotice.waitFor({ timeout: 3000 })
+    await seekNotice.screenshot({ path: path.join(output, 'detail-hls-seek-waiting.png') })
+    await page.evaluate(() => {
+      delete player.video.seeking
+      player.video.dispatchEvent(new Event('seeked'))
+    })
+    await seekNotice.waitFor({ state: 'hidden' })
     await page.evaluate(() => player.destroy())
   } finally { await browser.close() }
 })

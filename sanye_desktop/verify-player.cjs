@@ -16,7 +16,7 @@ const assert = require('node:assert/strict')
     child = app.process()
     report.gpu = await app.evaluate(({ app }) => app.getGPUFeatureStatus())
     const page = await app.firstWindow()
-    await page.waitForURL('http://127.0.0.1:28710/', { timeout: 180000 })
+    await page.waitForURL('sanye://app/', { timeout: 180000 })
     report.window = await app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0]
       const before = { visible: window.isVisible(), minimized: window.isMinimized(), focused: window.isFocused() }
@@ -44,7 +44,7 @@ const assert = require('node:assert/strict')
       console.log(JSON.stringify({ name, ...result }))
     }
     for (const id of [127, 133]) {
-      await page.goto(`http://127.0.0.1:28710/anime/${id}`)
+      await page.goto(`sanye://app/anime/${id}`)
       await page.locator('video').waitFor({ timeout: 30000 })
       await page.locator('video').evaluate(v => { v.muted = true; void v.play().catch(() => {}) })
       await page.waitForFunction(() => document.querySelector('video')?.currentTime > 2, undefined, { timeout: 60000 })

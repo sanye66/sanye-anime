@@ -127,8 +127,8 @@ try {
 
   const actions = page.locator('.external-result-row .external-result-actions')
   verify(await actions.getByText('直接观看', { exact: true }).count() === 1
-    && await actions.getByText('导入观看', { exact: true }).count() === 1,
-  '外部候选缺少直接观看或导入观看')
+    && await actions.getByText('申请导入', { exact: true }).count() === 1,
+  '外部候选缺少直接观看或申请导入')
 
   await actions.getByText('直接观看', { exact: true }).click()
   await page.locator('.anime-player-frame video').waitFor({ timeout: 5_000 })

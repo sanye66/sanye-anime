@@ -93,3 +93,17 @@ test('默认订阅只为已验证站点增加真实分页目录，保留来源�
   assert.equal(choices[0].sourceIndex, 1)
   assert.equal(choices[0].recommended, true)
 })
+
+test('Kazumi 优选按需添加，保留当前来源与两条独立直链规则', async () => {
+  const sub = moduleObject.exports
+  const previous = sub.subscriptionState.value.active
+  assert.equal(sub.subscriptionState.value.items.some(item => item.url === sub.kazumiPresetUrl), false)
+  assert.equal(sub.addSitePreset(sub.kazumiPresetUrl), true)
+  await sub.refreshSubscription(sub.kazumiPresetUrl)
+  assert.equal(sub.subscriptionState.value.active, previous)
+  const item = sub.subscriptionState.value.items.find(item => item.url === sub.kazumiPresetUrl)
+  const rules = JSON.parse(item.content).exportedMediaSourceDataList.mediaSources
+  assert.deepEqual(rules.map(rule => [rule.arguments.name, rule.arguments.apiConfig.delimitedRoad.name]),
+    [['光速资源', 'gsm3u8'], ['魔都资源', 'modum3u8']])
+  assert.deepEqual(Array.from(subscriptionChoices().filter(choice => choice.url === item.url), choice => choice.sourceIndex), [0, 1])
+})

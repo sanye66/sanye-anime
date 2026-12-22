@@ -64,6 +64,52 @@ before(async () => {
   } finally { await browser.close() }
 }, { timeout: 300000 })
 
+test('HLS 分片中断后恢复播放并播完本地片段', { timeout: 80000 }, async () => {
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
+  let resumeNetwork
+  const interrupted = new Promise(resolve => { resumeNetwork = resolve })
+  const requests = []
+  let failedOnce = false
+  try {
+    const page = await browser.newPage()
+    await page.route('**/api/v1/**', route => route.fulfill({ status: 503, body: '' }))
+    await page.route('**/api/v1/anime/external-preview?*', route => route.fulfill({ json: { code: 0, data: {
+      title: '分片恢复验收', type: '电影', tags: [],
+      episodes: [{ id: 901, episodeNo: 1, title: '测试片段', playbackUrl: `${externalMediaOrigin}/long.m3u8`, mimeType: 'application/vnd.apple.mpegurl' }],
+    } } }))
+    await page.route(`${externalMediaOrigin}/*`, async route => {
+      const name = path.basename(new URL(route.request().url()).pathname)
+      requests.push(name)
+      if (name === 'long1.ts' && !failedOnce) {
+        failedOnce = true
+        await interrupted
+        return route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': '*' } })
+      }
+      await route.fulfill({ path: path.join(hlsDirectory, name),
+        contentType: name.endsWith('.ts') ? 'video/mp2t' : 'application/vnd.apple.mpegurl',
+        headers: { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } })
+    })
+    await page.goto(`${origin}/watch/external?sourceUrl=${encodeURIComponent(`${externalMediaOrigin}/long.m3u8`)}`)
+    const video = page.locator('video')
+    await video.waitFor()
+    await video.evaluate(element => { element.muted = true; void element.play().catch(() => {}) })
+    await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.5)
+    await page.locator('.player-buffering-overlay').waitFor({ timeout: 8000 })
+    assert.equal(failedOnce, true)
+    const resumedAt = performance.now()
+    resumeNetwork()
+    await page.waitForFunction(() => document.querySelector('video')?.currentTime > 4, null, { timeout: 10000 })
+    const resumedAfterMs = Math.round(performance.now() - resumedAt)
+    await page.locator('.player-buffering-overlay').waitFor({ state: 'hidden' })
+    await page.waitForFunction(() => document.querySelector('video')?.ended, null, { timeout: 42000 })
+    const terminal = await video.evaluate(element => ({ duration: element.duration, ended: element.ended, error: element.error?.code ?? null }))
+    assert.equal(terminal.error, null)
+    assert.ok(requests.filter(name => name === 'long1.ts').length >= 2, '503 后应重新请求失败分片')
+    await fs.writeFile(path.join(output, 'segment-recovery.json'), JSON.stringify({ resumedAfterMs, requests, terminal }, null, 2))
+    console.log('HLS 分片恢复', JSON.stringify({ resumedAfterMs, ...terminal }))
+  } finally { resumeNetwork(); await browser.close() }
+})
+
 test('playback keeps a stable quality profile over a sustained window', { timeout: 300000 }, async () => {
   const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] })
   try {

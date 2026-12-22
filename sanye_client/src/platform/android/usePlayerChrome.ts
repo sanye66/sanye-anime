@@ -20,7 +20,7 @@ export function usePlayerChrome(options: PlayerChromeOptions) {
   const chromeMenu = ref<PlayerChromeMenu | null>(null)
   const chromeVisible = ref(true)
   const controlsBar = ref<HTMLDivElement | null>(null)
-  const playerMenu = ref<HTMLDivElement | null>(null)
+  const playerMenu = ref<HTMLElement | null>(null)
   const menuAnchorRight = ref<number | null>(null)
   const menuAnchorStyle = computed(() => (menuAnchorRight.value === null
     ? undefined
@@ -36,7 +36,11 @@ export function usePlayerChrome(options: PlayerChromeOptions) {
   function scheduleChromeHide() {
     clearChromeTimer()
     if (!options.stageFullscreen.value || !options.playing.value || options.playerError.value || chromeMenu.value) return
-    chromeTimer = window.setTimeout(() => { chromeVisible.value = false }, 3200)
+    chromeTimer = window.setTimeout(() => {
+      chromeTimer = undefined
+      // 键盘焦点离开控件后，由 focusout 重新安排自动隐藏。
+      if (!controlsBar.value?.querySelector(':focus-visible')) chromeVisible.value = false
+    }, 3200)
   }
 
   function showChrome() {
@@ -47,6 +51,7 @@ export function usePlayerChrome(options: PlayerChromeOptions) {
   function focusPlayerMenu() {
     const menu = playerMenu.value
     if (!menu) return
+    if (menu instanceof HTMLDialogElement && !menu.open) menu.showModal()
     ;(visibleFocusables(menu)[0] ?? menu).focus()
   }
 
@@ -55,6 +60,7 @@ export function usePlayerChrome(options: PlayerChromeOptions) {
     const trigger = menuTrigger
     chromeMenu.value = null
     menuTrigger = null
+    if (playerMenu.value instanceof HTMLDialogElement) playerMenu.value.close()
     showChrome()
     if (restoreFocus) void nextTick(() => {
       window.setTimeout(() => {
@@ -113,7 +119,7 @@ export function usePlayerChrome(options: PlayerChromeOptions) {
     chromeVisible.value = true
     clearChromeTimer()
     const bar = controlsBar.value
-    if (!button || !bar) menuAnchorRight.value = null
+    if (next === 'episodes' || !button || !bar) menuAnchorRight.value = null
     else {
       const barBox = bar.getBoundingClientRect()
       const paddingRight = Number.parseFloat(window.getComputedStyle(bar).paddingRight) || 0

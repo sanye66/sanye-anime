@@ -6,6 +6,7 @@ import android.app.PictureInPictureParams;
 import android.content.pm.PackageManager;
 import android.util.Rational;
 import android.content.Intent;
+import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
@@ -17,12 +18,12 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -85,6 +86,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     private MediaSession mediaSession;
     private Media3PlaybackMetrics metrics;
     private Media3PlaybackWatchdog watchdog;
+    private final Media3BufferingSuggestion bufferingSuggestion = new Media3BufferingSuggestion();
     private Media3VideoMetrics videoMetrics;
     private Player.Listener playbackListener;
     private AnalyticsListener analyticsListener;
@@ -112,6 +114,9 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     };
     private AtomicLong renderedPositionUs = new AtomicLong(C.TIME_UNSET);
     private boolean userSeeking;
+    private long seekBufferStartedAt = C.TIME_UNSET;
+    private Media3SafeDataSource.NetworkLoads mediaLoads;
+    private boolean seekRetryVisible;
     private PlayerView video;
     private PlayerControlView controls;
     private LinearLayout root;
@@ -120,9 +125,13 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     private final Runnable hideGestureHud = () -> { if (gestureHud != null) gestureHud.setVisibility(View.GONE); };
     private TextView heading;
     private TextView status;
-    private LinearLayout actions;
-    private HorizontalScrollView actionBar;
+    private LinearLayout playbackNotices;
+    private ActionBar actionBar;
     private Button fullScreenButton;
+    private Button episodesButton;
+    private Button nextButton;
+    private Button switchLineButton;
+    private Button cancelAutoNextButton;
     private boolean fullscreen;
     private boolean pictureInPicture;
     private boolean pictureInPictureRequested;
@@ -225,6 +234,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         });
         heading = text(18);
         heading.setMaxLines(2);
+        heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
         heading.setPadding(dp(16), dp(12), dp(16), dp(8));
         root.addView(heading, new LinearLayout.LayoutParams(-1, -2));
         video = new PlayerView(this);
@@ -302,29 +312,54 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                 if (watchdog != null) watchdog.discontinuity(SystemClock.elapsedRealtime(), renderedPositionUs.get());
             }
         });
-        actions = new LinearLayout(this);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        HorizontalScrollView bar = new HorizontalScrollView(this);
-        actionBar = bar;
-        bar.setHorizontalScrollBarEnabled(false);
-        bar.addView(actions, new HorizontalScrollView.LayoutParams(-2, -1));
-        FrameLayout.LayoutParams toolbar = new FrameLayout.LayoutParams(-1, dp(48), Gravity.BOTTOM);
-        stage.addView(bar, toolbar);
+        actionBar = new ActionBar(this);
+        actionBar.setBackgroundColor(Color.rgb(8, 20, 40));
+        stage.addView(actionBar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        actionBar.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                updateControllerInsets());
         gestureHud = text(16);
         gestureHud.setPadding(dp(16), dp(8), dp(16), dp(8));
         gestureHud.setBackgroundColor(Color.argb(200, 8, 20, 40));
         gestureHud.setVisibility(View.GONE);
         stage.addView(gestureHud, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-        bar.setBackgroundColor(Color.rgb(8, 20, 40));
         video.setControllerVisibilityListener((PlayerView.ControllerVisibilityListener) visibility -> {
             if (!pictureInPicture) actionBar.setVisibility(fullscreen ? visibility : View.VISIBLE);
         });
         button("返回", () -> close("closed", null));
         fullScreenButton = button("全屏", () -> setFullscreen(!fullscreen));
-        button("选集", this::episodes);
-        button("下一集", () -> { if (request != null && request.getBoolean("hasNext", false)) close("action", "next"); else toast("已是最后一集"); });
+        episodesButton = button("选集", this::episodes);
+        nextButton = button("下一集", () -> close("action", "next"));
         lockButton = button("锁定", () -> setLocked(!locked));
         button("工具", this::tools);
+        switchLineButton = actionButton("切换线路");
+        switchLineButton.setVisibility(View.GONE);
+        switchLineButton.setOnClickListener(view -> {
+            String action = switchLineButton.getText().toString();
+            updateBufferingSuggestion(SystemClock.elapsedRealtime());
+            if (view.getVisibility() != View.VISIBLE || !action.contentEquals(switchLineButton.getText())) return;
+            switch (action) {
+                case "重试定位" -> retryMedia(true);
+                case "重试播放" -> retryMedia(false);
+                case "切换线路" -> close("action", "switch");
+            }
+        });
+        status = text(14);
+        status.setPadding(dp(16), dp(10), dp(16), dp(10));
+        status.setBackgroundColor(Color.argb(235, 8, 20, 40));
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setVisibility(View.GONE);
+        FrameLayout statusSlot = new FrameLayout(this);
+        statusSlot.addView(status, new FrameLayout.LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL));
+        playbackNotices = new LinearLayout(this);
+        playbackNotices.setGravity(Gravity.CENTER_VERTICAL);
+        playbackNotices.addView(statusSlot, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams actionLayout = new LinearLayout.LayoutParams(-2, -2);
+        actionLayout.setMarginStart(dp(8));
+        playbackNotices.addView(switchLineButton, actionLayout);
+        FrameLayout.LayoutParams noticesLayout = new FrameLayout.LayoutParams(-1, -2, Gravity.TOP);
+        noticesLayout.setMarginStart(dp(12));
+        noticesLayout.setMarginEnd(dp(12));
+        stage.addView(playbackNotices, noticesLayout);
         transitionPanel = new LinearLayout(this);
         transitionPanel.setOrientation(LinearLayout.VERTICAL);
         transitionPanel.setGravity(Gravity.CENTER);
@@ -334,9 +369,6 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         transitionPanel.addView(transitionLabel);
         transitionPanel.setVisibility(View.GONE);
         stage.addView(transitionPanel, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
-        status = text(14);
-        status.setPadding(dp(16), dp(12), dp(16), dp(12));
-        root.addView(status, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
         controls.show();
     }
@@ -355,21 +387,77 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     }
 
     private Button button(String label, Runnable action) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setTextSize(13);
-        button.setTextColor(Color.rgb(8, 20, 40));
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(243, 200, 107)));
-        button.setMinWidth(0);
-        button.setMinimumWidth(0);
-        button.setPadding(dp(10), 0, dp(10), 0);
-        actions.addView(button, new LinearLayout.LayoutParams(-2, dp(48)));
+        Button button = actionButton(label);
+        actionBar.addView(button, new ViewGroup.LayoutParams(-2, -2));
         button.setOnClickListener(view -> {
             if (locked && button != lockButton && !"返回".contentEquals(button.getText())) return;
             if (handoff && button != lockButton && !"返回".contentEquals(button.getText())) return;
             action.run();
         });
         return button;
+    }
+
+    private Button actionButton(String label) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(13);
+        button.setAllCaps(false);
+        button.setTextColor(new android.content.res.ColorStateList(
+                new int[][] { new int[] { -android.R.attr.state_enabled }, new int[] {} },
+                new int[] { Color.rgb(151, 169, 184), Color.rgb(232, 238, 245) }));
+        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(18, 42, 63)));
+        button.setMinWidth(dp(48));
+        button.setMinimumWidth(dp(48));
+        button.setMinHeight(dp(48));
+        button.setMinimumHeight(dp(48));
+        button.setPadding(dp(10), 0, dp(10), 0);
+        return button;
+    }
+
+    private static final class ActionBar extends ViewGroup {
+        private record Row(List<View> buttons, int width, int height) {}
+        private final List<Row> rows = new ArrayList<>();
+
+        ActionBar(Context context) { super(context); }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = MeasureSpec.getSize(widthSpec);
+            rows.clear();
+            List<View> buttons = new ArrayList<>();
+            int rowWidth = 0, rowHeight = 0, totalHeight = 0;
+            for (int index = 0; index < getChildCount(); index++) {
+                View button = getChildAt(index);
+                if (button.getVisibility() == View.GONE) continue;
+                measureChild(button, widthSpec, heightSpec);
+                int buttonWidth = button.getMeasuredWidth();
+                if (!buttons.isEmpty() && rowWidth + buttonWidth > width) {
+                    rows.add(new Row(buttons, rowWidth, rowHeight));
+                    totalHeight += rowHeight;
+                    buttons = new ArrayList<>();
+                    rowWidth = rowHeight = 0;
+                }
+                buttons.add(button);
+                rowWidth += buttonWidth;
+                rowHeight = Math.max(rowHeight, button.getMeasuredHeight());
+            }
+            if (!buttons.isEmpty()) rows.add(new Row(buttons, rowWidth, rowHeight));
+            setMeasuredDimension(width, resolveSize(totalHeight + rowHeight, heightSpec));
+        }
+
+        @Override protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            int width = right - left, y = 0;
+            for (Row row : rows) {
+                int x = (width - row.width()) / 2;
+                for (View button : row.buttons()) {
+                    int w = button.getMeasuredWidth(), h = button.getMeasuredHeight();
+                    int childLeft = getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? width - x - w : x;
+                    int childTop = y + (row.height() - h) / 2;
+                    button.layout(childLeft, childTop, childLeft + w, childTop + h);
+                    x += w;
+                }
+                y += row.height();
+            }
+        }
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
@@ -386,27 +474,36 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     }
 
     private void setLocked(boolean enabled) {
+        boolean unlocking = locked && !enabled;
         locked = enabled;
+        if (locked) clearBufferingSuggestion();
         restoreBoost();
         lockButton.setText(enabled ? "解锁" : "锁定");
         video.setUseController(!enabled && !handoff);
-        for (int index = 0; index < actions.getChildCount(); index++) {
-            View child = actions.getChildAt(index);
+        for (int index = 0; index < actionBar.getChildCount(); index++) {
+            View child = actionBar.getChildAt(index);
             child.setEnabled(!enabled || child == lockButton || (child instanceof Button && "返回".contentEquals(((Button) child).getText())));
         }
-        if (enabled) { video.hideController(); actionBar.setVisibility(View.VISIBLE); }
+        if (enabled) {
+            video.hideController();
+            actionBar.setVisibility(View.VISIBLE);
+        } else if (unlocking && !handoff && !pictureInPicture) {
+            video.showController();
+        }
     }
 
-    private void panelButton(String label, Runnable action) {
+    private Button panelButton(String label, Runnable action) {
         Button entry = new Button(this);
         entry.setText(label);
+        entry.setAllCaps(false);
         entry.setTextColor(Color.rgb(8, 20, 40));
-        entry.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(243, 200, 107)));
+        entry.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(234, 242, 196)));
         transitionPanel.addView(entry, new LinearLayout.LayoutParams(-1, -2));
         entry.setOnClickListener(view -> {
             if (locked && !"返回".equals(label)) { toast("请先解锁"); return; }
             action.run();
         });
+        return entry;
     }
 
     private void showTransition(String message, boolean waiting) {
@@ -424,12 +521,17 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
 
     private void cancelAutoNext() {
         main.removeCallbacks(autoNextTick);
+        if (cancelAutoNextButton != null) {
+            cancelAutoNextButton.setVisibility(View.GONE);
+            cancelAutoNextButton = null;
+        }
         if (endedPanel && transitionLabel != null) transitionLabel.setText("播放结束");
     }
 
     private void showEnded() {
         if (endedPanel || handoff || closing) return;
         endedPanel = true;
+        clearBufferingSuggestion();
         transitionPanel.removeViews(1, transitionPanel.getChildCount() - 1);
         transitionLabel.setText("播放结束");
         transitionPanel.setVisibility(View.VISIBLE);
@@ -441,9 +543,10 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             }
         });
         if (request.getBoolean("hasNext", false)) panelButton("下一集", () -> close("action", "next"));
-        panelButton("取消自动连播", this::cancelAutoNext);
+        boolean autoNext = canAutoNext();
+        if (autoNext) cancelAutoNextButton = panelButton("取消自动连播", this::cancelAutoNext);
         panelButton("返回", () -> close("closed", null));
-        if (canAutoNext()) { autoNextRemaining = Media3Tuning.AUTO_NEXT_SECONDS; main.post(autoNextTick); }
+        if (autoNext) { autoNextRemaining = Media3Tuning.AUTO_NEXT_SECONDS; main.post(autoNextTick); }
     }
 
     private void resizeVideo() {
@@ -463,13 +566,34 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         FrameLayout.LayoutParams toolbar = (FrameLayout.LayoutParams) actionBar.getLayoutParams();
         int toolbarGravity = fullscreen ? Gravity.TOP : Gravity.BOTTOM;
         if (toolbar.gravity != toolbarGravity) { toolbar.gravity = toolbarGravity; actionBar.setLayoutParams(toolbar); }
-        controls.setPadding(0, fullscreen ? dp(48) : 0, 0, fullscreen ? 0 : dp(48));
+        updateControllerInsets();
+    }
+
+    private void updateControllerInsets() {
+        int height = pictureInPicture ? 0 : actionBar.getHeight();
+        int top = fullscreen ? height : 0;
+        int bottom = fullscreen ? 0 : height;
+        if (controls.getPaddingTop() != top || controls.getPaddingBottom() != bottom) {
+            controls.setPadding(0, top, 0, bottom);
+        }
+        FrameLayout.LayoutParams noticesLayout = (FrameLayout.LayoutParams) playbackNotices.getLayoutParams();
+        int margin = top + dp(12);
+        if (noticesLayout.topMargin != margin) {
+            noticesLayout.topMargin = margin;
+            playbackNotices.setLayoutParams(noticesLayout);
+        }
+    }
+
+
+    private void updateStatusVisibility() {
+        boolean visible = !pictureInPicture && !handoff && status.getText().length() > 0;
+        status.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
     private void setFullscreen(boolean enabled) {
         fullscreen = enabled;
         heading.setVisibility(enabled ? View.GONE : View.VISIBLE);
-        status.setVisibility(enabled || status.getText().length() == 0 ? View.GONE : View.VISIBLE);
+        updateStatusVisibility();
         fullScreenButton.setText(enabled ? "退出全屏" : "全屏");
         setRequestedOrientation(enabled ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         if (enabled) WindowCompat.getInsetsController(getWindow(), root).hide(WindowInsetsCompat.Type.systemBars());
@@ -480,6 +604,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     private void enterSmallWindow() {
         if (player == null || closing || !firstFrame) { toast("画面就绪后可以进入小窗"); return; }
         pictureInPictureRequested = true;
+        clearBufferingSuggestion();
         try {
             if (!enterPictureInPictureMode(new PictureInPictureParams.Builder().setAspectRatio(new Rational(16, 9)).build())) {
                 pictureInPictureRequested = false;
@@ -501,13 +626,14 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         super.onPictureInPictureModeChanged(enabled, configuration);
         pictureInPictureRequested = false;
         pictureInPicture = enabled;
+        if (enabled) clearBufferingSuggestion();
         cancelAutoNext();
         restoreBoost();
         wasPictureInPicture |= enabled;
         heading.setVisibility(enabled || fullscreen ? View.GONE : View.VISIBLE);
         controls.setVisibility(enabled ? View.GONE : View.VISIBLE);
         actionBar.setVisibility(enabled ? View.GONE : View.VISIBLE);
-        status.setVisibility(enabled || fullscreen || status.getText().length() == 0 ? View.GONE : View.VISIBLE);
+        updateStatusVisibility();
         resizeVideo();
         if (player != null && !enabled && !foreground && !allowsBackgroundPlayback()) player.pause();
         emit(enabled ? "pip" : "foreground", null, false);
@@ -536,6 +662,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
 
     void replace(Bundle incoming) {
         if (closing || SanyeMedia3Plugin.owner(incoming) == null) return;
+        clearBufferingSuggestion();
         subtitlePlayback.cancel();
         subtitleRequestToken = "";
         restoreBoost();
@@ -549,6 +676,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         if (player != null) {
             if (playbackListener != null) player.removeListener(playbackListener);
             if (analyticsListener != null) player.removeAnalyticsListener(analyticsListener);
+            cancelMediaLoads();
             player.stop();
             player.clearMediaItems();
             player.setTrackSelectionParameters(resetTrackSelection(player.getTrackSelectionParameters()));
@@ -559,6 +687,10 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         transitionPanel.setVisibility(View.GONE);
         setLocked(false);
         request = new Bundle(incoming);
+        ArrayList<Bundle> choices = request.getParcelableArrayList("choices");
+        episodesButton.setVisibility(choices != null && choices.size() > 1 ? View.VISIBLE : View.GONE);
+        episodesButton.setText(choices != null && !choices.isEmpty() && "线路".equals(choices.get(0).getString("group")) ? "线路" : "选集");
+        nextButton.setVisibility(request.getBoolean("hasNext", false) ? View.VISIBLE : View.GONE);
         enhancementMode = Media3EnhancementPolicy.normalize(
                 request.getString("enhancementMode", Media3EnhancementPolicy.OFF));
         loadTrackPreferences(request.getString("title", ""));
@@ -569,11 +701,23 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         videoMetrics = new Media3VideoMetrics();
         watchdog = new Media3PlaybackWatchdog(SystemClock.elapsedRealtime(), request.getInt("firstFrameTimeoutMs", 30000));
         userSeeking = false;
-        heading.setText(getString(R.string.sanye_media3_heading, request.getString("title", "正在播放"), request.getString("episode", "")));
+        String title = request.getString("title", "正在播放").trim();
+        String episode = request.getString("episode", "").trim();
+        android.text.SpannableStringBuilder headingCopy = new android.text.SpannableStringBuilder(title);
+        headingCopy.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.BOLD), 0, title.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        if (!episode.isEmpty() && !episode.equals(title)) {
+            headingCopy.append("\n");
+            int episodeStart = headingCopy.length();
+            headingCopy.append(episode);
+            headingCopy.setSpan(new android.text.style.RelativeSizeSpan(.8f), episodeStart, headingCopy.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        heading.setText(headingCopy);
         boolean light = request.getBoolean("lightTheme", false);
         root.setBackgroundColor(light ? Color.rgb(248, 243, 231) : Color.rgb(8, 20, 40));
+        var systemBars = WindowCompat.getInsetsController(getWindow(), root);
+        systemBars.setAppearanceLightStatusBars(light);
+        systemBars.setAppearanceLightNavigationBars(light);
         heading.setTextColor(light ? Color.rgb(38, 56, 69) : Color.rgb(248, 243, 231));
-        status.setTextColor(light ? Color.rgb(77, 96, 107) : Color.rgb(156, 178, 194));
         prepare((long) (request.getDouble("position", 0) * 1000), request.getBoolean("autoPlay", true));
         main.removeCallbacks(progress);
         main.post(progress);
@@ -658,6 +802,8 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     }
 
     private void prepare(long position, boolean autoplay) {
+        clearBufferingSuggestion();
+        seekBufferStartedAt = C.TIME_UNSET;
         int sessionGeneration = ++generation;
         if (player == null) {
             refreshMemoryBudget();
@@ -699,8 +845,10 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                 if (!valid()) return;
                 video.setKeepScreenOn(current.isPlaying());
                 String message = !error.isEmpty() ? error : current.getPlaybackState() == Player.STATE_BUFFERING ? "正在缓冲…" : "";
-                status.setText(message);
-                status.setVisibility(!fullscreen && !pictureInPicture && !message.isEmpty() ? View.VISIBLE : View.GONE);
+                if (!android.text.TextUtils.equals(status.getText(), message)) {
+                    status.setText(message);
+                }
+                updateStatusVisibility();
                 if (current.getPlaybackState() != Player.STATE_ENDED && checkBudget()) return;
                 emit(null, null, false);
                 if (current.getPlaybackState() == Player.STATE_ENDED) showEnded();
@@ -733,9 +881,15 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                 close("error", null);
             }
             @Override public void onPositionDiscontinuity(@NonNull Player.PositionInfo before, @NonNull Player.PositionInfo after, int reason) {
-                if (valid() && metrics != null) metrics.discontinuity(SystemClock.elapsedRealtime(), after.positionMs);
-                if (valid() && watchdog != null) watchdog.discontinuity(SystemClock.elapsedRealtime(), renderedPositionUs.get());
-                if (valid() && reason == Player.DISCONTINUITY_REASON_SEEK && videoMetrics != null) videoMetrics.seeking(SystemClock.elapsedRealtime());
+                if (!valid()) return;
+                long now = SystemClock.elapsedRealtime();
+                if (metrics != null) metrics.discontinuity(now, after.positionMs);
+                if (watchdog != null) watchdog.discontinuity(now, renderedPositionUs.get());
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    if (videoMetrics != null) videoMetrics.seeking(now);
+                    seekBufferStartedAt = now;
+                    clearBufferingSuggestion();
+                }
             }
             @Override public void onPlaybackParametersChanged(@NonNull androidx.media3.common.PlaybackParameters parameters) {
                 if (!valid()) return;
@@ -781,7 +935,8 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                 return;
             }
         }
-        current.setMediaSource(new DefaultMediaSourceFactory(Media3SafeDataSource.factory(this, subtitleFile, headers, cache))
+        mediaLoads = new Media3SafeDataSource.NetworkLoads(Media3SafeDataSource.networkClient());
+        current.setMediaSource(new DefaultMediaSourceFactory(Media3SafeDataSource.factory(this, subtitleFile, headers, cache, mediaLoads))
                 .createMediaSource(media.build()), Math.max(0, position));
         current.prepare();
         ForwardingPlayer systemPlayer = new ForwardingPlayer(current) {
@@ -888,6 +1043,8 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             restoreBoost();
             cancelAutoNext();
             handoff = true;
+            clearBufferingSuggestion();
+            updateStatusVisibility();
             main.removeCallbacks(progress);
             watchdog = null;
             if (player != null) player.pause();
@@ -911,6 +1068,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     }
 
     private void release(String reason, boolean closed, String action) {
+        clearBufferingSuggestion();
         restoreBoost();
         main.removeCallbacks(progress);
         main.removeCallbacks(sleep);
@@ -919,6 +1077,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         if (player != null) {
             if (!handoff) emit(reason, action, closed);
             generation++;
+            cancelMediaLoads();
             if (mediaSession != null) { mediaSession.release(); mediaSession = null; }
             video.setPlayer(null);
             controls.setPlayer(null);
@@ -962,6 +1121,11 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         super.onPause();
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) clearBufferingSuggestion();
+    }
+
     @Override protected void onDestroy() {
         if (!closing) {
             closing = true;
@@ -982,16 +1146,69 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
 
     private void toast(String message) { Toast.makeText(this, message, Toast.LENGTH_SHORT).show(); }
 
+    private void clearBufferingSuggestion() {
+        bufferingSuggestion.reset();
+        seekRetryVisible = false;
+        if (switchLineButton != null) switchLineButton.setVisibility(View.GONE);
+    }
+
+    private void retryMedia(boolean seeking) {
+        if (player == null) return;
+        long target = Math.max(0, player.getCurrentPosition());
+        boolean autoplay = player.getPlayWhenReady();
+        long now = SystemClock.elapsedRealtime();
+        clearBufferingSuggestion();
+        if (playbackListener != null) player.removeListener(playbackListener);
+        if (analyticsListener != null) player.removeAnalyticsListener(analyticsListener);
+        cancelMediaLoads();
+        player.stop();
+        prepare(target, autoplay);
+        if (seeking) seekBufferStartedAt = now;
+        emit(seeking ? "seekRetry" : "bufferRetry", null, false);
+    }
+
+    private void cancelMediaLoads() {
+        if (mediaLoads != null) mediaLoads.cancel();
+        mediaLoads = null;
+    }
+
+    private void updateBufferingSuggestion(long now) {
+        if (switchLineButton == null || player == null || request == null) return;
+        int state = player.getPlaybackState();
+        if (state == Player.STATE_READY || state == Player.STATE_ENDED) seekBufferStartedAt = C.TIME_UNSET;
+        boolean interactive = firstFrame && foreground && hasWindowFocus() && !locked && !userSeeking
+                && !pictureInPicture && !pictureInPictureRequested && !endedPanel && !closing && !handoff;
+        seekRetryVisible = seekBufferStartedAt != C.TIME_UNSET
+                && Media3PlaybackWatchdog.offerSeekRetry(now - seekBufferStartedAt, interactive, state == Player.STATE_BUFFERING);
+        boolean eligible = interactive && seekBufferStartedAt == C.TIME_UNSET
+                && (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
+                && player.getPlayWhenReady() && player.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE;
+        boolean hasAlternateLine = request.getBoolean("hasAlternateLine", false);
+        boolean offerSwitch = bufferingSuggestion.observe(now, eligible, state == Player.STATE_BUFFERING) && hasAlternateLine;
+        MediaItem media = player.getCurrentMediaItem();
+        String scheme = media != null && media.localConfiguration != null ? media.localConfiguration.uri.getScheme() : null;
+        boolean offerRetry = !hasAlternateLine && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                && bufferingSuggestion.offerPlaybackRetry(now);
+        String action = seekRetryVisible ? "重试定位" : offerRetry ? "重试播放" : "切换线路";
+        if (!action.contentEquals(switchLineButton.getText())) switchLineButton.setText(action);
+        switchLineButton.setVisibility(offerSwitch || offerRetry || seekRetryVisible ? View.VISIBLE : View.GONE);
+    }
+
     private boolean checkBudget() {
+        long now = SystemClock.elapsedRealtime();
+        updateBufferingSuggestion(now);
         if (watchdog == null || player == null || closing) return false;
         if (player.getPlaybackState() == Player.STATE_ENDED) { watchdog = null; return false; }
-        Media3PlaybackWatchdog.Failure failure = watchdog.observe(SystemClock.elapsedRealtime(), renderedPositionUs.get(),
+        Media3PlaybackWatchdog.Failure failure = watchdog.observe(now, renderedPositionUs.get(),
                 foreground || pictureInPicture || allowsBackgroundPlayback(),
                 player.getPlayWhenReady() && player.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE,
                 player.getPlaybackState() == Player.STATE_BUFFERING, firstFrame, userSeeking);
         if (failure == Media3PlaybackWatchdog.Failure.NONE) return false;
-        error = failure == Media3PlaybackWatchdog.Failure.FIRST_FRAME_TIMEOUT ? "起播超过等待预算，请尝试同集备用线路"
-                : "播放已连续停滞 12 秒，请尝试同集备用线路";
+        if (failure == Media3PlaybackWatchdog.Failure.STALLED && seekBufferStartedAt != C.TIME_UNSET
+                && Media3PlaybackWatchdog.allowSeekRecoveryWindow(now - seekBufferStartedAt,
+                        seekRetryVisible, player.getPlaybackState() == Player.STATE_BUFFERING)) return false;
+        error = failure == Media3PlaybackWatchdog.Failure.FIRST_FRAME_TIMEOUT ? "等待超时，视频尚未开始播放。"
+                : "播放已连续停滞 12 秒。";
         errorCode = failure == Media3PlaybackWatchdog.Failure.FIRST_FRAME_TIMEOUT ? "E_FIRST_FRAME_TIMEOUT" : "E_FRAME_STALLED";
         close("error", null);
         return true;
@@ -1008,21 +1225,31 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
 
     private void tools() {
         if (player == null || closing) return;
-        String[] choices = {"播放速度", "音轨", "睡眠定时", "重试播放", "切换线路", "清晰度", "画质增强", "上一集", "下一集", "小窗播放"};
-        dialog().setTitle("播放工具").setItems(choices, (dialog, selected) -> {
+        List<String> choices = new ArrayList<>(List.of("播放速度", "音轨", "睡眠定时", "重试播放"));
+        if (request.getBoolean("hasAlternateLine", false)) choices.add("切换到备用线路");
+        choices.addAll(List.of("清晰度", "画质增强", "上一集", "下一集", "小窗播放"));
+        dialog().setTitle("播放工具").setItems(choices.toArray(new String[0]), (dialog, selected) -> {
             if (player == null || closing) return;
-            switch (selected) {
-                case 0: speeds(); break;
-                case 1: tracks(C.TRACK_TYPE_AUDIO); break;
-                case 2: sleepTimer(); break;
-                case 3: close("action", "retry"); break;
-                case 4: episodes(); break;
-                case 5: tracks(C.TRACK_TYPE_VIDEO); break;
-                case 6: enhancement(); break;
-                case 7: if (request.getBoolean("hasPrevious", false)) close("action", "previous"); else toast("已是第一集"); break;
-                case 8: if (request.getBoolean("hasNext", false)) close("action", "next"); else toast("已是最后一集"); break;
-                case 9: if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) enterSmallWindow(); else toast("当前设备不支持小窗"); break;
-                default: break;
+            switch (choices.get(selected)) {
+                case "播放速度" -> speeds();
+                case "音轨" -> tracks(C.TRACK_TYPE_AUDIO);
+                case "睡眠定时" -> sleepTimer();
+                case "重试播放" -> close("action", "retry");
+                case "切换到备用线路" -> close("action", "switch");
+                case "清晰度" -> tracks(C.TRACK_TYPE_VIDEO);
+                case "画质增强" -> enhancement();
+                case "上一集" -> {
+                    if (request.getBoolean("hasPrevious", false)) close("action", "previous");
+                    else toast("已是第一集");
+                }
+                case "下一集" -> {
+                    if (request.getBoolean("hasNext", false)) close("action", "next");
+                    else toast("已是最后一集");
+                }
+                case "小窗播放" -> {
+                    if (getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) enterSmallWindow();
+                    else toast("当前设备不支持小窗");
+                }
             }
         }).show();
     }
@@ -1094,6 +1321,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         enhancementMode = Media3EnhancementPolicy.normalize(fallbackMode);
         appliedEnhancementMode = "";
         generation++;
+        cancelMediaLoads();
         if (mediaSession != null) {
             mediaSession.release();
             mediaSession = null;
@@ -1165,7 +1393,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             }).setNegativeButton("取消", null).show();
             return;
         }
-        showEpisodes(entries, "选集");
+        showEpisodes(entries, "线路".equals(entries.get(0).getString("group")) ? "选择线路" : "选集");
     }
 
     private void showEpisodes(java.util.ArrayList<Bundle> entries, String title) {

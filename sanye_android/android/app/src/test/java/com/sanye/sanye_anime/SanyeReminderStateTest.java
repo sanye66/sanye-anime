@@ -8,6 +8,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SanyeReminderStateTest {
+    @Test public void schedulingAnotherReminderPreservesDelayedBroadcast() {
+        long now = 1_700_000_000_000L;
+        long dueAt = now + 30_000;
+        JsonArray items = SanyeReminderState.withScheduled(new JsonArray(), "first", "先到期", "", dueAt, now);
+        items = SanyeReminderState.withScheduled(items, "second", "后登记", "", now + 90_000, now + 40_000);
+        assertNotNull(SanyeReminderState.findCurrent(items, "first", dueAt));
+        assertNotNull(SanyeReminderState.findCurrent(items, "second", now + 90_000));
+    }
     @Test public void normalizePrunesExpiredAndKeepsOneLatestItemPerId() throws Exception {
         long now = 1_000_000;
         JsonArray source = new JsonArray();

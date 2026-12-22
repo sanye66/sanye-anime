@@ -2,7 +2,6 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { authApi } from '@/api/auth'
 import { getRefreshToken } from '@/auth/session'
 import { prefetchRoute } from '@/router'
 import { desktopMode } from '@/desktop'
@@ -10,12 +9,19 @@ import { desktopMode } from '@/desktop'
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const loggingOut = ref(false)
 
 /** 先通知服务端注销，再清理本地会话并回到首页。 */
 async function logout() {
-  await authApi.logout(getRefreshToken()).catch(() => {})
-  auth.logout()
-  await router.push('/')
+  if (loggingOut.value) return
+  loggingOut.value = true
+  try {
+    await import('@/api/auth').then(({ authApi }) => authApi.logout(getRefreshToken())).catch(() => {})
+    auth.logout()
+    await router.push('/')
+  } finally {
+    loggingOut.value = false
+  }
 }
 
 const navigation = [
@@ -73,9 +79,11 @@ function goBack() {
 
 watch(() => route.query.keyword, value => { searchKeyword.value = typeof value === 'string' ? value : '' }, { immediate: true })
 
-watch(() => route.fullPath, async () => {
+watch(() => [route.path, route.fullPath] as const, async ([path], [previousPath]) => {
   await nextTick()
   document.title = `${pageTitle.value} · sanye_anime`
+  if (path === previousPath && route.name === 'search'
+    && document.activeElement?.closest('.search-panel')) return
   mainPanel.value?.focus({ preventScroll: true })
 })
 
@@ -103,9 +111,10 @@ function warmInternalLink(event: PointerEvent | FocusEvent) {
   prefetchRoute(`${url.pathname}${url.search}`)
 }
 
-/** 聚焦顶部搜索输入框，供快捷键调用。 */
+/** 搜索页优先聚焦正文搜索框，其余页面使用顶部入口。 */
 function focusSearch() {
-  document.querySelector<HTMLInputElement>('.topbar-search input')?.focus()
+  const selector = route.name === 'search' ? '.large-search input' : '.topbar-search input'
+  document.querySelector<HTMLInputElement>(selector)?.focus()
 }
 
 const focusableSelector = [
@@ -211,7 +220,7 @@ onUnmounted(() => {
     </aside>
 
     <main id="main-content" ref="mainPanel" class="main-panel" tabindex="-1" aria-labelledby="page-title">
-      <header class="topbar">
+      <header class="topbar" :class="{ 'topbar--search-results': route.name === 'search' }">
         <div class="page-heading">
           <button v-if="route.path !== '/'" type="button" class="page-back" aria-label="返回上一级" title="返回上一级" @click="goBack"><span aria-hidden="true">←</span></button>
           <div>
@@ -220,7 +229,7 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="topbar-actions">
-          <form class="topbar-search" role="search" @submit.prevent="submitSearch">
+          <form v-if="route.name !== 'search'" class="topbar-search" role="search" @submit.prevent="submitSearch">
             <svg class="topbar-search-icon" viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="10.8" cy="10.8" r="6.4" />
               <path d="m15.7 15.7 4.1 4.1" />
@@ -245,7 +254,7 @@ onUnmounted(() => {
             <button class="avatar-button" type="button" title="个人中心" aria-label="进入个人中心" @click="void router.push('/mine')">
               {{ auth.user?.nickname?.slice(0, 1) ?? '林' }}
             </button>
-            <button class="logout-button" type="button" title="退出登录" aria-label="退出登录" @click="void logout()">退出</button>
+            <button class="profile-button logout-button" type="button" title="退出登录" :aria-label="loggingOut ? '正在退出…' : '退出登录'" :disabled="loggingOut" @click="void logout()">{{ loggingOut ? '正在退出…' : '退出' }}</button>
           </template>
           <button v-else-if="!desktopMode" class="profile-button" type="button" aria-label="登录账号" @click="auth.loginRedirect()">登录</button>
         </div>

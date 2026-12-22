@@ -237,6 +237,11 @@ public class JdbcAnimeCatalogStore implements AnimeCatalogStore {
 
     /** 通过来源地址单条查询，供重复导入幂等判断使用。 */
     @Override
+    public void lockImportTitle(String title) {
+        jdbc.queryForList("select pg_advisory_xact_lock(hashtextextended(lower(?), 417))", title);
+    }
+
+    @Override
     public AnimeCard findBySource(String source) {
         if (source == null || source.isBlank()) return null;
         return jdbc.query("select " + COLUMNS + " from " + table()

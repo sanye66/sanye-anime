@@ -3,11 +3,12 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 import { http } from './api/http'
 
 export interface SubscriptionSource { name: string; factoryId: string; version: number; retired?: boolean; provisional?: boolean }
-export interface Subscription { url: string; name: string; sources: SubscriptionSource[]; content?: string; updatedAt?: number }
+export interface Subscription { url: string; name: string; sources: SubscriptionSource[]; content?: string; updatedAt?: number; localEdited?: boolean }
 const key = 'sanye:subscriptions:v1'
 const sitePresetKey = 'sanye:subscriptions:site-presets:v1'
 const fengcheUrl = 'https://apps.fengctv.com.cn/'
 const gongheguoUrl = 'https://v.dm-ghg.cn/'
+export const kazumiPresetUrl = 'https://raw.githubusercontent.com/JHeyzo/KazumiRules/main/index.json'
 // 站内公告指向 fcccc.cc；使用已核对的搜索、详情、选集、媒体和目录路径。
 const fengcheContent = JSON.stringify({ exportedMediaSourceDataList: { mediaSources: [{
   factoryId: 'web-selector', version: 2, arguments: {
@@ -50,6 +51,32 @@ const gongheguoContent = JSON.stringify({ exportedMediaSourceDataList: { mediaSo
 function gongheguoPreset(): Subscription {
   return { url: gongheguoUrl, name: '动漫共和国', content: gongheguoContent,
     sources: parseSubscription(gongheguoContent), updatedAt: Date.now() }
+}
+function kazumiPreset(): Subscription {
+  // 只转换已核对的公开直链规则。保留 KazumiRules 优化版仓库作为来源标识。
+  const apiSource = (name: string, host: string, road: string) => {
+    const endpoint = `https://${host}/api.php/provide/vod/`
+    return { factoryId: 'web-json-api', version: 1, arguments: {
+      name, apiConfig: {
+        searchUrl: endpoint + '?ac=videolist&wd={keyword}',
+        listPath: '$.list[*]', namePath: '$.vod_name', sourcePath: '$.vod_id',
+        sourceTemplate: endpoint + '?ac=detail&ids={source}',
+        titlePath: '$.list[0].vod_name', detailCoverPath: '$.list[0].vod_pic',
+        summaryPath: '$.list[0].vod_blurb',
+        delimitedRoad: { namesPath: '$.list[0].vod_play_from', urlsPath: '$.list[0].vod_play_url', name: road },
+      },
+    } }
+  }
+  const content = JSON.stringify({ exportedMediaSourceDataList: { mediaSources: [
+    apiSource('光速资源', 'api.guangsuapi.com', 'gsm3u8'),
+    apiSource('魔都资源', 'www.mdzyapi.com', 'modum3u8'),
+  ] } })
+  return { url: kazumiPresetUrl, name: 'Kazumi 优选线路', content, sources: parseSubscription(content), updatedAt: Date.now() }
+}
+function sitePreset(url: string) {
+  if (url === fengcheUrl) return fengchePreset()
+  if (url === gongheguoUrl) return gongheguoPreset()
+  if (url === kazumiPresetUrl) return kazumiPreset()
 }
 const defaults: Subscription[] = [
   { url: 'https://sub.creamycake.org/v1/css1.json', name: '网页来源订阅', sources: [] },
@@ -143,6 +170,7 @@ export function updateSubscriptionContent(url: string, content: string, name?: s
     content: nextContent,
     sources,
     updatedAt: Date.now(),
+    localEdited: true,
   }
   const items = subscriptionState.value.items.map(item => item.url === url ? nextItem : item)
   persist({ ...subscriptionState.value, ...retainSourceSelection(items), items })
@@ -219,7 +247,9 @@ function retainSourceSelection(items: Subscription[]) {
   }
   const previous = state.items.find(item => item.url === state.active)
   const next = items.find(item => item.url === state.active)
-  if (previous === next) return { activeSourceIndex: state.activeSourceIndex, sourceSelectionRequired: false }
+  if (previous === next || (!!previous?.content && previous.content === next?.content)) {
+    return { activeSourceIndex: state.activeSourceIndex, sourceSelectionRequired: false }
+  }
   if (state.activeSourceIndex < 0) return { activeSourceIndex: firstSourceIndex(next), sourceSelectionRequired: false }
   const identities = sourceIdentities(previous)
   const identity = identities[state.activeSourceIndex]
@@ -235,14 +265,16 @@ function load(): { items: Subscription[]; active: string; activeSourceIndex: num
     if (!Array.isArray(data?.items) || data.items.length > 20) throw new Error()
     const allItems: Subscription[] = data.items.map((item: Subscription) => {
       const url = subscriptionUrl(item.url)
-      if (url === fengcheUrl || url === gongheguoUrl) {
-        const preset = url === fengcheUrl ? fengchePreset() : gongheguoPreset()
-        return { ...preset, name: typeof item.name === 'string' ? item.name.slice(0, 80) : preset.name }
-      }
+      const preset = sitePreset(url)
+      const name = typeof item.name === 'string' ? item.name.slice(0, 80) : preset?.name || '来源订阅'
       let content = item.content, sources: SubscriptionSource[] = []
       try { if (content) { content = pruneSubscriptionContent(url, content); sources = parseSubscription(content) } }
       catch { content = undefined }
-      return { url, name: typeof item.name === 'string' ? item.name.slice(0, 80) : '来源订阅', content, updatedAt: content ? item.updatedAt : undefined, sources }
+      // 旧版内置订阅只能通过本机编辑写入不同的有效规则。
+      const localEdited = !!content && (item.localEdited === true
+        || (item.localEdited === undefined && !!preset && content !== preset.content))
+      if (preset && !content) return { ...preset, name, localEdited }
+      return { url, name, content, updatedAt: content ? item.updatedAt : undefined, sources, localEdited }
     })
     const items = [...allItems]
     if (localStorage.getItem(sitePresetKey) !== '1') {
@@ -269,6 +301,7 @@ const refreshes = new Map<string, Promise<void>>()
 const refreshAttempts = new Map<string, number>()
 /** 安卓管理入口每天更新缓存；失败后短暂退避，重新打开不会连续请求。 */
 export function subscriptionNeedsRefresh(item: Subscription) {
+  if (item.localEdited) return false
   if (item.url === fengcheUrl || item.url === gongheguoUrl) return !item.content
   return (!item.content || !item.updatedAt || Date.now() - item.updatedAt >= 24 * 60 * 60 * 1000)
     && Date.now() - (refreshAttempts.get(item.url) || 0) >= 60_000
@@ -380,33 +413,50 @@ function persist(next: typeof subscriptionState.value) {
   localStorage.setItem(key, JSON.stringify(next))
   subscriptionState.value = next
 }
-export async function refreshSubscription(url: string, name?: string) {
+export function refreshSubscription(url: string, name?: string) {
+  return fetchSubscription(url, name)
+}
+/** 显式恢复订阅的原始规则，覆盖本机编辑。 */
+export function restoreSubscriptionRules(url: string) {
+  return fetchSubscription(url, undefined, true)
+}
+async function fetchSubscription(url: string, name?: string, restore = false) {
   url = subscriptionUrl(url)
+  const existingItem = subscriptionState.value.items.find(item => item.url === url)
+  if (restore && !existingItem) throw new Error('订阅不存在。')
+  if (existingItem?.localEdited && !restore) {
+    subscriptionRequests.value[url] = { loading: refreshes.has(url), error: '' }
+    return
+  }
   const existingRequest = refreshes.get(url)
   if (existingRequest) return existingRequest
   refreshAttempts.set(url, Date.now())
   subscriptionRequests.value[url] = { loading: true, error: '' }
+  const currentItem = () => subscriptionState.value.items.find(item => item.url === url)
+  const canApply = () => currentItem() === existingItem
   const refresh = (async () => {
-  const presetContent = url === fengcheUrl ? fengcheContent : url === gongheguoUrl ? gongheguoContent : ''
-  const pending = presetContent ? Promise.resolve({ content: presetContent }) : Capacitor.isNativePlatform()
-    ? bridge.fetchSubscription({ url })
-    : http.get<{ content: string }>(`/search/subscription?url=${encodeURIComponent(url)}`, { timeout: 15_000 })
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const request = await Promise.race([pending, new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error('订阅加载超时，请重试。原订阅未改变。')), 15_000)
-  })]).finally(() => clearTimeout(timer))
-  const content = pruneSubscriptionContent(url, normalizeSubscriptionContent(url, request.content))
-  const sources = parseSubscription(content)
-  const item = { url, name: name?.trim().slice(0, 80) || subscriptionState.value.items.find(item => item.url === url)?.name || new URL(url).hostname, sources, content, updatedAt: Date.now() }
-  const items = subscriptionState.value.items
-  const existing = items.some(entry => entry.url === url)
-  if (!existing && items.length >= 20) throw new Error('最多保存 20 个订阅')
-  const nextItems = existing ? items.map(entry => entry.url === url ? item : entry) : [...items, item]
-  persist({ ...subscriptionState.value, ...retainSourceSelection(nextItems), items: nextItems })
+    const preset = sitePreset(url)
+    const pending = preset?.content ? Promise.resolve({ content: preset.content }) : Capacitor.isNativePlatform()
+      ? bridge.fetchSubscription({ url })
+      : http.get<{ content: string }>(`/search/subscription?url=${encodeURIComponent(url)}`, { timeout: 15_000 })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const request = await Promise.race([pending, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('订阅加载超时，请重试。原订阅未改变。')), 15_000)
+    })]).finally(() => clearTimeout(timer))
+    if (!canApply()) return
+    const content = pruneSubscriptionContent(url, normalizeSubscriptionContent(url, request.content))
+    const sources = parseSubscription(content)
+    const existing = currentItem()
+    const items = subscriptionState.value.items
+    if (!existing && items.length >= 20) throw new Error('最多保存 20 个订阅')
+    const item = { url, name: name?.trim().slice(0, 80) || existing?.name || preset?.name || new URL(url).hostname, sources, content, updatedAt: Date.now(), localEdited: false }
+    const nextItems = existing ? items.map(entry => entry.url === url ? item : entry) : [...items, item]
+    persist({ ...subscriptionState.value, ...retainSourceSelection(nextItems), items: nextItems })
   })()
   refreshes.set(url, refresh)
   try { await refresh }
   catch (cause) {
+    if (!canApply()) return
     const message = cause instanceof Error ? cause.message : ''
     subscriptionRequests.value[url].error = /订阅地址发生重定向/.test(message)
       ? '该地址当前跳转到其他网站，无法导入为订阅。'
@@ -422,14 +472,16 @@ export async function refreshSubscription(url: string, name?: string) {
 }
 export function addSitePreset(url: string, name?: string): boolean {
   url = subscriptionUrl(url)
-  if (url !== fengcheUrl && url !== gongheguoUrl) return false
-  const existing = subscriptionState.value.items.some(item => item.url === url)
-  if (!existing && subscriptionState.value.items.length >= 20) throw new Error('最多保存 20 个订阅')
-  const preset = url === fengcheUrl ? fengchePreset() : gongheguoPreset()
-  if (name?.trim()) preset.name = name.trim().slice(0, 80)
-  persist({ ...subscriptionState.value, items: existing
-    ? subscriptionState.value.items.map(item => item.url === url ? { ...preset, name: name?.trim() ? preset.name : item.name } : item)
-    : [...subscriptionState.value.items, preset] })
+  const preset = sitePreset(url)
+  if (!preset) return false
+  const items = subscriptionState.value.items
+  const existing = items.find(item => item.url === url)
+  if (!existing && items.length >= 20) throw new Error('最多保存 20 个订阅')
+  const label = name?.trim().slice(0, 80)
+  if (existing?.content && (!label || label === existing.name)) return true
+  const item = { ...(existing?.content ? existing : preset), name: label || existing?.name || preset.name }
+  const nextItems = existing ? items.map(entry => entry.url === url ? item : entry) : [...items, item]
+  persist({ ...subscriptionState.value, ...retainSourceSelection(nextItems), items: nextItems })
   return true
 }
 export function selectSubscription(url: string, sourceIndex?: number) {

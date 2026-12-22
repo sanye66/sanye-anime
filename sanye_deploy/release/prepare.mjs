@@ -91,7 +91,7 @@ export function compose(manifest) {
     if (name === 'anime') env.SANYE_EVENT_PUBLISHER_ENABLED = 'true';
     if (name !== 'admin_server' && !web) Object.assign(env, { NACOS_ENABLED: 'true', SPRING_CLOUD_NACOS_CONFIG_ENABLED: 'false', SPRING_CLOUD_NACOS_DISCOVERY_METADATA_RELEASE_COMMIT: manifest.commit });
     entries[key] = {
-      image: pinnedImage(service?.image), restart: 'unless-stopped',
+      image: pinnedImage(service?.image), ...(manifest.platform ? { platform: manifest.platform } : {}), restart: 'unless-stopped',
       labels: { 'org.opencontainers.image.revision': manifest.commit },
       ...(web ? { ports: [`127.0.0.1:${name === 'client' ? 18080 : 18081}:8080`], depends_on: { sanye_gateway: { condition: 'service_healthy' } } } : {
         env_file: [`./config/${key}.env`], environment: env,

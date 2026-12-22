@@ -84,6 +84,102 @@ test('detail and episodes load concurrently and mount even when episodes finish 
   } finally { await browser.close() }
 })
 
+test('播放失败后重新加载当前线路，切换线路打开可操作的列表', { timeout: 20000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 } })
+    await media(page)
+    await page.route('**/api/v1/anime/127', route => route.fulfill({ json: { code: 0, data: detail } }))
+    await page.route('**/api/v1/anime/127/episodes', route => route.fulfill({ json: { code: 0, data: [{
+      ...episodes[0], playbackOptions: [{ url: '/pipeline-2.mp4', mimeType: 'video/mp4', label: '备用线路' }],
+    }] } }))
+    await page.addInitScript(() => localStorage.setItem('sanye:playback:preferences:v1', JSON.stringify({ frameRate: 'off', quality: 'off' })))
+    await page.goto(`${origin}/anime/127`)
+    const video = page.locator('.anime-player-frame video')
+    const fail = async () => {
+      await page.waitForFunction(() => document.querySelector('.anime-player-frame video')?.readyState >= 2)
+      await video.evaluate(node => node.dispatchEvent(new Event('error')))
+    }
+    const overlay = page.locator('.player-overlay')
+    await fail()
+    await page.waitForFunction(() => document.querySelector('.anime-player-frame video')?.currentSrc.endsWith('/pipeline-2.mp4'))
+    await fail()
+    await overlay.getByRole('button', { name: '重新加载' }).waitFor()
+    const currentSrc = await video.evaluate(node => node.currentSrc)
+    await overlay.getByRole('button', { name: '切换线路' }).focus()
+    await page.keyboard.press('Enter')
+    const sources = page.locator('details.anime-playback-sources')
+    await sources.getByRole('group', { name: '播放线路' }).waitFor({ timeout: 2500 })
+    assert.equal(await sources.getAttribute('open'), '')
+    const alternative = sources.locator('button[aria-pressed="false"]').first()
+    assert.equal(await alternative.evaluate(node => {
+      const box = node.getBoundingClientRect()
+      return node === document.activeElement && node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+    }), true)
+    assert.equal(await video.evaluate(node => node.currentSrc), currentSrc)
+    await fs.mkdir(output, { recursive: true })
+    await sources.screenshot({ path: path.join(output, 'source-chooser-error-360.png') })
+    await overlay.getByRole('button', { name: '重新加载' }).focus()
+    await page.keyboard.press('Enter')
+    await overlay.waitFor({ state: 'hidden' })
+    await page.waitForFunction(source => {
+      const node = document.querySelector('.anime-player-frame video')
+      return node?.readyState >= 2 && node.currentSrc === source
+    }, currentSrc)
+    await alternative.focus()
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(source => {
+      const node = document.querySelector('.anime-player-frame video')
+      return node?.readyState >= 2 && node.currentSrc !== source
+    }, currentSrc)
+  } finally { await browser.close() }
+})
+
+test('慢线路尚未起播时可以提前选择备用线路', { timeout: 25000 }, async () => {
+  const browser = await chromium.launch()
+  let releaseSlow
+  const slow = new Promise(resolve => { releaseSlow = resolve })
+  let markStarted
+  const started = new Promise(resolve => { markStarted = resolve })
+  try {
+    const page = await browser.newPage({ viewport: { width: 360, height: 800 } })
+    await media(page)
+    await page.route('**/pipeline-1.mp4', async route => {
+      markStarted()
+      await slow
+      await route.abort().catch(() => {})
+    })
+    await page.route('**/api/v1/anime/127', route => route.fulfill({ json: { code: 0, data: detail } }))
+    await page.route('**/api/v1/anime/127/episodes', route => route.fulfill({ json: { code: 0, data: [{
+      ...episodes[0], playbackOptions: [{ url: '/pipeline-2.mp4', mimeType: 'video/mp4', label: '备用线路' }],
+    }] } }))
+    await page.clock.install()
+    await page.goto(`${origin}/anime/127`)
+    await started
+    const loading = page.locator('.player-loading-overlay')
+    const changeSource = loading.getByRole('button', { name: '切换线路' })
+    assert.equal(await changeSource.count(), 0)
+    await page.clock.fastForward(3500)
+    await changeSource.waitFor({ timeout: 3000 })
+    assert.equal(await page.locator('.player-overlay').count(), 0)
+    const box = await changeSource.boundingBox()
+    assert.ok(box.width >= 44 && box.height >= 44)
+    await fs.mkdir(output, { recursive: true })
+    await loading.screenshot({ path: path.join(output, 'windows-slow-startup-360.png') })
+    await changeSource.focus()
+    await page.keyboard.press('Enter')
+    const alternate = page.locator('.anime-playback-sources').getByRole('button', { name: '备用线路' })
+    assert.equal(await alternate.evaluate(node => node === document.activeElement), true)
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => {
+      const video = document.querySelector('.anime-player-frame video')
+      return video?.readyState >= 2 && video.currentSrc.endsWith('/pipeline-2.mp4')
+    }, null, { timeout: 6000 })
+    assert.equal(await changeSource.count(), 0)
+    assert.equal(await page.locator('.player-overlay').count(), 0)
+  } finally { releaseSlow(); await browser.close() }
+})
+
 test('background playlist refresh keeps the selected video, playback and preferences intact', async () => {
   const browser = await chromium.launch()
   try {

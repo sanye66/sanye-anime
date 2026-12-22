@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { nextTick, ref, watch, onMounted } from 'vue'
-import { subscriptionState, subscriptionRequests, subscriptionNeedsRefresh, subscriptionChoices, refreshSubscription, selectSubscription, removeSubscription, addSitePreset, validateSubscriptionContent, updateSubscriptionContent, exportSubscriptionContent } from '../subscriptions'
+import { subscriptionState, subscriptionRequests, subscriptionNeedsRefresh, subscriptionChoices, refreshSubscription, restoreSubscriptionRules, selectSubscription, removeSubscription, addSitePreset, kazumiPresetUrl, validateSubscriptionContent, updateSubscriptionContent, exportSubscriptionContent } from '../subscriptions'
 const props = defineProps<{ android?: boolean }>()
 function sourceReady(source: { factoryId: string; version: number }) {
   return source.factoryId === 'web-selector' && source.version === 2
@@ -23,7 +23,8 @@ const busy = ref(false)
 const error = ref('')
 const opened = ref(false)
 const adding = ref(false)
-const pendingDelete = ref('')
+const pendingAction = ref<{ url: string; kind: 'delete' | 'restore' }>()
+const retainedRulesUrl = ref('')
 const editingUrl = ref('')
 const ruleContent = ref('')
 const ruleStatus = ref('')
@@ -44,7 +45,14 @@ watch(opened, value => {
 })
 function domain(url: string) { try { return new URL(url).hostname } catch { return url } }
 async function refresh(url: string, label?: string, add = false) {
-  if (!add) { try { await refreshSubscription(url) } catch {} return }
+  if (!add) {
+    retainedRulesUrl.value = ''
+    try {
+      await refreshSubscription(url)
+      if (subscriptionState.value.items.some(item => item.url === url && item.localEdited)) retainedRulesUrl.value = url
+    } catch {}
+    return
+  }
   if (busy.value) return
   busy.value = true; error.value = ''
   try { if (!addSitePreset(url, label)) await refreshSubscription(url, label); address.value = ''; name.value = ''; adding.value = false }
@@ -64,10 +72,21 @@ async function select(url: string, sourceIndex?: number) {
   } catch { if (intent === selectionIntent) error.value = '订阅不可用。' }
   finally { if (intent === selectionIntent) selecting.value = '' }
 }
-function remove(url: string) {
-  if (pendingDelete.value !== url) { pendingDelete.value = url; return }
-  try { removeSubscription(url); error.value = '' } catch { error.value = '删除失败，请重试。订阅未删除。' }
-  pendingDelete.value = ''
+function confirming(url: string, kind: 'delete' | 'restore') {
+  return pendingAction.value?.url === url && pendingAction.value.kind === kind
+}
+async function confirmAction(url: string, kind: 'delete' | 'restore') {
+  if (!confirming(url, kind)) { pendingAction.value = { url, kind }; return }
+  pendingAction.value = undefined
+  retainedRulesUrl.value = ''
+  error.value = ''
+  try {
+    if (kind === 'restore') await restoreSubscriptionRules(url)
+    else removeSubscription(url)
+    if (editingUrl.value === url) closeRules()
+  } catch {
+    error.value = kind === 'restore' ? '恢复规则失败，仍使用当前规则。' : '删除失败，请重试。订阅未删除。'
+  }
 }
 function toggleAdding() {
   adding.value = !adding.value
@@ -107,7 +126,7 @@ function saveRules(url: string) {
   if (!validateRules()) return
   try {
     updateSubscriptionContent(url, ruleContent.value)
-    ruleStatus.value = '规则已保存到本机，选择状态已按来源身份重新核对。'
+    ruleStatus.value = '规则已保存到本机，刷新将保留这些修改。'
     error.value = ''
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '规则保存失败，原规则未改变。'
@@ -160,6 +179,7 @@ function exportRules(item: { url: string; name: string }) {
       <label>订阅名称<input ref="nameInput" v-model="name" maxlength="80" placeholder="选填" :disabled="busy" /></label>
       <label>订阅地址<input v-model="address" type="url" required placeholder="https://…/subscription.json" :disabled="busy" /></label>
       <button type="submit" :disabled="busy">{{ busy ? '正在添加…' : '保存订阅' }}</button>
+      <button v-if="!subscriptionState.items.some(item => item.url === kazumiPresetUrl)" type="button" :disabled="busy" @click="refresh(kazumiPresetUrl, 'Kazumi 优选线路', true)">添加 Kazumi 优选线路</button>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="subscriptionState.sourceSelectionRequired" role="alert">原来源已删除或身份发生变化，请在下面重新选择具体来源。</p>
@@ -168,7 +188,7 @@ function exportRules(item: { url: string; name: string }) {
       <li v-for="(item, itemIndex) in subscriptionState.items" :key="item.url" :aria-busy="subscriptionRequests[item.url]?.loading || false">
         <div class="subscription-item-heading"><strong>{{ item.name }}</strong><small v-if="!android && subscriptionState.active === item.url" class="subscription-badge">已选订阅</small></div>
         <span v-if="!android" class="subscription-domain">{{ domain(item.url) }}</span>
-        <small>{{ item.updatedAt ? sourceSummary(item) : '待读取' }}</small>
+        <small>{{ item.updatedAt ? sourceSummary(item) : '待读取' }}{{ item.localEdited ? ' · 本机规则' : '' }}</small>
         <button v-if="!android && !(subscriptionState.sourceSelectionRequired && subscriptionState.active === item.url)" class="subscription-select" type="button" :disabled="busy" :aria-pressed="subscriptionState.active === item.url" @click="select(item.url)">{{ subscriptionState.active === item.url ? '已选择' : '选择订阅' }}</button>
         <div class="subscription-source-list">
           <button v-for="source in subscriptionChoices().filter(source => source.url === item.url)" :key="source.sourceIndex" type="button" :disabled="busy" :aria-pressed="subscriptionState.active === source.url && subscriptionState.activeSourceIndex === source.sourceIndex" @click="select(source.url, source.sourceIndex)">{{ source.name }} <small v-if="source.recommended" class="subscription-recommended">推荐</small>{{ subscriptionState.active === source.url && subscriptionState.activeSourceIndex === source.sourceIndex ? ' · 已选择' : '' }}</button>
@@ -195,17 +215,23 @@ function exportRules(item: { url: string; name: string }) {
           </ul>
         </form>
         <small v-if="subscriptionRequests[item.url]?.loading" role="status">更新中</small>
-        <p v-if="subscriptionRequests[item.url]?.error && subscriptionState.active === item.url" role="alert">读取失败，仍使用当前缓存</p>
-        <details v-if="!android"><summary>更多</summary>
-          <p class="subscription-url">{{ item.url }}</p>
-          <ul v-if="item.sources.some(source => !source.retired)"><li v-for="(source, index) in item.sources.filter(source => !source.retired)" :key="index">{{ source.name }}<small>{{ sourceReady(source) ? sourceCapability(source) : '不可用' }}</small></li></ul>
-        <div class="subscription-actions">
-          <button type="button" :disabled="busy || subscriptionRequests[item.url]?.loading" @click="refresh(item.url)">刷新</button>
-          <button type="button" :disabled="busy || subscriptionRequests[item.url]?.loading" @click="remove(item.url)">{{ pendingDelete === item.url ? '确认删除' : '删除' }}</button>
-          <button v-if="pendingDelete === item.url" type="button" @click="pendingDelete = ''">取消</button>
-        </div>
-        <p v-if="pendingDelete === item.url" class="subscription-note">删除后需重新添加。删除已选订阅会恢复已有来源。</p>
-        </details>
+        <p v-if="subscriptionRequests[item.url]?.error" role="alert">{{ item.content ? '读取失败，仍使用当前缓存' : subscriptionRequests[item.url]?.error }}</p>
+        <component :is="android ? 'div' : 'details'" class="subscription-item-actions">
+          <summary v-if="!android">更多</summary>
+          <template v-if="!android">
+            <p class="subscription-url">{{ item.url }}</p>
+            <ul v-if="item.sources.some(source => !source.retired)"><li v-for="(source, index) in item.sources.filter(source => !source.retired)" :key="index">{{ source.name }}<small>{{ sourceReady(source) ? sourceCapability(source) : '不可用' }}</small></li></ul>
+          </template>
+          <div class="subscription-actions">
+            <button type="button" :disabled="busy || subscriptionRequests[item.url]?.loading" @click="refresh(item.url)">刷新</button>
+            <button v-if="item.localEdited" type="button" :disabled="busy || subscriptionRequests[item.url]?.loading" @click="confirmAction(item.url, 'restore')">{{ confirming(item.url, 'restore') ? '确认恢复' : '恢复原始规则' }}</button>
+            <button type="button" :disabled="busy || subscriptionRequests[item.url]?.loading" @click="confirmAction(item.url, 'delete')">{{ confirming(item.url, 'delete') ? '确认删除' : '删除' }}</button>
+            <button v-if="pendingAction?.url === item.url" type="button" @click="pendingAction = undefined">取消</button>
+          </div>
+          <small v-if="retainedRulesUrl === item.url && item.localEdited" role="status">已保留本机修改。</small>
+          <p v-if="confirming(item.url, 'restore')" class="subscription-note">恢复会覆盖本机修改。来源身份改变时需要重新选择。</p>
+          <p v-if="confirming(item.url, 'delete')" class="subscription-note">删除后需重新添加。删除已选订阅会恢复已有来源。</p>
+        </component>
       </li>
     </ul>
     </div>
@@ -246,7 +272,7 @@ textarea { width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(
 .subscription-manager--android > .subscription-content > ul > li { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding-block: 12px; }
 .subscription-manager--android .subscription-item-heading { grid-column: 1; }
 .subscription-manager--android .subscription-select { grid-column: 2; grid-row: 1 / 4; align-self: center; margin: 0; min-width: 76px; }
-.subscription-manager--android details, .subscription-manager--android li > p, .subscription-manager--android li > small[role=status] { grid-column: 1 / -1; }
+.subscription-manager--android .subscription-item-actions, .subscription-manager--android li > p, .subscription-manager--android li > small[role=status] { grid-column: 1 / -1; }
 .subscription-manager--android .subscription-domain { font-size: 11px; }
 .subscription-source-list { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
 .subscription-source-list button { text-align: left; }

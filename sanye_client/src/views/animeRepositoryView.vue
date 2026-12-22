@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { animeApi } from '@/api/anime'
 import { favoriteApi } from '@/api/favorite'
@@ -40,6 +40,9 @@ interface RepoCard {
 
 const route = useRoute()
 const router = useRouter()
+const retrying = ref(false)
+const retryButton = ref<HTMLButtonElement>()
+const repositoryResult = ref<HTMLDivElement>()
 const typeOptions = ['全部类型', '原创动画', '电视动画', '剧场版', '网络动画'] as const
 const statusOptions = ['全部状态', '连载中', '已完结'] as const
 const yearOptions: YearFilter[] = ['全部年份', '2026', '2025', '2024', '2023', '2022及更早']
@@ -334,6 +337,18 @@ async function load(): Promise<void> {
   }
 }
 
+async function retryRepository() {
+  if (retrying.value) return
+  retrying.value = true
+  await load()
+  const restoreFocus = !error.value && !loading.value && document.activeElement === retryButton.value
+  retrying.value = false
+  if (restoreFocus) {
+    await nextTick()
+    repositoryResult.value?.focus({ preventScroll: true })
+  }
+}
+
 /** 每个季度直接作为独立卡片，并按目录统一定义的系列、正篇、Part 和特别篇顺序展示。 */
 const repositoryCards = computed(() => {
   return dedupeCatalogEntries(items.value)
@@ -449,13 +464,18 @@ onBeforeUnmount(() => requestController?.abort())
       <label class="repository-select"><span>排序</span><select :value="catalogSort" aria-label="作品排序" @change="changeFilter('sort', $event)"><option v-for="option in sortOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label>
     </section>
 
-    <div class="repository-result-line">
+    <div ref="repositoryResult" class="repository-result-line" tabindex="-1">
       <span>当前显示 {{ visibleRepositoryCards.length }} / {{ total }} 部作品</span>
       <button v-if="hasFilters" class="text-button" type="button" @click="resetFilters">清除筛选</button>
       <span v-else>完整片库</span>
     </div>
 
-    <div v-if="error" class="feed-error" role="alert"><span>{{ items.length ? '远端片库暂不可用，正在显示随包目录。' : '远端片库暂不可用，随包目录也没有匹配作品。' }}</span><button type="button" class="text-button" @click="void load()">重试</button></div>
+    <div v-if="error || retrying" class="feed-error feed-retry">
+      <span role="status">{{ retrying ? '正在重新连接片库。' : items.length ? '远端片库暂不可用，正在显示随包目录。' : '远端片库暂不可用，随包目录也没有匹配作品。' }}</span>
+      <button ref="retryButton" type="button" class="text-button" :aria-disabled="retrying || undefined" @click="retryRepository">
+        {{ retrying ? '重试中…' : '重试' }}
+      </button>
+    </div>
     <div v-if="collectionError" class="feed-error" role="status">收藏操作失败，请重试。</div>
 
     <section v-if="loading && !items.length" class="feed-skeleton" aria-label="正在加载番剧列表"><span></span><span></span><span></span><span></span></section>
@@ -472,7 +492,7 @@ onBeforeUnmount(() => requestController?.abort())
         <div class="repository-card-body">
           <div class="repository-card-title">
             <div><strong>{{ anime.title }}</strong><span>{{ anime.meta }}</span></div>
-            <button class="repository-collect" type="button" :disabled="collectionPending.includes(anime.id)" :aria-label="isCollected(anime.id) ? `取消收藏 ${anime.title}` : `收藏 ${anime.title}`" :aria-pressed="isCollected(anime.id)" @click="toggleCollection(anime.id)">{{ isCollected(anime.id) ? '已收藏' : '收藏' }}</button>
+            <button class="repository-collect" type="button" :aria-disabled="collectionPending.includes(anime.id) || undefined" :aria-label="isCollected(anime.id) ? `取消收藏 ${anime.title}` : `收藏 ${anime.title}`" :aria-pressed="isCollected(anime.id)" @click="toggleCollection(anime.id)">{{ isCollected(anime.id) ? '已收藏' : '收藏' }}</button>
           </div>
           <div class="repository-tags"><span v-for="tag in anime.tags" :key="tag">{{ tag }}</span></div>
         </div>

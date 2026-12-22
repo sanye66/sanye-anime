@@ -261,16 +261,16 @@ test('远端空结果、远端不可用和随包快照使用不同可见状态�
     assert.equal(await page.locator('.feed-error').count(), 0)
 
     await page.goto(origin + '/anime-repository?keyword=down&type=' + encodeURIComponent('电视动画'))
-    await page.getByRole('alert').filter({ hasText: '随包目录也没有匹配作品' }).waitFor()
+    await page.getByRole('status').filter({ hasText: '随包目录也没有匹配作品' }).waitFor()
     assert.equal(await page.getByRole('heading', { name: '没有找到匹配作品' }).count(), 0)
 
     await page.goto(origin + '/anime-repository?keyword=' + encodeURIComponent('无职')
       + '&type=' + encodeURIComponent('电视动画'))
-    await page.getByRole('alert').filter({ hasText: '正在显示随包目录' }).waitFor()
+    await page.getByRole('status').filter({ hasText: '正在显示随包目录' }).waitFor()
     assert.equal(await page.locator('.repository-card').count(), 5)
 
     await page.goto(origin + '/anime-repository?keyword=' + encodeURIComponent('你的名字'))
-    await page.getByRole('alert').filter({ hasText: '正在显示随包目录' }).waitFor()
+    await page.getByRole('status').filter({ hasText: '正在显示随包目录' }).waitFor()
     assert.equal(await page.locator('.repository-card').count(), 1)
     await page.locator('.repository-card-title strong').getByText('你的名字', { exact: true }).waitFor()
   } finally {

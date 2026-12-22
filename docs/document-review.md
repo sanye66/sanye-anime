@@ -1,5 +1,43 @@
 # sanye_anime 全量文档评审记录
 
+更新记录：2026-12-16，v7.37，登记设备内存 HLS 回归的真实会话等待修复，并重新执行完整客户端回归。
+
+更新记录：2026-12-16，v7.36，登记[前端质量](./frontend-quality-gap.md) v3.35 的收藏键盘焦点与重复提交回归。
+
+更新记录：2026-12-16，v7.35，登记[前端质量](./frontend-quality-gap.md) v3.34 的 Windows 首页收藏即时反馈、并行操作和失败恢复回归。
+
+更新记录：2026-12-16，v7.34，登记[性能优化方案](./performance-optimization-guide.md) v2.36 的安卓入口 gzip 预算与工作流入口。
+
+更新记录：2026-12-16，v7.33，登记[性能优化方案](./performance-optimization-guide.md) v2.35 的安卓订阅组件按需加载及入口体积比较。
+
+更新记录：2026-12-16，v7.32，登记[前端质量](./frontend-quality-gap.md) v3.33 的 PC 播放失败操作布局和安卓触控调整的调试包资源核验。
+
+更新记录：2026-12-16，v7.31，登记[安卓开发计划](./android-development-plan.md) v1.53 的播放恢复与结束操作触控尺寸回归。
+
+更新记录：2026-12-16，v7.30，登记[播放器测试报告](./media-player-test-report.md) v1.52 的安卓内嵌播放分片重试与完整片段验收。
+
+更新记录：2026-12-16，v7.29，登记[播放器测试报告](./media-player-test-report.md) v1.51 的真实本地 HLS 分片失联、重试、恢复与播完证据。
+
+更新记录：2026-12-16，v7.28，登记[播放器测试报告](./media-player-test-report.md) v1.50 的隔离 Electron 1080p 补帧、定位和采样结果。
+
+更新记录：2026-12-16，v7.27，登记认证 V3 隔离数据库恢复实测，同步[恢复说明](./backup-recovery.md) v1.4 与[发布评估](./release-readiness.md) v3.24。
+
+更新记录：2026-12-16，v7.26，登记[安卓开发计划](./android-development-plan.md) v1.52 的搜索重试与来源重选回归。
+
+更新记录：2026-12-16，v7.25，登记[前端质量](./frontend-quality-gap.md) v3.32 的 PC 在线搜索断网重试、随包线路保留和窄屏复测。
+
+更新记录：2026-12-16，v7.24，登记 Windows 隔离包窗口级收藏验收，并同步发布评估 v3.23 的包内持久化证据和待环境边界。
+
+更新记录：2026-12-16，v7.23，登记[前端质量](./frontend-quality-gap.md) v3.31 的详情收藏失败、重试与切换作品回归。
+
+更新记录：2026-12-16，v7.22，登记[安卓设置写入](./android-development-plan.md) v1.51 的即时状态、失败回滚和键盘操作回归。
+
+更新记录：2026-12-15，v7.21，同步[安卓需求](../product/android-requirements.md) v0.93 和[开发计划](./android-development-plan.md) v1.50 的本地反馈、系统分享和复制失败恢复。真机分享面板及接收方处理待环境。
+
+更新记录：2026-12-15，v7.20，评审[监控方案](./monitoring-design.md) v0.5，登记 Prometheus、Alertmanager 和 Grafana 隔离配置、通知路由和验收入口。业务指标采集及外部通知投递保留待环境。
+
+更新记录：2026-12-15，v6.93，同步整改涉及的[接口契约](./api-contract.md)、[导入说明](./anime-import.md)、[功能规格](../product/feature-specification.md)、[数据库设计](./database-design.md)、[安全设计](./security-design.md)、[流水线](./ci-cd.md)和[发布评估](./release-readiness.md)。受控网页回归覆盖导入申请故障、审核、浏览记录删除和跨会话进度；隔离 PostgreSQL 验证认证迁移、继续观看版本和管理初始化；严格 pnpm 审计无严重及高危阻断。远端运行、目标环境回滚、正式签名、授权与告警投递保留待环境。
+
 更新记录：2026-11-09，v7.19，评审两份客户端优化总表由“操作清单”更新为“本地实现完成、环境待验收”，并同步根 README v0.14、质量门禁 v2.39、CI/CD v1.23、安全设计 v1.11、决策记录 v0.32、播放器测试报告 v1.49、性能测试报告 v1.7、性能优化方案 v2.34、画质与帧率计划 v1.60、本地桌面包 v1.63、测试策略 v2.19、E2E 说明 v3.28、前端质量 v3.30、用户体验 v5.7、开源对齐总表 v1.31、差距登记 v0.60、发布评估 v3.21、安卓开发计划 v1.49、文档地图 v2.57、开发任务 v3.62与当前审计 v1.44；安卓工程说明同步 v1.11。验证入口：PC/Android 构建、专项测试、`pnpm e2e:ci`、Gradle、`pnpm docs:check`、`git diff --check`。
 
 更新记录：2026-11-06，v7.18，新增[安卓客户端全面审查与后续优化执行总表](./android-client-optimization-roadmap.md) v1.0。文档覆盖 WebView HLS、Media3 资源与解码、增强/热预算、下载校验与缓存、SQLite、来源调度、封面、Android CI 覆盖、APK 体积、架构维护和真机发行边界；登记 `PAO-LOCAL-01`～`18` 与 `PAO-ENV-01`～`13`。同步[安卓开发计划](./android-development-plan.md) v1.48、[文档地图](./README.md) v2.56、[开发任务清单](./development-tasks.md) v3.61与[当前审计](./current-status-audit.md) v1.43。验证入口：`pnpm docs:check`、`git diff --check`。
@@ -505,10 +543,10 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | v6.92 |
+| 文档版本 | v7.37 |
 | 文档状态 | 基线 |
 | 关联文档 | [开发任务清单](./development-tasks.md)、[开发待办事项](./development-todo.md) |
-| 更新时间 | 2026-11-06 |
+| 更新时间 | 2026-12-16 |
 | 评审范围 | 仓库全部 Markdown 文档（根文档、`product/`、`docs/`、`AiCoding/`）与交互原型 |
 更新记录：2026-10-12，v6.18，登记安卓专项 v1.23 的连续观看与性能优化；保留历史收据，当前构建/隔离桥接与真机/正式发行分别描述。
 更新记录：2026-09-28，v6.17，评审安卓搜索卡片去详情与统一立即观看入口、播放器置顶及不打包的用户授权边界；浏览器源检查与设备加载状态分开记录。同步[安卓开发计划](./android-development-plan.md)与[开发任务清单](./development-tasks.md)。

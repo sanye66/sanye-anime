@@ -10,9 +10,17 @@ async function fetchText(url, timeout = 15000) {
 async function resolveCurrentSource(page, options = {}) {
   const name = options.name || 'wedm'
   const keyword = options.keyword || '无职转生'
+  const timingsMs = {}
+  let started = performance.now()
+  const mark = phase => {
+    const finished = performance.now()
+    timingsMs[phase] = Math.round(finished - started)
+    started = finished
+  }
   const configResponse = await fetch('https://sub.creamycake.org/v1/css1.json', { signal: AbortSignal.timeout(15000) })
   if (!configResponse.ok) throw new Error(`订阅配置请求失败：${configResponse.status}`)
   const config = await configResponse.json()
+  mark('subscription')
   const sources = config.exportedMediaSourceDataList?.mediaSources || []
   const sourceIndex = sources.findIndex(source => source.arguments?.name === name)
   if (sourceIndex < 0) throw new Error(`订阅配置中不存在来源：${name}`)
@@ -30,6 +38,7 @@ async function resolveCurrentSource(page, options = {}) {
   }, { html: searchHtml, selector: rule.selectorSubjectFormatA.selectLists })
   if (!detailHref) throw new Error(`来源 ${name} 搜索未找到作品：${keyword}`)
   const detailUrl = new URL(detailHref, searchUrl).toString()
+  mark('search')
 
   const detailHtml = await fetchText(detailUrl)
   const episodeHref = await page.evaluate(({ html, groupSelector, linkSelector }) => {
@@ -43,6 +52,7 @@ async function resolveCurrentSource(page, options = {}) {
   })
   if (!episodeHref) throw new Error(`来源 ${name} 详情未找到选集：${keyword}`)
   const episodeUrl = new URL(episodeHref, detailUrl).toString()
+  mark('detail')
 
   const episodeHtml = await fetchText(episodeUrl)
   const rawPlayer = episodeHtml.match(/player_aaaa\s*=\s*(\{[^;]+\})\s*;?/)?.[1]
@@ -56,6 +66,7 @@ async function resolveCurrentSource(page, options = {}) {
   }
   const parsed = new URL(media)
   if (parsed.protocol !== 'https:') throw new Error(`来源 ${name} 返回了非 HTTPS 媒体地址`)
+  mark('episode')
   const headers = {}
   const referer = rule.matchVideo?.addHeadersToVideo?.referer
   const userAgent = rule.matchVideo?.addHeadersToVideo?.userAgent
@@ -70,6 +81,7 @@ async function resolveCurrentSource(page, options = {}) {
     episodeUrl,
     media: parsed.toString(),
     requestHeaders: headers,
+    timingsMs,
   }
 }
 

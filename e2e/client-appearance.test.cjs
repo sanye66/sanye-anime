@@ -103,11 +103,20 @@ test('light pages retain readable playback and optional detail source controls',
     for (const width of [1280, 390]) {
       const page = await browser.newPage({ viewport: { width, height: 900 } })
       const savedProgress = []
+      const progressEndpoint = '/continue-watching/987/9876'
+      let currentProgress = null
       await page.addInitScript(() => localStorage.setItem('sanye:playback:preferences:v1', JSON.stringify({ frameRate: 'off', quality: 'off' })))
       const card = { id: 987, title: '你的名字', type: '剧场版', status: '已完结', tags: ['青春', '奇幻'], coverUrl: '/client-covers/your-name.jpg', summary: '跨越时空的相遇与约定。', characters: [], similar: [] }
       await page.route('**/api/v1/**', route => {
         const url = new URL(route.request().url())
-        if (url.pathname.endsWith('/continue-watching') && route.request().method() === 'PUT') savedProgress.push(route.request().postDataJSON())
+        if (url.pathname.endsWith(progressEndpoint)) {
+          if (route.request().method() === 'PUT') {
+            const value = route.request().postDataJSON()
+            savedProgress.push(value)
+            currentProgress = { ...value, revision: value.revision + 1 }
+          }
+          return route.fulfill({ json: { code: 0, data: currentProgress } })
+        }
         const data = url.pathname.endsWith('/episodes') ? [{ id: 9876, episodeNo: 3, title: '', playbackUrl: '/ui-line-a.mp4', mimeType: 'video/mp4', playbackOptions: [
           { url: '/ui-line-a.mp4', mimeType: 'video/mp4', label: '原声 A' },
           { url: '/ui-line-b.mp4', mimeType: 'video/mp4', label: '原声 B' },
@@ -119,8 +128,9 @@ test('light pages retain readable playback and optional detail source controls',
       await page.goto(origin + '/anime/987')
       await page.waitForFunction(() => document.documentElement.dataset.sanyeTheme === 'light')
       await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+      const save = page.waitForResponse(response => response.url().endsWith(progressEndpoint) && response.request().method() === 'PUT')
       await page.locator('video').evaluate(video => { video.currentTime = 1; video.dispatchEvent(new Event('pause')) })
-      await page.waitForResponse(response => response.url().endsWith('/continue-watching') && response.request().method() === 'PUT')
+      await save
       assert.ok(savedProgress.some(item => item.episodeId === 9876 && item.episodeTitle === '第 3 集'), '空标题应按真实集序号保存，不得把数据库编号显示为集数')
       const sources = page.locator('details.anime-playback-sources')
       assert.equal(await sources.getAttribute('open'), null)

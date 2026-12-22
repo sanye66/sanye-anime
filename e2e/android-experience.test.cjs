@@ -39,6 +39,19 @@ test('真实前进才计观看，暂停、拖动及长时间后台不计入成�
   assert.equal(api.sourcePlaybackHealth(key), null)
   assert.equal(api.experienceEvents.value.length, 0)
 })
+test('同一来源的线路独立评级，严重卡顿后快速换线也计入样本', () => {
+  const { api } = load()
+  const url = 'https://source.example/watch'
+  const stable = api.healthKey(url, undefined, 'one')
+  const slow = api.healthKey(url, undefined, 'two')
+  assert.notEqual(stable, slow)
+  for (let index = 0; index < 3; index++) {
+    api.recordPlaybackSample(stable, { started: true, failed: false, firstFrameMs: 100, watchedSeconds: 15, stallSeconds: 0 })
+    api.recordPlaybackSample(slow, { started: true, failed: false, firstFrameMs: 4000, watchedSeconds: 5, stallSeconds: 9 })
+  }
+  assert.equal(api.sourcePlaybackHealth(slow).samples, 3)
+  assert.ok(api.sourcePlaybackHealth(stable).score > api.sourcePlaybackHealth(slow).score)
+})
 test('卡顿只在实际恢复后结束，失败与完成幂等', () => {
   const { api, advance } = load()
   const key = api.healthKey('https://source.example')

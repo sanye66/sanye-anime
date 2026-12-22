@@ -33,6 +33,22 @@ public class Media3PlaybackPolicyTest {
 
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
+    @Test public void replacingMediaLoadsCancelsOnlyTheRetiredSource() {
+        var client = new okhttp3.OkHttpClient();
+        var request = new okhttp3.Request.Builder().url("https://example.com/video.mp4").build();
+        var previous = new Media3SafeDataSource.NetworkLoads(client);
+        var replacement = new Media3SafeDataSource.NetworkLoads(client);
+        var waiting = previous.open(request);
+        var finished = previous.open(request);
+        previous.finished(finished);
+        var current = replacement.open(request);
+        previous.cancel();
+        assertTrue(waiting.isCanceled());
+        assertTrue(previous.open(request).isCanceled());
+        assertFalse(finished.isCanceled());
+        assertFalse(current.isCanceled());
+    }
+
     @Test public void rejectsUnsafeSchemesCredentialsAndPorts() throws Exception {
         for (String value : new String[]{"http://example.com/video.mp4", "https://user:pass@example.com/video.mp4",
                 "https://example.com:8443/video.mp4", "content://downloads/1", "https://localhost/video.mp4", "https://host.local/video.mp4",

@@ -1,21 +1,29 @@
+import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export function requireCi(runs, commit, branch, { workflow = 'ci.yml', now = Date.now(), events = ['push'] } = {}) {
+function successfulRun(runs, commit, branch, { workflow = 'ci.yml', now = Date.now(), events = ['push'] } = {}) {
   const matching = runs.filter(run => run.head_sha === commit && run.head_branch === branch && events.includes(run.event));
   matching.sort((a, b) => b.id - a.id || (b.run_attempt ?? 1) - (a.run_attempt ?? 1));
   const latest = matching[0];
   if (!latest || latest.status !== 'completed' || latest.conclusion !== 'success') throw new Error(workflow + ': Latest CI for this exact commit and branch must succeed (status: ' + (latest?.status ?? 'missing') + ', conclusion: ' + (latest?.conclusion ?? 'missing') + ')');
   const updated = Date.parse(latest.updated_at);
   if (!Number.isFinite(updated) || updated > now || now - updated > 7 * 24 * 60 * 60 * 1000) throw new Error(workflow + ': Successful CI evidence is expired or has an invalid timestamp; rerun the workflow');
-  return latest.id;
+  return latest;
 }
 
-export const candidateWorkflows = ['ci.yml', 'android-check.yml', 'desktop-check.yml'];
-export function requireCandidateCi(evidence, commit, branch, { now = Date.now() } = {}) {
-  return Object.fromEntries(candidateWorkflows.map(workflow => [workflow, requireCi(evidence[workflow] ?? [], commit, branch, {
-    workflow, now, events: workflow === 'ci.yml' ? ['push'] : ['push', 'workflow_dispatch'],
-  })]));
+export function requireCi(runs, commit, branch, options) {
+  return successfulRun(runs, commit, branch, options).id;
+}
+
+export const candidateWorkflows = ['ci.yml', 'android-check.yml', 'desktop-check.yml', 'backend-integration.yml'];
+export function requireCandidateCi(evidence, commit, branch, { now = Date.now(), records = false } = {}) {
+  return Object.fromEntries(candidateWorkflows.map(workflow => {
+    const run = successfulRun(evidence[workflow] ?? [], commit, branch, {
+      workflow, now, events: ['ci.yml', 'backend-integration.yml'].includes(workflow) ? ['push'] : ['push', 'workflow_dispatch'],
+    });
+    return [workflow, records ? { id: run.id, attempt: run.run_attempt ?? 1, event: run.event, updatedAt: run.updated_at } : run.id];
+  }));
 }
 
 export async function workflowRuns(repo, workflow, commit, token, request = fetch) {
@@ -39,8 +47,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (!token || !repo || !branch || !/^[a-f0-9]{40}$/.test(commit ?? '')) throw new Error('GitHub candidate context required');
     const evidence = {};
     for (const workflow of candidateWorkflows) evidence[workflow] = await workflowRuns(repo, workflow, commit, token);
-    const accepted = requireCandidateCi(evidence, commit, branch);
-    for (const [workflow, run] of Object.entries(accepted)) console.log(workflow + ': Candidate CI run ' + run);
-
+    const runs = requireCandidateCi(evidence, commit, branch, { records: true });
+    for (const [workflow, run] of Object.entries(runs)) console.log(workflow + ': Candidate CI run ' + run.id + ' attempt ' + run.attempt);
+    const output = process.argv[2];
+    if (output) {
+      writeFileSync(output, JSON.stringify({ repo, commit, branch, runs }, null, 2) + '\n', { flag: 'wx' });
+    }
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

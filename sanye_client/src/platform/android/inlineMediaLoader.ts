@@ -10,21 +10,41 @@ interface MediaFetch {
 const bridge = registerPlugin<MediaFetch>('SanyeMediaFetch')
 let sequence = 0
 type MediaResponse = Awaited<ReturnType<MediaFetch['read']>>
-const manifests = new Map<string, { expires: number; promise: Promise<MediaResponse> }>()
+interface ManifestRead {
+  id: string
+  key: string
+  expires: number
+  settled: boolean
+  players: number
+  promise: Promise<MediaResponse>
+}
+const manifests = new Map<string, ManifestRead>()
 function manifestKey(url: string, headers: SourcePlaybackHeaders) { return JSON.stringify([url, headers.Referer || '', headers['User-Agent'] || '']) }
-function readManifest(url: string, headers: SourcePlaybackHeaders): Promise<MediaResponse> {
+function getManifest(url: string, headers: SourcePlaybackHeaders): ManifestRead {
   const key = manifestKey(url, headers), cached = manifests.get(key)
-  if (cached && cached.expires > Date.now()) return cached.promise
-  if (manifests.size >= 8) manifests.delete(manifests.keys().next().value!)
-  const entry = { expires: Date.now() + 15000, promise: bridge.read({ id: `manifest-${Date.now()}-${++sequence}`, url, headers }) }
+  if (cached && (!cached.settled || cached.expires > Date.now())) return cached
+  if (manifests.size >= 8) {
+    const oldest = [...manifests].find(([, entry]) => entry.players === 0)
+    if (oldest) manifests.delete(oldest[0])
+  }
+  const id = `manifest-${Date.now()}-${++sequence}`
+  const entry: ManifestRead = { id, key, expires: Date.now() + 15000, settled: false, players: 0, promise: bridge.read({ id, url, headers }) }
   manifests.set(key, entry)
   void entry.promise.then(value => {
+    entry.settled = true
     const text = value.data.length <= 256 * 1024 ? atob(value.data) : ''
     // 错误网页与动态直播列表不能被缓存，重试和直播刷新必须重新读取。
     if ((!/^\s*#EXTM3U/.test(text) || !text.includes('#EXT-X-ENDLIST') && !text.includes('#EXT-X-STREAM-INF'))
       && manifests.get(key) === entry) manifests.delete(key)
-  }, () => { if (manifests.get(key) === entry) manifests.delete(key) })
-  return entry.promise
+  }).catch(() => {
+    entry.settled = true
+    if (manifests.get(key) === entry) manifests.delete(key)
+  })
+  return entry
+}
+
+function readManifest(url: string, headers: SourcePlaybackHeaders): Promise<MediaResponse> {
+  return getManifest(url, headers).promise
 }
 /** 只预热两层 HLS 清单，不读取视频分片；实际加载共享同一原生请求。 */
 export async function prewarmInlineManifest(url: string, headers: SourcePlaybackHeaders = {}) {
@@ -96,10 +116,22 @@ export function inlineMediaLoader(HlsConstructor: typeof Hls, headers: SourcePla
   const Base = HlsConstructor.DefaultConfig.loader as new (config: HlsConfig) => Loader<LoaderContext>
   return class InlineLoader extends Base {
     private id = ''
+    private manifest?: ManifestRead
     private epoch = 0
     private timer?: ReturnType<typeof setTimeout>
+    private releaseManifest(cancel: boolean) {
+      const entry = this.manifest
+      if (!entry) return
+      this.manifest = undefined
+      entry.players--
+      // 其他播放器仍在等同一清单时保留共享请求；单独的预热可以随旧线路取消。
+      if (!cancel || entry.settled || entry.players > 0) return
+      if (manifests.get(entry.key) === entry) manifests.delete(entry.key)
+      void bridge.cancel({ id: entry.id }).catch(() => {})
+    }
     override load(context: LoaderContext, config: LoaderConfiguration, callbacks: LoaderCallbacks<LoaderContext>) {
       if (!inlineMediaAvailable()) { super.load(context, config, callbacks); return }
+      if (this.id) this.abort()
       const epoch = ++this.epoch
       this.context = context
       this.id = `inline-${Date.now()}-${++sequence}`
@@ -111,13 +143,17 @@ export function inlineMediaLoader(HlsConstructor: typeof Hls, headers: SourcePla
         this.abort(); callbacks.onTimeout(this.stats, context, null)
       }, Math.min(20000, config.loadPolicy?.maxLoadTimeMs || config.timeout || 20000))
       const ranged = context.rangeEnd !== undefined && context.rangeStart !== undefined && context.rangeEnd > context.rangeStart
-      const response = context.responseType !== 'arraybuffer' && !ranged ? readManifest(context.url, headers)
-        : bridge.read({ id: this.id, url: context.url, headers,
+      if (context.responseType !== 'arraybuffer' && !ranged) {
+        this.manifest = getManifest(context.url, headers)
+        this.manifest.players++
+      }
+      const response = this.manifest?.promise ?? bridge.read({ id: this.id, url: context.url, headers,
           ...(ranged ? { rangeStart: context.rangeStart, rangeEnd: context.rangeEnd } : {}) })
       void response.then(value => {
         if (!current()) return
         clearTimeout(this.timer)
         this.id = ''
+        this.releaseManifest(false)
         // 大分片用逐字节写入，避免 Uint8Array.from 的字符串迭代与每字节回调阻塞首帧。
         const binary = atob(value.data)
         const bytes = new Uint8Array(binary.length)
@@ -132,6 +168,7 @@ export function inlineMediaLoader(HlsConstructor: typeof Hls, headers: SourcePla
         if (!current()) return
         clearTimeout(this.timer)
         this.id = ''
+        this.releaseManifest(false)
         callbacks.onError({ code: 0, text: failure instanceof Error ? failure.message : '媒体请求失败' }, context, null, this.stats)
       })
     }
@@ -140,7 +177,8 @@ export function inlineMediaLoader(HlsConstructor: typeof Hls, headers: SourcePla
       const id = this.id
       this.id = ''
       this.epoch++; this.stats.aborted = true; clearTimeout(this.timer)
-      void bridge.cancel({ id }).catch(() => {})
+      if (this.manifest) this.releaseManifest(true)
+      else void bridge.cancel({ id }).catch(() => {})
     }
     override destroy() { this.abort(); super.destroy() }
   }
