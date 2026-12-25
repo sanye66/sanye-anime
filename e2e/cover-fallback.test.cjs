@@ -49,14 +49,13 @@ test('library covers never keep a broken image when the file is missing', { time
     await page.route('**/missing-library-cover.jpg', route => route.fulfill({ status: 404, body: '' }))
     await page.route('**/covers/**', route => route.fulfill(coverFixture))
 
-    await page.goto(`${base}/anime-repository`)
-    await page.locator('.repository-card').first().waitFor()
+    await page.goto(`${base}/anime-repository?keyword=${encodeURIComponent('缺封面的作品')}`)
+    const image = page.getByRole('img', { name: '缺封面的作品 动漫封面', exact: true })
+    await image.scrollIntoViewIfNeeded()
     await page.waitForFunction(() => {
-      const image = document.querySelector('.repository-card img')
-      return image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0
+      const cover = document.querySelector('img[alt="缺封面的作品 动漫封面"]')
+      return cover?.src.endsWith('/anime-placeholder.svg') && cover.complete && cover.naturalWidth > 0
     }, null, { timeout: 15000 })
-    const source = await page.locator('.repository-card img').first().evaluate(image => image.src)
-    assert.ok(/anime-placeholder\.svg|mushoku-oad\.svg/.test(source), `缺封面时未退到占位图：${source}`)
   } finally {
     await browser.close()
   }

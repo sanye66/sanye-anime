@@ -19,6 +19,7 @@ export interface AndroidPlaybackRouteInput {
   downloaded: boolean
   backgroundPlayback: boolean
   requestHeaders: boolean
+  inlineHlsHeaders?: boolean
   forceNative?: boolean
 }
 
@@ -29,10 +30,12 @@ export interface AndroidPlaybackRoute {
 }
 
 /**
- * 路由优先级保持现有行为：下载、后台、请求头和原生格式优先 Media3，其余 HLS/MP4 走 WebView。
+ * HLS 可通过原生分片桥携带请求头，并留在 WebView 内嵌播放器。
+ * 下载、后台播放、原生格式和内嵌层无法处理的请求头使用 Media3。
  * 返回 blocked 时由页面显示明确原因，不能静默假定 WebView 能携带原生请求头或 DASH。
  */
 export function androidPlaybackRoute(input: AndroidPlaybackRouteInput): AndroidPlaybackRoute {
+  const requiresNativeHeaders = input.requestHeaders && !(input.mediaType === 'hls' && input.inlineHlsHeaders)
   if (input.downloaded && !input.nativeAvailable && input.mediaType === 'mp4' && !input.requestHeaders) {
     return {
       engine: 'web',
@@ -46,7 +49,7 @@ export function androidPlaybackRoute(input: AndroidPlaybackRouteInput): AndroidP
       ? { engine: 'media3', code: 'native-downloaded', reason: '离线下载由 Media3 播放' }
       : input.backgroundPlayback
         ? { engine: 'media3', code: 'native-background', reason: '设置要求后台播放' }
-        : input.requestHeaders
+        : requiresNativeHeaders
           ? { engine: 'media3', code: 'native-request-headers', reason: '线路需要站内请求头' }
           : input.mediaType === 'dash'
             ? { engine: 'media3', code: 'native-dash', reason: 'DASH 仅由 Media3 播放' }
@@ -59,8 +62,8 @@ export function androidPlaybackRoute(input: AndroidPlaybackRouteInput): AndroidP
     if (input.nativeAvailable) return nativeReason
     return {
       engine: 'blocked',
-      code: input.requestHeaders ? 'blocked-headers-unavailable' : 'blocked-native-unavailable',
-      reason: input.requestHeaders ? '当前安装包无法携带这条线路的请求头' : '当前安装包没有可用的原生播放器',
+      code: requiresNativeHeaders ? 'blocked-headers-unavailable' : 'blocked-native-unavailable',
+      reason: requiresNativeHeaders ? '当前安装包无法携带这条线路的请求头' : '当前安装包没有可用的原生播放器',
     }
   }
   return input.mediaType === 'hls'

@@ -297,7 +297,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         stage = new FrameLayout(this);
         stage.setBackgroundColor(Color.BLACK);
         stage.addView(video, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1f));
+        root.addView(stage, new LinearLayout.LayoutParams(-1, dp(180)));
         root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> resizeVideo());
         controls = video.findViewById(androidx.media3.ui.R.id.exo_controller);
         controls.setShowTimeoutMs(3200);
@@ -326,7 +326,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             if (!pictureInPicture) actionBar.setVisibility(fullscreen ? visibility : View.VISIBLE);
         });
         button("返回", () -> close("closed", null));
-        fullScreenButton = button("全屏", () -> setFullscreen(!fullscreen));
+        fullScreenButton = button("放大", () -> setFullscreen(!fullscreen));
         episodesButton = button("选集", this::episodes);
         nextButton = button("下一集", () -> close("action", "next"));
         lockButton = button("锁定", () -> setLocked(!locked));
@@ -552,11 +552,17 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
     private void resizeVideo() {
         if (video == null) return;
         LinearLayout.LayoutParams layout = (LinearLayout.LayoutParams) stage.getLayoutParams();
-        // 竖屏也让黑色播放器区域占满标题和状态栏之间的剩余高度；视频按 16:9
-        // 居中留黑边，避免播放器下面出现一大块空白页面背景。
-        if (layout.height != 0 || layout.weight != 1) {
-            layout.height = 0;
-            layout.weight = 1;
+        boolean expanded = fullscreen || pictureInPicture;
+        int availableWidth = root.getWidth() - root.getPaddingLeft() - root.getPaddingRight();
+        int availableHeight = root.getHeight() - root.getPaddingTop() - root.getPaddingBottom() - heading.getHeight();
+        int width = expanded ? -1 : Math.max(1, Math.min(availableWidth, availableHeight * 4 / 3));
+        int height = expanded ? 0 : Math.max(1, width * 9 / 16);
+        float weight = expanded ? 1f : 0f;
+        if (layout.width != width || layout.height != height || layout.weight != weight || layout.gravity != Gravity.CENTER_HORIZONTAL) {
+            layout.width = width;
+            layout.height = height;
+            layout.weight = weight;
+            layout.gravity = Gravity.CENTER_HORIZONTAL;
             stage.setLayoutParams(layout);
         }
         FrameLayout.LayoutParams image = (FrameLayout.LayoutParams) video.getLayoutParams();
@@ -594,7 +600,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         fullscreen = enabled;
         heading.setVisibility(enabled ? View.GONE : View.VISIBLE);
         updateStatusVisibility();
-        fullScreenButton.setText(enabled ? "退出全屏" : "全屏");
+        fullScreenButton.setText(enabled ? "退出全屏" : "放大");
         setRequestedOrientation(enabled ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         if (enabled) WindowCompat.getInsetsController(getWindow(), root).hide(WindowInsetsCompat.Type.systemBars());
         else WindowCompat.getInsetsController(getWindow(), root).show(WindowInsetsCompat.Type.systemBars());

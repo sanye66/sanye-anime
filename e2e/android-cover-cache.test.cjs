@@ -115,7 +115,12 @@ test('原生封面最多四路，清理取消并隔离活跃与排队结果', as
           requests++; active++; maximum = Math.max(maximum, active)
           return new Promise(resolve => finish.push(() => { active--; resolve({ mime: 'image/png', data }) }))
         } }
-      const jobs = [0, 1, 2, 3, 4, 5].map(index => window.coverCache.getCoverSource(`https://covers.sanye-cdn.com/${index}.png`))
+      const jobs = [0, 1, 2, 3, 4].map(index => window.coverCache.getCoverSource(`https://covers.sanye-cdn.com/${index}.png`))
+      while (finish.length < 3) await new Promise(resolve => setTimeout(resolve, 5))
+      // 长时间占用列表下载时，详情封面可以直接使用预留的第四个名额。
+      const detail = 'https://covers.sanye-cdn.com/detail.png'
+      window.coverCache.startCoverCache(detail)
+      jobs.push(window.coverCache.getCoverSource(detail, true))
       while (finish.length < 4) await new Promise(resolve => setTimeout(resolve, 5))
       await window.coverCache.clearCoverCache()
       finish.forEach(done => done())
@@ -144,16 +149,16 @@ test('可见封面先于后台预热下载，已排队的同地址也会提升�
         }) : Promise.resolve({}) }
       const api = window.coverCache
       const url = name => `https://covers.sanye-cdn.com/${name}.png`
-      const active = ['1', '2', '3', '4'].map(name => api.getCoverSource(url(name)))
-      while (requests.length < 4) await new Promise(resolve => setTimeout(resolve, 0))
+      const active = ['1', '2', '3'].map(name => api.getCoverSource(url(name)))
+      while (requests.length < 3) await new Promise(resolve => setTimeout(resolve, 0))
       api.startCoverCache(url('background'))
       api.startCoverCache(url('promoted'))
       const visible = api.getCoverSource(url('visible'))
       const promoted = api.getCoverSource(url('promoted'))
       // 缓存读取是异步的，先等所有候选进入下载等待队列。
       await new Promise(resolve => setTimeout(resolve, 50))
-      for (let expected = 5; expected <= 7; expected++) {
-        finish[expected - 5]()
+      for (let expected = 4; expected <= 6; expected++) {
+        finish[expected - 4]()
         while (requests.length < expected) await new Promise(resolve => setTimeout(resolve, 0))
       }
       for (let index = 3; index < finish.length; index++) finish[index]()
@@ -161,7 +166,7 @@ test('可见封面先于后台预热下载，已排队的同地址也会提升�
       results.forEach(result => result.release())
       return requests
     }, png.toString('base64'))
-    assert.deepEqual(order.slice(4), ['promoted.png', 'visible.png', 'background.png'])
+    assert.deepEqual(order.slice(3), ['promoted.png', 'visible.png', 'background.png'])
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
 })
 

@@ -197,6 +197,7 @@ const {
   hasSubscription: () => usingSubscription.value,
   openHit(hit) {
     detailReturn.value = section.value === 'library' ? 'library' : 'home'
+    section.value = 'detail'
     void previewSource(hit.sourceUrl, false, hit)
   },
 })
@@ -574,20 +575,28 @@ watchValue(section, (next) => {
   if (next === 'history' || next === 'home') void reloadHistory()
   if (next !== 'search') leaveSearch()
   if (previousSection === 'detail' && next === 'search') sourceError.value = ''
+  const leavingDetail = previousSection === 'detail' && next !== 'detail'
   // 重新进搜索页（而不是从详情返回）等于开一次新检索：上一次的关键词、结果与空态都不再保留。
   // 跨分区回来保留当前检索，订阅切换负责清掉旧作用域。
   previousSection = next
-  if (next !== 'detail' && (watchPage.value || selected.value)) { watchPage.value = false; if (selected.value) void closePlayer() }
+  if (next !== 'detail' && (leavingDetail || watchPage.value || selected.value)) {
+    previewRequest++
+    episodeRequest++
+    sourceLoading.value = false
+    watchPage.value = false
+    if (selected.value) void closePlayer()
+  }
 })
 
 const previewSaved = computed(() => items.value.find(item => item.url === sourcePreview.value?.sourceUrl
   && sourceCacheKey(item.url, item.sourceContext ?? savedSourceContext(`saved:${item.id}`) ?? { content: '' }) === sourceCacheKey(item.url, sourcePreview.value?.sourceContext)))
-const previewCover = computed(() => sourcePreview.value ? displayCover(sourcePreview.value.title, sourcePreview.value.sourceUrl, sourcePreview.value.coverUrl) : '')
+const previewCover = computed(() => {
+  const preview = sourcePreview.value
+  return preview ? displayCover(preview.title, preview.sourceUrl, preview.coverUrl, preview.sourceContext) : ''
+})
 /** 播放器底图优先用已保存作品封面，其次当前来源预览封面，最后按标题回退随包封面。 */
 const playerArtwork = computed(() => {
-  const item = selected.value
-  if (!item) return ''
-  return item.coverUrl || (sourcePreview.value?.sourceUrl === item.url ? sourcePreview.value?.coverUrl : '') || savedCover(item)
+  return selected.value ? activeCoverUrl.value : ''
 })
 /** 首帧到达前保留封面，只有真正有画面时才让出视频区域。 */
 const showPoster = computed(() => !hasFirstFrame.value && !playbackEnded.value && !!playerArtwork.value && !failedCovers.value.has(playerArtwork.value))
@@ -809,8 +818,10 @@ function toggleEpisodePanel(event: MouseEvent) {
   })
 }
 const previewResume = computed(() => history.value.filter(entry => entry.mediaUrl === sourcePreview.value?.sourceUrl && sameHistorySource(entry.sourceContext, sourcePreview.value?.sourceContext) && !entry.completed && entry.positionSeconds > 0).sort((a, b) => b.updatedAt - a.updatedAt)[0])
+const canStartPreview = computed(() => !sourceLoading.value && !!detailGroup.value?.episodes.length)
 async function playPreviewPrimary() {
-  if (previewResume.value) { await continueWatching(previewResume.value); return }
+  if (!canStartPreview.value) return
+  if (previewResume.value) { await continueWatching(previewResume.value, detailReturn.value); return }
   const episode = detailGroup.value?.episodes[0]
   if (episode) await playSourceEpisode(episode)
 }
@@ -1682,12 +1693,12 @@ watchValue([playing, chromeMenu, playerError], () => {
 })
 
 function savedCover(item: SavedMedia): string {
-  return displayCover(item.title, item.url, item.coverUrl)
+  return displayCover(item.title, item.url, item.coverUrl, item.sourceContext)
 }
 
-function displayCover(title: string, sourceUrl: string, remote = ''): string {
-  // 当前订阅的作品不得借用随包同名作品的图片。
-  if (usingSubscription.value) return remote && !failedCovers.value.has(remote) ? remote : ''
+function displayCover(title: string, sourceUrl: string, remote = '', context?: SourceContext): string {
+  // 从历史打开作品时，封面属于记录的来源，与当前订阅选项无关。
+  if (context ? context.content : usingSubscription.value) return remote && !failedCovers.value.has(remote) ? remote : ''
   // 随包封面只在作品身份一致时使用：先比对来源地址，再按归一化标题比对同名作品
   //（来源标题常只差标点，例如「你的名字。」与随包目录的「你的名字」）。
   const key = titleKey(title)
@@ -1712,11 +1723,11 @@ function historyCover(entry: WatchHistory): string {
     if (sourcePreview.value.coverUrl && !failedCovers.value.has(sourcePreview.value.coverUrl)) return sourcePreview.value.coverUrl
   }
   const known = entry.sourceContext?.content ? '' : catalogSnapshot.find(item => item.sourceUrl === entry.mediaUrl || titleKey(item.title) === titleKey(entry.title))?.coverUrl
-  if (known) return known
+  if (known && !failedCovers.value.has(known)) return known
   // 旧记录（封面字段还没落盘的时代）用同一部作品在片库里的封面补上，最后才用随包占位图。
   const saved = items.value.find((item) => sameHistorySource(item.sourceContext, entry.sourceContext)
     && (item.url === entry.mediaUrl || (!!titleKey(item.title) && titleKey(item.title) === titleKey(entry.title))))
-  return saved?.coverUrl || placeholderCover
+  return saved?.coverUrl && !failedCovers.value.has(saved.coverUrl) ? saved.coverUrl : placeholderCover
 }
 const recoveredHistoryCovers = ref(new Map<string, string>())
 const historyCoverAttempts = new Set<string>()
@@ -1774,10 +1785,8 @@ function historyProgress(entry: WatchHistory) {
 const activeCoverUrl = computed(() => {
   const item = selected.value
   if (item) return displayCover(item.title, item.url, item.coverUrl ||
-    (sourcePreview.value?.sourceUrl === item.url && sameHistorySource(sourcePreview.value.sourceContext, item.sourceContext) ? sourcePreview.value.coverUrl : ''))
-  const preview = sourcePreview.value
-  if (preview) return displayCover(preview.title, preview.sourceUrl, preview.coverUrl)
-  return ''
+    (sourcePreview.value?.sourceUrl === item.url && sameHistorySource(sourcePreview.value.sourceContext, item.sourceContext) ? sourcePreview.value.coverUrl : ''), item.sourceContext)
+  return previewCover.value
 })
 
 function coverFailed(url: string) { failedCovers.value = new Set(failedCovers.value).add(url) }
@@ -2095,6 +2104,12 @@ function prewarmEnhancementModule() {
  */
 async function reloadHistory(waitForWrites = true) {
   const request = ++historyReadRequest
+  const apply = (entries: WatchHistory[]) => {
+    if (request !== historyReadRequest) return
+    history.value = entries.map(entry => ({ ...entry, sourceContext: entry.sourceContext ?? savedSourceContext(historySourceBindingKey(entry)) ?? { content: '' } }))
+    if (section.value === 'history') void recoverHistoryCovers()
+    historyError.value = ''
+  }
   historyLoading.value = true
   try {
     // 读之前先等在途写入落库（VQ-55）：退出播放器后马上点进观看历史时，
@@ -2109,14 +2124,13 @@ async function reloadHistory(waitForWrites = true) {
     }
     // 读取同样要有上限（VQ-60）：原生一旦不回消息，这里的 finally 永不执行，
     // 历史页会永久停在「正在读取」而不是给出可重试的失败。
-    let items = (await withNativeTimeout(androidCatalog.listHistory(), 8_000)).items
-    const migration = await withNativeTimeout(migrateLegacySourceBindings([], items), 8_000)
-    if (migration.migrated) items = (await withNativeTimeout(androidCatalog.listHistory(), 8_000)).items
-    // 页面切换、退出播放器和进度落盘可能同时触发读取；旧响应不能把新历史快照覆盖掉。
+    const { items } = await withNativeTimeout(androidCatalog.listHistory(), 8_000)
     if (request !== historyReadRequest) return
-    history.value = items.map(entry => ({ ...entry, sourceContext: entry.sourceContext ?? savedSourceContext(historySourceBindingKey(entry)) ?? { content: '' } }))
-    if (section.value === 'history') void recoverHistoryCovers()
-    historyError.value = ''
+    apply(items)
+    // 旧记录可用已保存的来源绑定立即显示，桥接迁移失败时保留这份列表。
+    void withNativeTimeout(migrateLegacySourceBindings([], items), 8_000).then(async ({ migrated }) => {
+      if (migrated && request === historyReadRequest) apply((await withNativeTimeout(androidCatalog.listHistory(), 8_000)).items)
+    }).catch(() => undefined)
   } catch {
     if (request === historyReadRequest) historyError.value = '观看历史加载失败，请重试。已有记录仍保留。'
   } finally {
@@ -2960,6 +2974,7 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
     downloaded: item.url === downloadedPlaybackUrl,
     backgroundPlayback: settings.value.backgroundPlayback,
     requestHeaders: requiresHeaders,
+    inlineHlsHeaders: requiresHeaders && type === 'hls' && inlineMediaAvailable(),
     forceNative,
   })
   recordExperience('route', 'success', 0, playbackUrl, undefined, {
@@ -2968,6 +2983,7 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
   })
   if (route.engine === 'blocked') {
     playerError.value = `${route.reason}，请选择其他线路。`
+    if (!selected.value && section.value === 'detail') sourceError.value = playerError.value
     return
   }
   if (retryPosition === undefined) nativeLineFailure.value = undefined
@@ -3129,8 +3145,10 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
       hls.loadSource(playbackUrl)
       hls.attachMedia(element)
       installHlsSeekControl(element, hls)
-    } else if (element.canPlayType('application/vnd.apple.mpegurl')) element.src = playbackUrl
-    else playerError.value = '此设备暂时无法播放这条线路，请换条线路。'
+    } else if (!requiresHeaders && element.canPlayType('application/vnd.apple.mpegurl')) element.src = playbackUrl
+    else playerError.value = requiresHeaders && nativeRetryAvailable.value
+      ? '当前设备的内嵌播放器无法读取这条线路，可使用原生播放重试。'
+      : '此设备暂时无法播放这条线路，请换条线路。'
   } else if (type === 'mp4') {
     element.src = playbackUrl
   }
@@ -3157,15 +3175,20 @@ async function playWhenReady(element: HTMLVideoElement, generation: number) {
   }
 }
 
-async function continueWatching(entry: WatchHistory) {
+async function continueWatching(entry: WatchHistory, returnTo: Section = 'history') {
   const context = entry.sourceContext ?? savedSourceContext(historySourceBindingKey(entry)) ?? { content: '' }
+  if (selected.value) await closePlayer()
+  lineFallbackTried.clear()
+  sourceTried.value = [entry.mediaUrl]
+  sourceQueue.value = []
+  sourceError.value = ''
   // 「继续观看」必须落到带播放器和作品详情的页面：先切到详情，再解析并播放原来的选集/线路。
   watchPage.value = true
   section.value = 'detail'
-  detailReturn.value = 'history'
+  detailReturn.value = returnTo
   if (!mediaType(entry.mediaUrl)) {
     // 历史记录指向随包作品时直接用已有线路续播，不再让来源站往返决定等待时间。
-    const work = (context?.content ?? sourceContent(entry.mediaUrl)) ? undefined : bundledWorkFor(entry.title, entry.mediaUrl)
+    const work = context.content ? undefined : bundledWorkFor(entry.title, entry.mediaUrl)
     const pool = bundledEpisodes(work)
     const bundled = pool.find((candidate) => candidate.id === entry.episodeId && (candidate.lineId || 'main') === entry.lineId)
       ?? pool.find((candidate) => candidate.id === entry.episodeId)
@@ -3173,19 +3196,31 @@ async function continueWatching(entry: WatchHistory) {
     // 这条历史不属于随包作品：清掉上一部作品的已有线路池，避免换线时串到别的作品。
     bundledPool.value = []
     bundledWork.value = null
-    await previewSource(entry.mediaUrl, false, { title: entry.title, coverUrl: entry.coverUrl || '', summary: '', sourceContext: context })
-    const episode = sourcePreview.value?.episodes.find((candidate) => candidate.id === entry.episodeId && (candidate.lineId || 'main') === entry.lineId)
-      ?? sourcePreview.value?.episodes.find((candidate) => candidate.id === entry.episodeId && !candidate.playbackUrl)
+    const cover = historyCover(entry)
+    const ready = await previewSource(entry.mediaUrl, false, { title: entry.title, coverUrl: cover === placeholderCover ? '' : cover, summary: '', sourceContext: context })
+    if (!ready || section.value !== 'detail' || detailReturn.value !== returnTo) return
+    const episode = currentPreviewEpisodes.value.find((candidate) => candidate.id === entry.episodeId && (candidate.lineId || 'main') === entry.lineId)
+      ?? currentPreviewEpisodes.value.find((candidate) => candidate.id === entry.episodeId && !candidate.playbackUrl)
     if (!episode) {
       // 解析不到原选集时留在详情页，用户可以直接在下面的选集列表里挑一条；历史记录不会丢。
       sourceError.value = '原选集暂时无法播放，请在下方重新选择。历史记录仍保留。'
-      if (!sourcePreview.value) { section.value = 'library'; fail('作品加载失败，请稍后再试。历史记录仍保留。') }
       return
     }
     await playSourceEpisode(episode, entry.lineId)
     return
   }
-  await watch({ id: -1, title: entry.title, url: entry.mediaUrl, favorite: false, updatedAt: entry.updatedAt }, entry.mediaUrl, entry.episodeId, entry.episodeTitle, entry.lineId)
+  bundledPool.value = []
+  bundledWork.value = null
+  bundledPreviewAdopted.value = false
+  frozenPreviewContext.value = context
+  const episode: SourceEpisode = {
+    id: entry.episodeId, title: entry.episodeTitle, lineId: entry.lineId,
+    sourceUrl: entry.mediaUrl, playbackUrl: entry.mediaUrl, mimeType: '', sourceContext: context,
+  }
+  sourcePreview.value = {
+    title: entry.title, sourceUrl: entry.mediaUrl, coverUrl: historyCover(entry), summary: '', episodes: [episode], sourceContext: context,
+  }
+  await playSourceEpisode(episode, entry.lineId)
 }
 
 watchValue(activeSubscriptionScope, () => {
@@ -3249,7 +3284,7 @@ async function previewSource(sourceUrl: string, fresh = false, seed?: { title: s
       // 原生不再因为页面没有标题就整次失败（VQ-60）：标题缺省时用搜索命中或已保存作品的标题补上，
       // 不能把进入详情前的占位标题覆盖成空串。
       title: preview.title || seed?.title || previous?.title || '',
-      coverUrl: known?.coverUrl || seed?.coverUrl || previous?.coverUrl || preview.coverUrl || '',
+      coverUrl: [known?.coverUrl, seed?.coverUrl, previous?.coverUrl, preview.coverUrl].find(cover => cover && !failedCovers.value.has(cover)) || '',
       summary: preview.summary || seed?.summary || previous?.summary || known?.summary || '',
     }
     const repositoryKey = sourceCacheKey(sourceUrl, sourcePreview.value.sourceContext ?? { content: '' })
@@ -3486,6 +3521,7 @@ async function playSourceEpisode(episode: SourceEpisode, requiredLineId?: string
   cancelAutoNext()
   const preview = sourcePreview.value
   if (!preview) return
+  if (section.value === 'detail') watchPage.value = true
   ++previewRequest
   const request = ++episodeRequest
   if (retryPosition === undefined) sourceError.value = ''
@@ -3985,13 +4021,17 @@ onBeforeUnmount(() => {
 
     <div v-if="section !== 'home'" class="android-page-heading"><button v-if="section === 'detail'" class="android-back" type="button" @click="openSection(detailReturn, $event)"><svg class="android-icon" viewBox="0 0 24 24" aria-hidden="true" data-icon="back"><path v-for="shape in ICONS.back ?? []" :key="shape" :d="shape" /></svg> 返回{{ detailReturn === 'search' ? '搜索结果' : detailReturn === 'library' ? '片库' : '上一页' }}</button><h1 ref="sectionHeading" tabindex="-1">{{ section === 'search' ? '搜索作品' : section === 'detail' ? (watchPage ? '观看作品' : '作品详情') : section === 'library' ? '番剧仓库' : section === 'history' ? '继续观看' : section === 'schedule' ? '一周排期' : '我的空间' }}</h1></div>
 
-    <div v-if="section === 'detail' && watchPage && !selected && !sourceError" class="android-watch-top android-watch-placeholder" role="status">
-      <AndroidCover v-if="previewCover && !failedCovers.has(previewCover)" :src="previewCover" loading="eager" alt="" referrerpolicy="no-referrer" @error="coverFailed(previewCover)" />
-      <div><strong>{{ displayText(sourcePreview?.title || '选择选集开始观看') }}</strong></div>
-    </div>
+    <section v-if="section === 'detail' && !selected && sourcePreview" class="android-watch-top android-watch-placeholder" aria-label="视频播放器">
+      <AndroidCover v-if="previewCover" :src="previewCover" loading="eager" fetchpriority="high" alt="" referrerpolicy="no-referrer" @error="coverFailed(previewCover)" />
+      <div>
+        <strong v-if="sourceLoading" role="status">{{ watchPage ? '正在准备播放…' : '正在读取播放线路…' }}</strong>
+        <button v-else-if="canStartPreview" type="button" class="android-primary-button android-watch-play" @click="playPreviewPrimary"><span aria-hidden="true">▶</span> {{ previewResume ? '继续播放视频' : '播放视频' }}</button>
+        <strong v-else>暂无可播放线路</strong>
+      </div>
+    </section>
 
-    <section v-if="selected && !nativePlaybackActive" class="android-player" :class="watchPage && section === 'detail' ? 'android-player--inline' : 'android-player--overlay'" aria-label="视频播放">
-      <div v-if="!watchPage || section !== 'detail'" class="android-section-title"><h2>{{ displayText(selected.title) }}</h2></div>
+    <section v-if="selected && !nativePlaybackActive" class="android-player" :class="section === 'detail' ? 'android-player--inline' : 'android-player--overlay'" aria-label="视频播放">
+      <div v-if="section !== 'detail'" class="android-section-title"><h2>{{ displayText(selected.title) }}</h2></div>
       <p v-if="lineNotice && !stageFullscreen" class="android-player-notice">{{ lineNotice }}</p>
       <div
         ref="playerStage"
@@ -4007,7 +4047,7 @@ onBeforeUnmount(() => {
         @dragstart.prevent
       >
         <div class="android-player-viewport">
-        <AndroidCover v-if="showPoster" class="android-player-poster" :src="playerArtwork" loading="eager" alt="" referrerpolicy="no-referrer" @error="coverFailed(playerArtwork)" />
+        <AndroidCover v-if="showPoster" class="android-player-poster" :src="playerArtwork" loading="eager" fetchpriority="high" alt="" referrerpolicy="no-referrer" @error="coverFailed(playerArtwork)" />
         <video ref="video" playsinline preload="auto" @loadedmetadata="syncPlaybackDuration(); restorePosition()" @loadeddata="onFirstFrame()" @durationchange="syncPlaybackDuration" @progress="syncPlaybackDuration" @timeupdate="onTimeUpdate" @seeked="onSeekSettled" @play="playing = true" @playing="onPlayerPlay()" @canplay="syncPlaybackDuration()" @pause="playing = false; buffering = false; clearPlaybackStallWatchdog(); playbackObservation?.pause(); persistProgress()" @ended="onPlaybackEnded" @waiting="onVideoWaiting" @stalled="onVideoWaiting" @error="onVideoError('无法加载视频，请检查来源、格式或网络连接。')" />
         <div v-if="!hasFirstFrame && !playerError && !playbackEnded" class="android-player-loading" role="status" aria-live="polite">
           <div class="android-player-loading-cluster">
@@ -4177,7 +4217,7 @@ onBeforeUnmount(() => {
         <button type="button" @click="void retryCurrentLine()">重试当前线路</button>
       </div>
       <p v-if="sourceError && !stageFullscreen" role="alert" class="android-error">{{ sourceError }}</p>
-      <div v-if="playerEpisodes.length && !(watchPage && section === 'detail')" class="android-player-episodes" aria-label="切换选集与线路">
+      <div v-if="playerEpisodes.length && section !== 'detail'" class="android-player-episodes" aria-label="切换选集与线路">
         <h3>选集与线路</h3>
         <div v-for="group in episodeGroups" :key="group.key" class="android-episode-group"><h4>{{ group.key }}</h4>
           <div class="android-episode-grid"><button v-for="episode in group.episodes" :key="`${episode.id}:${episode.lineId || 'main'}`" type="button"
@@ -4290,11 +4330,11 @@ onBeforeUnmount(() => {
 
     <section v-if="section === 'detail' && sourcePreview" class="android-panel android-detail" aria-label="作品详情">
         <div class="android-detail-hero">
-          <AndroidCover v-if="previewCover && !failedCovers.has(previewCover)" class="android-detail-cover" :src="previewCover" alt="" loading="eager" decoding="async" referrerpolicy="no-referrer" @error="coverFailed(previewCover)" />
+          <AndroidCover v-if="previewCover" class="android-detail-cover" :src="previewCover" alt="" loading="eager" fetchpriority="high" decoding="async" referrerpolicy="no-referrer" @error="coverFailed(previewCover)" />
           <AndroidCover v-else class="android-detail-cover" :src="placeholderCover" alt="暂无封面" loading="eager" />
           <div class="android-detail-copy"><h2>{{ displayText(sourcePreview.title) }}</h2><small class="android-detail-source">{{ hitSourceLabel(sourcePreview) }}</small></div>
           <div class="android-detail-actions">
-            <button type="button" class="android-primary-button" :disabled="sourceLoading || !sourcePreview.episodes.length" @click="playPreviewPrimary">{{ previewResume ? '继续观看' : '播放' }}</button>
+            <button type="button" class="android-primary-button" :disabled="!canStartPreview" @click="playPreviewPrimary">{{ previewResume ? '继续观看' : '播放' }}</button>
             <button v-if="alternateMovieSource" type="button" :disabled="sourceLoading" @click="switchMovieSource">{{ alternateSourceLabel }}</button>
             <button v-if="!previewSaved" type="button" :disabled="previewSaving" @click="collectPreview">{{ previewSaving ? '收藏中…' : '收藏作品' }}</button>
             <button v-else type="button" @click="togglePreviewFavorite">{{ previewSaved.favorite ? '取消收藏' : '收藏作品' }}</button>
@@ -4351,12 +4391,12 @@ onBeforeUnmount(() => {
       <div class="android-section-title">
         <div><h2>观看历史</h2></div>
       </div>
-      <p v-if="historyLoading" class="android-empty" role="status">正在读取观看历史…</p>
+      <p v-if="historyLoading && !history.length" class="android-empty" role="status">正在读取观看历史…</p>
       <!-- 历史读取失败必须在本页可见并可重试：此前它借用全局 error，而全局的「重试读取」只重读片库。 -->
-      <p v-else-if="historyError" class="android-error" role="alert">{{ historyError }} <button type="button" @click="reloadHistory()">重试读取</button></p>
-      <p v-else-if="!history.length" class="android-empty">尚无观看记录。</p>
+      <p v-if="historyError && !historyLoading" class="android-error" role="alert">{{ historyError }} <button type="button" @click="reloadHistory()">重试读取</button></p>
+      <p v-if="!history.length && !historyLoading && !historyError" class="android-empty">尚无观看记录。</p>
       <!-- 竖列表：一屏内左右滑动翻找在手机上既容易误触又看不到全部，改成与片库同一套行式列表。 -->
-      <ul v-else class="android-list android-history-list">
+      <ul v-if="history.length" class="android-list android-history-list">
         <li v-for="entry in history" :key="historySourceBindingKey(entry)">
           <AndroidCover class="android-cover" :src="historyCover(entry)" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" @error="coverFailed(historyCover(entry)); void recoverHistoryCovers()" />
           <div class="android-history-copy">

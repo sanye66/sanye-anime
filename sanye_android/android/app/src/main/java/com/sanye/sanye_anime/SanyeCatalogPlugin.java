@@ -939,8 +939,6 @@ public class SanyeCatalogPlugin extends Plugin {
             //「观看历史没有封面」。同一作品在片库里已有封面时按地址、再按标题补一次。
             if (oldVersion < 6) backfillHistoryCovers(db);
             if (oldVersion < 8) migrateIdentity(db);
-            // 6.2 升级时按用户要求只清空既有观看历史；片库、收藏和设置保持原样。
-            if (oldVersion < 9) db.delete("watch_history", null, null);
         }
 
         private static void migrateIdentity(SQLiteDatabase db) {
@@ -995,11 +993,11 @@ public class SanyeCatalogPlugin extends Plugin {
         }
 
         private static void backfillHistoryCovers(SQLiteDatabase db) {
-            db.execSQL("UPDATE watch_history SET cover_url = (SELECT cover_url FROM saved_media"
-                + " WHERE saved_media.url = watch_history.media_url AND cover_url <> '' LIMIT 1)"
+            db.execSQL("UPDATE watch_history SET cover_url = COALESCE((SELECT cover_url FROM saved_media"
+                + " WHERE saved_media.url = watch_history.media_url AND cover_url <> '' LIMIT 1), '')"
                 + " WHERE cover_url = ''");
-            db.execSQL("UPDATE watch_history SET cover_url = (SELECT cover_url FROM saved_media"
-                + " WHERE saved_media.title = watch_history.title AND cover_url <> '' LIMIT 1)"
+            db.execSQL("UPDATE watch_history SET cover_url = COALESCE((SELECT cover_url FROM saved_media"
+                + " WHERE saved_media.title = watch_history.title AND cover_url <> '' LIMIT 1), '')"
                 + " WHERE cover_url = ''");
         }
 

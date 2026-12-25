@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useAttrs, watch } from 'vue'
-import { displayableCoverUrl, getCoverSource, peekCoverSource, startCoverCache, usesNativeCoverFetch, type CoverSource } from './coverCache'
+import { cacheableCoverUrl, displayableCoverUrl, getCoverSource, peekCoverSource, startCoverCache, usesNativeCoverFetch, type CoverSource } from './coverCache'
 import placeholderCover from './assets/anime-placeholder.svg'
 
 defineOptions({ inheritAttrs: false })
@@ -26,11 +26,18 @@ async function update() {
   recovering = false
   recovered = false
   if (!visible || !props.src) return
-  const result = await (usesNativeCoverFetch() ? getCoverSource(props.src) : peekCoverSource(props.src))
+  const native = usesNativeCoverFetch()
+  const direct = displayableCoverUrl(props.src)
+  if (direct && !cacheableCoverUrl(props.src)) {
+    source.value = direct
+    recovered = true
+    return
+  }
+  const result = await (native ? getCoverSource(props.src, attrs.fetchpriority === 'high') : peekCoverSource(props.src))
   if (current !== request) { result.release(); return }
   handle = result
   source.value = result.src || placeholderCover
-  if (!result.cached && usesNativeCoverFetch()) recovered = true
+  if (native && !result.cached) recovered = true
   if (!result.src) {
     recovered = true
     const event = new Event('error')
@@ -38,7 +45,7 @@ async function update() {
     else { loaded.value = true; emit('error', event) }
     return
   }
-  if (!result.cached && !usesNativeCoverFetch()) startCoverCache(props.src)
+  if (!result.cached && !native) startCoverCache(props.src)
 }
 
 async function failed(event: Event) {

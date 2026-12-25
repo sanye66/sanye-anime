@@ -22,6 +22,10 @@ test('当前页选订阅、记忆搜索、当前线路分段选集与首页续�
     page.setDefaultTimeout(7000)
     const errors = []; page.on('pageerror', error => errors.push(error.message))
     await page.route('https://covers.example.org/**', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="224"><rect width="160" height="224" fill="#24616a"/></svg>' }))
+    let directRequested
+    const directRequest = new Promise(resolve => { directRequested = resolve })
+    await page.route('https://media.example.org/history.mp4', () => { directRequested() })
+    await page.route('https://media.example.org/detail.mp4', () => {})
     await page.addInitScript(() => {
       const subscriptions = ['甲', '乙'].map((name, index) => ({ name, url: `https://example.org/${index}.json`, updatedAt: Date.now(), content: JSON.stringify({ exportedMediaSourceDataList: { mediaSources: [{ factoryId: 'web-selector', version: 2, arguments: { name } }] } }) }))
       localStorage.setItem('sanye:subscriptions:v1', JSON.stringify({ items: subscriptions, active: subscriptions[0].url }))
@@ -32,12 +36,16 @@ test('当前页选订阅、记忆搜索、当前线路分段选集与首页续�
         nativePromise: async (plugin, method, options) => {
           window.__calls.push({ method, ...options })
           if (method === 'list') return { items: [] }
-          if (method === 'listHistory') return { items: [{ mediaUrl: 'https://example.org/old', title: '甲未看完', episodeTitle: '第3集', episodeId: 'ep3', lineId: 'main', positionSeconds: 30, durationSeconds: 100, completed: false, updatedAt: Date.now(), sourceContext: { content: subscriptions[0].content, sourceIndex: 0 } }] }
+          if (method === 'listHistory') return { items: [
+            { mediaUrl: 'https://example.org/old', title: '甲未看完', episodeTitle: '第3集', episodeId: 'ep3', lineId: 'main', positionSeconds: 30, durationSeconds: 100, completed: false, updatedAt: Date.now(), sourceContext: { content: subscriptions[0].content, sourceIndex: 0 } },
+            { mediaUrl: 'https://media.example.org/history.mp4', title: '历史直链作品', coverUrl: 'https://covers.example.org/direct.svg', episodeTitle: '第7集', episodeId: 'direct-7', lineId: 'main', positionSeconds: 30, durationSeconds: 100, completed: false, updatedAt: Date.now(), sourceContext: { content: subscriptions[0].content, sourceIndex: 0 } },
+          ] }
           if (method === 'getSettings') return { settings: { theme: 'dark', playbackRate: 1, volume: 1, qualityProfile: 'off', frameTarget: 'off' } }
           if (method === 'setSettings') return { settings: { theme: 'dark', playbackRate: 1, volume: 1, qualityProfile: 'off', frameTarget: 'off', ...options.settings } }
           if (method === 'subscriptionCapabilities') return { sources: [] }
           if (method === 'subscriptionSearch') return { hits: [{ title: options.content.includes('甲') ? '甲作品' : '乙作品', sourceUrl: 'https://example.org/work', sourceIndex: 0 }] }
-          if (method === 'subscriptionPreview') return { title: options.sourceUrl.endsWith('/old') ? '甲未看完' : options.content.includes('甲') ? '甲作品' : '乙作品', sourceUrl: options.sourceUrl, coverUrl: options.sourceUrl.endsWith('/old') ? 'https://covers.example.org/history.svg' : '', summary: '作品简介', episodes: ['线路甲', '线路乙'].flatMap(line => Array.from({ length: 65 }, (_, i) => ({ id: `${line}-${i + 1}`, title: `第${i + 1}集`, lineId: line, sourceUrl: `https://example.org/${line}/${i + 1}`, playbackUrl: '', mimeType: '' }))) }
+          if (method === 'subscriptionPreview') return { title: options.sourceUrl.endsWith('/old') ? '甲未看完' : options.content.includes('甲') ? '甲作品' : '乙作品', sourceUrl: options.sourceUrl, coverUrl: options.sourceUrl.endsWith('/old') ? 'https://covers.example.org/history.svg' : 'https://covers.example.org/detail.svg', summary: '作品简介', episodes: ['线路甲', '线路乙'].flatMap(line => Array.from({ length: 65 }, (_, i) => ({ id: `${line}-${i + 1}`, title: `第${i + 1}集`, lineId: line, sourceUrl: `https://example.org/${line}/${i + 1}`, playbackUrl: '', mimeType: '' }))) }
+          if (method === 'subscriptionResolve' && window.__allowDetailPlayback) return { playbackUrl: 'https://media.example.org/detail.mp4', mimeType: 'video/mp4' }
           if (method === 'subscriptionResolve') throw new Error('测试不启动媒体')
           return {}
         }, nativeCallback: () => 'listener',
@@ -50,8 +58,34 @@ test('当前页选订阅、记忆搜索、当前线路分段选集与首页续�
     assert.equal(await page.getByRole('dialog').count(), 0)
     assert.equal(await page.getByRole('button', { name: '首页', exact: true }).getAttribute('aria-current'), 'page')
     await page.getByRole('button', { name: '片库', exact: true }).click()
-    await page.getByRole('button', { name: '查看 乙作品 详情' }).waitFor()
+    await page.getByRole('button', { name: '查看 乙作品 详情' }).click()
     assert.equal(await page.getByRole('region', { name: '最近观看' }).count(), 0, '乙订阅不能展示甲续播')
+    const stage = page.getByRole('region', { name: '视频播放器' })
+    const stagePlay = stage.getByRole('button', { name: '播放视频' })
+    await stagePlay.waitFor()
+    await page.waitForFunction(() => {
+      const cover = document.querySelector('.android-watch-placeholder img')
+      return cover?.src.endsWith('/detail.svg') && cover.complete && cover.naturalWidth > 0
+    })
+    assert.equal(await page.locator('video').count(), 0, '打开详情时等待用户选择播放')
+    const output = path.resolve(__dirname, '../.runtime/android-front-experience'); await mkdir(output, { recursive: true })
+    await page.screenshot({ path: path.join(output, 'detail-play.png') })
+    await page.evaluate(() => { window.__allowDetailPlayback = true })
+    await stagePlay.click()
+    await page.locator('.android-player--inline video').waitFor()
+    await page.waitForFunction(() => document.querySelector('video')?.src.endsWith('/detail.mp4'))
+    await page.getByRole('region', { name: '作品详情' }).getByRole('heading', { name: '乙作品' }).waitFor()
+    const playerStage = page.locator('.android-player-stage')
+    const compact = await playerStage.boundingBox()
+    assert.ok(compact.height < page.viewportSize().height / 2)
+    await page.getByRole('button', { name: '横屏放大' }).click()
+    await page.locator('.android-player-stage--expanded').waitFor()
+    assert.ok((await playerStage.boundingBox()).height > compact.height)
+    await page.getByRole('button', { name: '退出横屏' }).click()
+    await page.locator('.android-player-stage--expanded').waitFor({ state: 'detached' })
+    assert.equal((await playerStage.boundingBox()).height, compact.height)
+    await page.getByRole('button', { name: '返回片库' }).click()
+    await page.evaluate(() => { window.__allowDetailPlayback = false })
     await page.getByRole('button', { name: '搜索作品与来源' }).click()
     await page.getByLabel('作品关键词').fill('作品')
     await page.locator('.android-source-results li').waitFor()
@@ -77,7 +111,6 @@ test('当前页选订阅、记忆搜索、当前线路分段选集与首页续�
     const titleBeforeEpisodes = await page.locator('.android-detail-hero').evaluate(hero =>
       hero.getBoundingClientRect().top < document.querySelector('.android-detail-episodes').getBoundingClientRect().top)
     assert.equal(titleBeforeEpisodes, true, '长选集前先显示作品及播放入口')
-    const output = path.resolve(__dirname, '../.runtime/android-front-experience'); await mkdir(output, { recursive: true })
     for (const width of [320, 390, 430]) {
       await page.setViewportSize({ width, height: 844 })
       await page.locator('.android-detail-more summary').click()
@@ -113,6 +146,18 @@ test('当前页选订阅、记忆搜索、当前线路分段选集与首页续�
     })
     const recovered = await page.evaluate(() => window.__calls.find(call => call.method === 'subscriptionPreview' && call.sourceUrl.endsWith('/old')))
     assert.match(recovered.content, /甲/, '旧历史按原订阅补封面，不能使用当前乙订阅')
+    await page.locator('.android-history-list li').filter({ hasText: '历史直链作品' }).getByRole('button', { name: '继续播放' }).click()
+    await page.locator('.android-player--inline video').waitFor()
+    await directRequest
+    await page.getByRole('region', { name: '作品详情' }).getByRole('heading', { name: '历史直链作品' }).waitFor()
+    await page.waitForFunction(() => {
+      const poster = document.querySelector('.android-detail-cover')
+      return poster?.src.endsWith('/direct.svg') && poster.complete && poster.naturalWidth > 0
+    })
+    assert.equal(await page.locator('.android-detail .android-episode-grid button[aria-pressed="true"]').count(), 1)
+    await page.screenshot({ path: path.join(output, 'history-player.png') })
+    await page.getByRole('button', { name: '返回上一页' }).click()
+    await page.getByRole('heading', { name: '观看历史' }).waitFor()
     await page.getByRole('button', { name: '我的', exact: true }).click()
     await page.screenshot({ path: path.join(output, 'personal-tabs.png'), fullPage: true })
     assert.equal(await page.getByRole('group', { name: '我的功能' }).count(), 1)

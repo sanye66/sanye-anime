@@ -42,7 +42,7 @@ export function resolveAssetUrl(path?: string): string | undefined {
   if (!path.startsWith('/')) return path
   if (desktopMode) return path
   // 正式目录的优化封面随客户端发布，避免每次从管理端下载原始大图。
-  if (path === '/client-covers/your-name.jpg') return path
+  if (path.startsWith('/client-covers/')) return path
   const gateway = ((import.meta.env.VITE_GATEWAY_URL as string | undefined) ?? 'http://localhost:8091').replace(/\/$/, '')
   return `${gateway}${path}`
 }

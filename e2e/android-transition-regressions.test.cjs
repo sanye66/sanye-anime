@@ -105,12 +105,14 @@ test('重新解析不再要求请求头时清除旧头，让目标引擎按最�
   const calls = []
   const scope = load({
     cancelAutoNext() {}, sourcePreview: { value: preview }, previewRequest: 0, episodeRequest: 0,
+    section: { value: 'detail' }, watchPage: { value: false },
     sourceError: { value: '' }, lineNotice: { value: '' }, sourceLoading: { value: false },
     androidSource: { resolve: async () => ({ playbackUrl: 'https://cdn.example.org/fresh.mp4', mimeType: 'video/mp4' }) },
     episodeMediaType: () => 'mp4', resolvePlayableLine: options => options[0],
     watch: async (...args) => calls.push(args), scheduleAdjacentWarm() {},
   }, ['playSourceEpisode'])
   await scope.playSourceEpisode({ ...preview.episodes[0], playbackUrl: '' }, 'two')
+  assert.equal(scope.watchPage.value, true)
   assert.equal(calls.length, 1)
   assert.equal(preview.episodes[0].requestHeaders, undefined)
   assert.equal(calls[0][1], 'https://cdn.example.org/fresh.mp4')

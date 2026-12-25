@@ -361,14 +361,15 @@ test('远程播放使用内嵌视频并隔离旧事件，离线文件使用 Medi
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
 })
 
-test('原生竖屏播放器使用全高黑色舞台并为自定义按钮栏避让控制条', () => {
+test('原生播放器默认使用紧凑舞台，放大与系统小窗才占满窗口', () => {
   const source = fs.readFileSync(path.resolve(__dirname, '../sanye_android/android/app/src/main/java/com/sanye/sanye_anime/SanyeMediaPlayerActivity.java'), 'utf8')
   const effects = fs.readFileSync(path.resolve(__dirname, '../sanye_android/android/app/src/main/java/com/sanye/sanye_anime/Media3SharpenEffect.java'), 'utf8')
   assert.match(source, /setResizeMode\(androidx\.media3\.ui\.AspectRatioFrameLayout\.RESIZE_MODE_FIT\)/)
-  assert.match(source, /root\.addView\(stage, new LinearLayout\.LayoutParams\(-1, 0, 1f\)\)/)
   const resize = source.slice(source.indexOf('private void resizeVideo()'), source.indexOf('private void setFullscreen('))
-  assert.match(resize, /layout\.height = 0/)
-  assert.match(resize, /layout\.weight = 1/)
+  assert.match(resize, /boolean expanded = fullscreen \|\| pictureInPicture/)
+  assert.match(resize, /int height = expanded \? 0 : Math\.max\(1, width \* 9 \/ 16\)/)
+  assert.match(resize, /float weight = expanded \? 1f : 0f/)
+  assert.match(source, /button\("放大", \(\) -> setFullscreen\(!fullscreen\)\)/)
   assert.match(resize, /image\.width = -1; image\.height = -1; image\.gravity = Gravity\.CENTER/)
   assert.match(resize, /int height = pictureInPicture \? 0 : actionBar\.getHeight\(\)/)
   assert.match(resize, /controls\.setPadding\(0, top, 0, bottom\)/)

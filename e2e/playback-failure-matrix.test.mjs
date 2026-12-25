@@ -57,3 +57,11 @@ test('WebView 持续失败时可提供一次原生回退且保留原因', () => 
     forceNative: true,
   }).engine, 'media3')
 })
+
+test('能用原生分片桥携带请求头的 HLS 优先在详情内嵌播放', () => {
+  const input = { mediaType: 'hls', nativeAvailable: true, downloaded: false, backgroundPlayback: false, requestHeaders: true }
+  assert.equal(androidPlaybackRoute({ ...input, inlineHlsHeaders: true }).code, 'web-hls')
+  assert.equal(androidPlaybackRoute(input).code, 'native-request-headers')
+  assert.equal(androidPlaybackRoute({ ...input, mediaType: 'mp4', inlineHlsHeaders: true }).code, 'native-request-headers')
+  assert.equal(androidPlaybackRoute({ ...input, inlineHlsHeaders: true, forceNative: true }).engine, 'media3')
+})

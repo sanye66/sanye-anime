@@ -661,7 +661,9 @@ button { font-weight: 600; }
 .android-player-stage video, .android-player-poster { background: #061020; }
 .android-player--inline .android-player-stage:not(:fullscreen):not(.android-player-stage--expanded) { margin-inline: 0; border: 0; border-radius: 0; background: #061020; }
 /* 5) 待播占位卡与其它卡片同圆角同描边。 */
-.android-watch-top { border-color: var(--page-card-border); border-radius: var(--radius-card); }
+.android-watch-top { aspect-ratio: 16 / 9; min-height: 0; border-color: var(--page-card-border); border-radius: var(--radius-card); }
+.android-watch-play { justify-self: center; min-height: 44px; padding-inline: 18px; }
+.android-watch-play span { color: inherit; font-size: inherit; }
 /* 6) 全屏播放页沿用 App 的同一条暖光背景，不再是一块纯色。 */
 .android-app :is(button, input, a, [tabindex]):focus-visible { outline: 2px solid var(--brand-lime); outline-offset: 2px; }
 .android-app[data-theme=light] :is(button, input, a, [tabindex]):focus-visible { outline-color: #1f5b74; }
@@ -1437,7 +1439,7 @@ button { font-weight: 600; }
 .android-detail .android-episode-ranges { margin: 2px 0 6px; padding: 4px 0; gap: 6px; }
 .android-detail .android-episode-ranges button { border: 1px solid transparent; border-radius: 8px; font-size: var(--font-sm); font-variant-numeric: tabular-nums; }
 .android-detail .android-episode-ranges button[aria-pressed=true] { border-color: var(--page-accent); background: var(--page-chip-bg); color: var(--page-chip-text); box-shadow: none; }
-.android-app .android-detail .android-detail-hero:has(img) { grid-template-columns: clamp(64px, 18vw, 100px) minmax(0, 1fr); }
+.android-app .android-detail .android-detail-hero:has(img) { grid-template-columns: clamp(86px, 28vw, 132px) minmax(0, 1fr); }
 .android-app .android-detail .android-detail-hero { gap: 12px; padding: 16px; border-bottom: 0; }
 .android-detail .android-detail-cover { box-shadow: 0 8px 22px rgba(0, 0, 0, .18); }
 .android-detail-copy { align-self: start; }
