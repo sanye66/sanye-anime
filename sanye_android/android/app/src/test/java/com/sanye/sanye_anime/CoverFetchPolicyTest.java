@@ -24,6 +24,13 @@ public class CoverFetchPolicyTest {
         assertFalse(first.dispatcher().executorService().isShutdown());
     }
 
+    @Test public void slowCoversReleaseDownloadSlotsWithinFiveSeconds() {
+        OkHttpClient client = CoverFetchPolicy.client();
+        assertEquals(5_000, client.callTimeoutMillis());
+        assertEquals(3_000, client.connectTimeoutMillis());
+        assertEquals(3_000, client.readTimeoutMillis());
+    }
+
     @Test public void acceptsBoundedImageAndRejectsSpoofedOrOversizedContent() throws Exception {
         assertArrayEquals(png, CoverFetchPolicy.readImage(new ByteArrayInputStream(png), "image/png", png.length).bytes());
         assertEquals("image/png", CoverFetchPolicy.readImage(

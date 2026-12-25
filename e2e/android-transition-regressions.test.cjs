@@ -39,7 +39,12 @@ test('换线按同集候选的观测评分排序，不重复当前地址或跳�
     activePlaybackUrl: ref(current.playbackUrl), sameEpisode: (left, right) => left.title === right.title,
     healthKey: (_, __, line) => line, sourcePlaybackHealth: line => ({ score: line === 'stable' ? 95 : 20 }),
     lineFallbackTried: new Set(), fallbackKey: episode => episode.id, computed: clientRequire('vue').computed,
-    playerError: ref(''), slowPlayerStartup: ref(false), playSourceEpisode: async episode => calls.push(episode.id),
+    playerError: ref(''), switchingLine: ref(false), playbackGeneration: 1,
+    clearStallWatchdog() {}, clearPlaybackStallWatchdog() {},
+    playSourceEpisode: async episode => {
+      assert.equal(scope.switchingLine.value, true)
+      calls.push(episode.id)
+    },
   }, ['switchToFallbackLine'])
   const declaration = parsed.statements.find(statement => ts.isVariableStatement(statement)
     && statement.declarationList.declarations[0].name.getText(parsed) === 'alternatePlayableEpisodes')
@@ -99,6 +104,17 @@ test('重试通过选集与线路共同定位，保留该线路来源与请求�
   assert.equal(calls[0][0].sourceUrl, 'https://two.example.org')
   assert.equal(calls[0][0].requestHeaders.Referer, 'https://two.example.org')
   assert.equal(calls[0][1], 'two')
+})
+test('直接播放在错误提示中重试原媒体地址', async () => {
+  const item = { url: 'https://cdn.example.org/video.mp4' }
+  const calls = []
+  const scope = load({
+    sourcePreview: ref(null), activeEpisodeId: ref('direct'), activeEpisodeTitle: ref('视频'), activeLineId: ref('main'),
+    selected: ref(item), activePlaybackUrl: ref(item.url), playerError: ref('播放失败'), lineNotice: ref(''),
+    lineFallbackTried: new Set(), watch: async (...args) => calls.push(args),
+  }, ['retryCurrentLine'])
+  await scope.retryCurrentLine()
+  assert.deepEqual(calls, [[item, item.url, 'direct', '视频', 'main']])
 })
 test('重新解析不再要求请求头时清除旧头，让目标引擎按最新线路选择', async () => {
   const preview = { title: '测试', sourceUrl: 'https://source.example.org/show', episodes: [{ id: 'ep', lineId: 'two', sourceUrl: 'https://source.example.org/ep', requestHeaders: { Referer: 'https://old.example.org' } }] }

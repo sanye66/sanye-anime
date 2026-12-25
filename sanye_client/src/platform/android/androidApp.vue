@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch as watchValue } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch as watchValue } from 'vue'
 import type Hls from 'hls.js'
 import { App } from '@capacitor/app'
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
@@ -442,22 +442,19 @@ const slowPlayerStartup = ref(false)
 const switchingLine = ref(false)
 const backgroundPaused = ref(false)
 const canTogglePlayback = computed(() => !playerError.value && !backgroundPaused.value && !switchingLine.value && (hasFirstFrame.value || playing.value))
+const hasFallbackLine = computed(() => alternatePlayableEpisodes.value.some(episode => !lineFallbackTried.has(fallbackKey(episode))))
 const stageAlert = computed<{ text: string; action: '' | 'retry' | 'switch' | 'resume' | 'seek'; icon: string; urgent: boolean } | null>(() => {
-  // 放大/全屏时舞台覆盖整个视口，所有提示都只能走这里；
-  // 竖屏（未放大）时错误与线路提示仍用舞台外的原有位置，但「缓冲/切换/后台恢复」这三类
-  // 原本完全没有提示，只有舞台内才有位置承载，所以也走这里（VQ-61）。
-  if (slowPlayerStartup.value && !hasFirstFrame.value && !playerError.value && !sourceError.value) {
-    const canSwitch = alternatePlayableEpisodes.value.some(episode => !lineFallbackTried.has(fallbackKey(episode)))
-    return { text: '当前线路连接较慢', action: canSwitch ? 'switch' : '', icon: 'clock', urgent: false }
+  if (playerError.value || sourceError.value) {
+    if (!stageFullscreen.value) return null
+    return { text: playerError.value || sourceError.value, action: playerError.value && hasFallbackLine.value ? 'switch' : 'retry', icon: 'alert', urgent: true }
   }
-  if (!stageFullscreen.value && !backgroundPaused.value && !buffering.value && !switchingLine.value && !seekRetryAvailable.value) return null
-  if (playerError.value) return { text: playerError.value, action: alternatePlayableEpisodes.value.length ? 'switch' : 'retry', icon: 'alert', urgent: true }
-  if (sourceError.value) return { text: sourceError.value, action: 'retry', icon: 'alert', urgent: true }
+  if (playbackEnded.value) return null
   if (backgroundPaused.value) return { text: '已从后台返回，画面已暂停。', action: 'resume', icon: 'play', urgent: false }
+  if (slowPlayerStartup.value && !hasFirstFrame.value) return { text: '当前线路连接较慢', action: hasFallbackLine.value ? 'switch' : '', icon: 'clock', urgent: false }
   if (switchingLine.value) return { text: '正在切换线路…', action: '', icon: 'clock', urgent: false }
   if (seekRetryAvailable.value) return { text: '定位等待较久', action: 'seek', icon: 'clock', urgent: false }
-  if (buffering.value) return { text: '网络较慢，正在缓冲…', action: '', icon: 'clock', urgent: false }
-  if (lineNotice.value) return { text: lineNotice.value, action: '', icon: 'clock', urgent: false }
+  if (buffering.value) return { text: '正在缓冲…', action: hasFallbackLine.value ? 'switch' : '', icon: 'clock', urgent: false }
+  if (stageFullscreen.value && hasFirstFrame.value && lineNotice.value) return { text: lineNotice.value, action: '', icon: 'clock', urgent: false }
   return null
 })
 const qualityNotice = ref('')
@@ -543,7 +540,7 @@ let nativeFullscreenActive = false
 let playbackGeneration = 0
 let episodeRequest = 0
 let previewRequest = 0
-const lineFallbackTried = new Set<string>()
+const lineFallbackTried = reactive(new Set<string>())
 const previewCache = new Map<string, { expires: number; value: SourcePreview }>()
 const previewPending = new Map<string, Promise<SourcePreview>>()
 let lastSavedAt = 0
@@ -1167,47 +1164,71 @@ async function switchToBundledLine(): Promise<boolean> {
 }
 
 /** 线路失败时自动尝试同作品的其他候选线路，并给出可见提示，不静默换成其他作品。 */
+let failedPlaybackGeneration = -1
 async function handlePlaybackFailure(message: string) {
+  const generation = playbackGeneration
+  if (failedPlaybackGeneration === generation) return
+  failedPlaybackGeneration = generation
+  clearStallWatchdog()
+  clearPlaybackStallWatchdog()
   playbackObservation?.failure()
   lineFallbackTried.add(fallbackKey(activeSourceEpisode()))
   // 外站线路失败时先回退随包已有线路（与 PC 端口径一致）：同一个失效来源上的其他候选
   // 经常是同一批 CDN，逐条重试只会白白拖时间，用户看到的就是“点了没反应”。
   const activeIsBundled = bundledPool.value.some((episode) => episode.playbackUrl && episode.playbackUrl === activePlaybackUrl.value)
   if (!activeIsBundled && await switchToBundledLine()) return
+  if (generation !== playbackGeneration) return
   const candidate = alternatePlayableEpisodes.value.find((episode) => !lineFallbackTried.has(fallbackKey(episode)))
   if (!candidate) {
     // 同来源的线路都试过之后，已有线路可直接接管时静默切换（与 PC 端口径一致，不显示失败）。
     if (await switchToBundledLine()) return
     if (sourceQueue.value.length && await tryNextSource()) return
-    playerError.value = message
+    if (generation === playbackGeneration) {
+      switchingLine.value = false
+      playerError.value = message
+    }
     return
   }
   lineFallbackTried.add(fallbackKey(candidate))
   playerError.value = ''
+  switchingLine.value = true
   await playSourceEpisode(candidate)
-  lineNotice.value = `原线路不可用，已切换到 ${displayText(candidate.title)}`
+  if (playbackGeneration === generation) switchingLine.value = false
+  if (playbackGeneration === generation + 1 && activeEpisodeId.value === candidate.id && !playerError.value && !sourceError.value) {
+    lineNotice.value = '原线路不可用，已切换到备用线路'
+  }
 }
 
 let stallTimer: number | undefined
-/**
- * 首帧之后的卡顿看门狗（VQ-61）：此前的 stall 看门狗四个分支都带 `hasFirstFrame` 直接返回，
- * 首帧之后定格就只能等 hls 自己的 fragLoadingTimeOut×重试（最坏 20s×4）才拿到 fatal。
- * 这里在 waiting 时起表，每次 timeupdate 清表；超时仍未前进就按线路失败处理（换线/接管）。
- */
+/** 从最近一次播放进度前进开始计时，短暂缺帧不打扰观看。 */
+const PLAYBACK_BUFFER_NOTICE_MS = 1500
 let playbackStallTimer: number | undefined
+let playbackBufferNoticeTimer: number | undefined
 let playbackStallPosition = 0
 function clearPlaybackStallWatchdog() {
   if (playbackStallTimer !== undefined) window.clearTimeout(playbackStallTimer)
+  if (playbackBufferNoticeTimer !== undefined) window.clearTimeout(playbackBufferNoticeTimer)
   playbackStallTimer = undefined
+  playbackBufferNoticeTimer = undefined
+  buffering.value = false
 }
 function armPlaybackStallWatchdog() {
   const element = video.value
-  if (playbackStallTimer !== undefined || !element || element.paused || element.seeking || seekingPlayback.value || !hasFirstFrame.value) return
+  const generation = playbackGeneration
+  const isPlaying = () => Boolean(element && video.value === element && !element.paused && !element.ended && !element.seeking
+    && !seekingPlayback.value && !seekDragging.value && !document.hidden && !backgroundPaused.value && hasFirstFrame.value && !playbackEnded.value
+    && !playerError.value && !sourceError.value && generation === playbackGeneration && failedPlaybackGeneration !== generation)
+  if (playbackStallTimer !== undefined || !element || !isPlaying()) return
   playbackStallPosition = element.currentTime
+  const stillStalled = () => isPlaying() && element.currentTime <= playbackStallPosition + 0.05
+  playbackBufferNoticeTimer = window.setTimeout(() => {
+    playbackBufferNoticeTimer = undefined
+    if (stillStalled()) buffering.value = true
+  }, PLAYBACK_BUFFER_NOTICE_MS)
   playbackStallTimer = window.setTimeout(() => {
     playbackStallTimer = undefined
-    if (!hasFirstFrame.value || playerError.value || playbackEnded.value || video.value !== element || element.paused || element.seeking || seekingPlayback.value || element.currentTime > playbackStallPosition + 0.05) return
-    void handlePlaybackFailure('播放等待时间过长，请换条线路或重试。')
+    if (stillStalled()) void handlePlaybackFailure('播放等待时间过长，请换条线路或重试。')
+    else buffering.value = false
   }, 12_000)
 }
 function clearStallWatchdog() {
@@ -1227,7 +1248,8 @@ function bundledTakeoverAvailable(): boolean {
 
 function armStallWatchdog(generation: number) {
   clearStallWatchdog()
-  const stillWaiting = () => generation === playbackGeneration && !hasFirstFrame.value && !playerError.value
+  const stillWaiting = () => generation === playbackGeneration && !hasFirstFrame.value && !playerError.value && !sourceError.value
+    && !document.hidden && !backgroundPaused.value && failedPlaybackGeneration !== generation
   // 慢连接先提示，保留随包回退与普通线路原有的首帧预算。
   startupNoticeTimer = window.setTimeout(() => {
     startupNoticeTimer = undefined
@@ -1250,6 +1272,10 @@ async function retryCurrentLine() {
   playerError.value = ''
   lineNotice.value = ''
   lineFallbackTried.clear()
+  if (!episode && episodeId === 'direct' && selected.value && activePlaybackUrl.value) {
+    await watch(selected.value, activePlaybackUrl.value, episodeId, activeEpisodeTitle.value, lineId)
+    return
+  }
   if (!preview || !episode) return
   // 随包线路没有来源页地址（bundledEpisodes 只给直链，id 形如 bundled:<作品>:<线路>）：
   // 拿它当来源页地址请求会被原生按「非公网主机」拒绝，用户点了「重试当前线路」什么也不会发生（VQ-61）。
@@ -1530,10 +1556,14 @@ async function switchToFallbackLine() {
     return
   }
   playerError.value = ''
-  slowPlayerStartup.value = false
+  clearStallWatchdog()
+  clearPlaybackStallWatchdog()
   lineFallbackTried.add(fallbackKey(activeSourceEpisode()))
   lineFallbackTried.add(fallbackKey(candidate))
+  const generation = playbackGeneration
+  switchingLine.value = true
   await playSourceEpisode(candidate)
+  if (generation === playbackGeneration) switchingLine.value = false
 }
 
 function onPlayerPlay() {
@@ -1546,14 +1576,15 @@ function onPlayerPlay() {
     }
   })
   playing.value = true
-  playerError.value = ''
-  sourceError.value = ''
   // 起播即撤掉「已从后台返回」的提示（VQ-62）：这条提示的前提是画面停着，
   // 真正播起来之后还留着它会让用户以为还需要再点一次。
   backgroundPaused.value = false
   // 结束态下重新起播（点重播或直接拖动后播放）都必须先撤掉结束遮罩。
   playbackEnded.value = false
-  clearStallWatchdog()
+  if (hasFirstFrame.value) {
+    if (buffering.value) clearPlaybackStallWatchdog()
+    armPlaybackStallWatchdog()
+  } else if (stallTimer === undefined && !playerError.value) armStallWatchdog(playbackGeneration)
   if (!enhancementSession && enhancementState.value === 'idle' && (qualityProfile.value !== 'off' || frameTarget.value !== 'off')) void applyEnhancement()
 }
 
@@ -1566,8 +1597,8 @@ function onFirstFrame() {
   const warm = pendingAdjacentWarm
   pendingAdjacentWarm = null
   warm?.()
+  const firstFrame = !hasFirstFrame.value
   hasFirstFrame.value = true
-  buffering.value = false
   switchingLine.value = false
   nativeRetryAvailable.value = false
   // 只有真的在播时才撤掉「后台暂停」提示（VQ-62）：从后台切回前台时部分机型会重新走一次
@@ -1575,29 +1606,38 @@ function onFirstFrame() {
   // 恢复入口却消失了，用户只能盯着一张定格画面。
   if (!video.value?.paused) backgroundPaused.value = false
   clearStallWatchdog()
-  clearPlaybackStallWatchdog()
-  if (!video.value?.paused) armPlaybackStallWatchdog()
+  if (firstFrame) armPlaybackStallWatchdog()
   syncPlaybackDuration()
 }
 
-/** 首帧之后的缓冲/卡顿（VQ-61）：给舞台内提示并起看门狗，恢复播放时由 timeupdate 清掉。 */
+/** 已经开始播放时，用连续停滞时间区分正常的分片切换和卡顿。 */
 function onVideoWaiting() {
-  if (!hasFirstFrame.value || playerError.value || video.value?.paused || video.value?.seeking || seekingPlayback.value) return
+  if (!hasFirstFrame.value || playerError.value || video.value?.paused || video.value?.seeking || seekingPlayback.value || seekDragging.value) return
   playbackObservation?.waiting()
-  buffering.value = true
   armPlaybackStallWatchdog()
+}
+
+function onPlayerPause() {
+  playing.value = false
+  if (video.value?.paused) clearStallWatchdog()
+  clearPlaybackStallWatchdog()
+  playbackObservation?.pause()
+  void persistProgress()
 }
 
 /** 播放错误：起播失败自动换线路，已经出画面的中途错误只提示，不打断当前内容。 */
 function onVideoError(message: string) {
+  if (failedPlaybackGeneration === playbackGeneration || playerError.value) return
   cancelAutoNext()
-  playbackObservation?.failure()
   clearStallWatchdog()
   clearPlaybackStallWatchdog()
-  buffering.value = false
   switchingLine.value = false
   setNativeKeepAwake(false)
-  if (hasFirstFrame.value || !selected.value) { playerError.value = message; return }
+  if (hasFirstFrame.value || !selected.value) {
+    playbackObservation?.failure()
+    playerError.value = message
+    return
+  }
   void handlePlaybackFailure(message)
 }
 
@@ -2184,7 +2224,6 @@ function disposePlayer(preserveNative = false) {
   hasFirstFrame.value = false
   clearStallWatchdog()
   clearPlaybackStallWatchdog()
-  buffering.value = false
   switchingLine.value = false
   chromeMenu.value = null
   chromeVisible.value = true
@@ -2321,10 +2360,9 @@ function onTimeUpdate() {
     }
   }
   // 画面在前进就说明缓冲结束、卡顿解除（VQ-61）。
-  if (!seekingPlayback.value && !video.value?.seeking && video.value && video.value.currentTime > playbackStallPosition + 0.05) {
+  if (!seekingPlayback.value && !seekDragging.value && !video.value?.seeking && video.value && video.value.currentTime > playbackStallPosition + 0.05) {
     clearPlaybackStallWatchdog()
-    if (buffering.value) buffering.value = false
-    if (!video.value.paused && !video.value.ended) armPlaybackStallWatchdog()
+    armPlaybackStallWatchdog()
   }
   if (!seekingPlayback.value) playbackSeconds.value = video.value?.currentTime || 0
   if (video.value && video.value.currentTime > 0 && Date.now() - lastSavedAt > 5000) {
@@ -2381,6 +2419,8 @@ function startAutoNext() {
 }
 
 function onPlaybackEnded() {
+  clearStallWatchdog()
+  clearPlaybackStallWatchdog()
   playbackObservation?.finish()
   playing.value = false
   playbackEnded.value = true
@@ -2617,6 +2657,7 @@ let seekOriginSeconds = 0
 function beginSeek(event: PointerEvent) {
   if (seekMax.value <= 0 || !event.isPrimary) return
   clearSeekRetry()
+  clearPlaybackStallWatchdog()
   // 进度交互一开始就清空画面提示（VQ-56）：亮度/音量提示的 700ms 延迟展示不能跨到定位动作里。
   dismissGestureHint()
   event.preventDefault()
@@ -2674,6 +2715,7 @@ function retryHlsSeek(event: MouseEvent) {
 
 /** 提交一次定位：先保留目标时间，等媒体真正落位后再由 timeupdate 校正显示。 */
 function commitSeekTo(target: number, explicit = true) {
+  clearPlaybackStallWatchdog()
   const element = video.value
   const max = seekMax.value
   cancelAutoNext()
@@ -3007,7 +3049,6 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
     ? (nativePlaybackPosition?.positionSeconds ?? (seekingPlayback.value ? playbackSeconds.value : video.value?.currentTime ?? playbackSeconds.value)) : null)
   const switchingEpisode = previousSelection !== null
     && (previousSelection.url !== item.url || !sameHistorySource(previousSelection.sourceContext, item.sourceContext) || activeEpisodeId.value !== episodeId || activeLineId.value !== lineId)
-  switchingLine.value = switchingEpisode
   activePlaybackUrl.value = playbackUrl
   // 起播前先和媒体主机建链（VQ-48）：首片请求不再额外等一次 DNS/TLS。
   warmMediaHost(playbackUrl)
@@ -3068,9 +3109,10 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
     if (element === video.value && !element.muted) playbackVolume.value = element.volume
   }
   element.addEventListener('volumechange', volumeChangeHandler)
+  armStallWatchdog(generation)
   if (type === 'hls') {
     const { default: HlsRuntime } = await (hlsModuleTask ?? loadHlsModule())
-    if (generation !== playbackGeneration) return
+    if (generation !== playbackGeneration || failedPlaybackGeneration === generation) return
     if (HlsRuntime.isSupported()) {
       // 与网页共用加载和带宽策略，手机采用更小的缓冲窗口，分片缓存仍用于换集和回看。
       const recovery = new HlsRecoveryBudget()
@@ -3089,27 +3131,15 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
       })
       releaseWebHlsLifecycle = androidLifecycleTally.open('webHls')
       hls.on(HlsRuntime.Events.ERROR, (_, data) => {
-        if (generation !== playbackGeneration) return
-        if (!data.fatal) {
-          // 非致命错误此前直接丢弃（VQ-61）：分片重试/缓冲停滞期间给一个舞台内提示，
-          // 长时间不恢复由 waiting 看门狗兜底换线。
-          if (data.details === 'bufferStalledError' || data.details === 'fragLoadError' || data.details === 'fragLoadTimeOut') {
-            if (hasFirstFrame.value) buffering.value = true
-          }
-          return
-        }
-        clearStallWatchdog()
-        clearPlaybackStallWatchdog()
+        if (!data.fatal || generation !== playbackGeneration || failedPlaybackGeneration === generation) return
         if (data.type === HlsRuntime.ErrorTypes.MEDIA_ERROR && hls && recovery.attempt('media')) {
           hls.recoverMediaError()
-          armStallWatchdog(generation)
           armPlaybackStallWatchdog()
           return
         }
         const manifestFailure = data.details === 'manifestLoadError' || data.details === 'manifestParsingError'
         if (!manifestFailure && data.type === HlsRuntime.ErrorTypes.NETWORK_ERROR && hls && recovery.attempt('network')) {
           hls.startLoad()
-          armStallWatchdog(generation)
           armPlaybackStallWatchdog()
           return
         }
@@ -3152,7 +3182,6 @@ async function watch(item: SavedMedia, playbackUrl = item.url, episodeId = 'dire
   } else if (type === 'mp4') {
     element.src = playbackUrl
   }
-  armStallWatchdog(generation)
   if ((settings.value.autoPlay || keepPlaying || forcePlay) && !playerError.value) void playWhenReady(element, generation)
 }
 
@@ -3612,6 +3641,8 @@ async function closePlayer() {
 function onVisibilityChange() {
   if (document.hidden && video.value) {
     cancelAutoNext()
+    clearStallWatchdog()
+    clearPlaybackStallWatchdog()
     // 回到前台不自动起播（系统与浏览器策略下并不可靠），但必须留下可点的恢复入口（VQ-61）：
     // 此前只 pause+落盘，用户回来看到定格画面，没有任何提示。
     backgroundPaused.value = Boolean(selected.value) && !playbackEnded.value
@@ -4032,7 +4063,7 @@ onBeforeUnmount(() => {
 
     <section v-if="selected && !nativePlaybackActive" class="android-player" :class="section === 'detail' ? 'android-player--inline' : 'android-player--overlay'" aria-label="视频播放">
       <div v-if="section !== 'detail'" class="android-section-title"><h2>{{ displayText(selected.title) }}</h2></div>
-      <p v-if="lineNotice && !stageFullscreen" class="android-player-notice">{{ lineNotice }}</p>
+      <p v-if="lineNotice && hasFirstFrame && !stageFullscreen && !stageAlert && !playerError && !sourceError && !playbackEnded" class="android-player-notice" role="status">{{ lineNotice }}</p>
       <div
         ref="playerStage"
         class="android-player-stage"
@@ -4048,12 +4079,12 @@ onBeforeUnmount(() => {
       >
         <div class="android-player-viewport">
         <AndroidCover v-if="showPoster" class="android-player-poster" :src="playerArtwork" loading="eager" fetchpriority="high" alt="" referrerpolicy="no-referrer" @error="coverFailed(playerArtwork)" />
-        <video ref="video" playsinline preload="auto" @loadedmetadata="syncPlaybackDuration(); restorePosition()" @loadeddata="onFirstFrame()" @durationchange="syncPlaybackDuration" @progress="syncPlaybackDuration" @timeupdate="onTimeUpdate" @seeked="onSeekSettled" @play="playing = true" @playing="onPlayerPlay()" @canplay="syncPlaybackDuration()" @pause="playing = false; buffering = false; clearPlaybackStallWatchdog(); playbackObservation?.pause(); persistProgress()" @ended="onPlaybackEnded" @waiting="onVideoWaiting" @stalled="onVideoWaiting" @error="onVideoError('无法加载视频，请检查来源、格式或网络连接。')" />
-        <div v-if="!hasFirstFrame && !playerError && !playbackEnded" class="android-player-loading" role="status" aria-live="polite">
+        <video ref="video" playsinline preload="auto" @loadedmetadata="syncPlaybackDuration(); restorePosition()" @loadeddata="onFirstFrame()" @durationchange="syncPlaybackDuration" @progress="syncPlaybackDuration" @timeupdate="onTimeUpdate" @seeking="clearPlaybackStallWatchdog" @seeked="onSeekSettled" @play="playing = true" @playing="onPlayerPlay()" @canplay="syncPlaybackDuration()" @pause="onPlayerPause" @ended="onPlaybackEnded" @waiting="onVideoWaiting" @error="onVideoError('无法加载视频，请检查来源、格式或网络连接。')" />
+        <div v-if="!hasFirstFrame && !stageAlert && !playerError && !sourceError && !playbackEnded" class="android-player-loading" role="status" aria-live="polite">
           <div class="android-player-loading-cluster">
             <span class="android-player-loading-copy">
               <small>三叶动漫</small>
-              <strong>{{ lineNotice || '正在连接画面' }}</strong>
+              <strong>正在连接画面</strong>
               <span>{{ activeEpisodeTitle }}</span>
             </span>
           </div>
@@ -4212,11 +4243,11 @@ onBeforeUnmount(() => {
       <!-- 放大/全屏时这些提示看不见（舞台 fixed inset:0），此时由舞台内的 .android-player-alert 接管。 -->
       <div v-if="playerError && !stageFullscreen" class="android-player-error" role="alert">
         <p class="android-error">{{ playerError }}</p>
-        <button v-if="alternatePlayableEpisodes.length" type="button" @click="switchToFallbackLine">切换可用线路</button>
+        <button v-if="hasFallbackLine" type="button" @click="switchToFallbackLine">切换可用线路</button>
         <button v-if="nativeRetryAvailable" type="button" @click="void retryWithNativePlayer()">用原生播放器重试</button>
         <button type="button" @click="void retryCurrentLine()">重试当前线路</button>
       </div>
-      <p v-if="sourceError && !stageFullscreen" role="alert" class="android-error">{{ sourceError }}</p>
+      <p v-else-if="sourceError && !stageFullscreen" role="alert" class="android-error">{{ sourceError }}</p>
       <div v-if="playerEpisodes.length && section !== 'detail'" class="android-player-episodes" aria-label="切换选集与线路">
         <h3>选集与线路</h3>
         <div v-for="group in episodeGroups" :key="group.key" class="android-episode-group"><h4>{{ group.key }}</h4>

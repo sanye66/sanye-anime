@@ -7,6 +7,19 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class Media3BufferingSuggestionTest {
+    @Test public void bufferingNoticeNeedsContinuousBufferingAndEndsAsSoonAsPlaybackResumes() {
+        Media3BufferingSuggestion suggestion = new Media3BufferingSuggestion();
+        assertFalse(suggestion.showBufferingNotice(0, true, true));
+        assertFalse(suggestion.showBufferingNotice(700, true, false));
+        assertFalse(suggestion.showBufferingNotice(1_000, true, true));
+        assertFalse(suggestion.showBufferingNotice(2_499, true, true));
+        assertTrue(suggestion.showBufferingNotice(2_500, true, true));
+        assertFalse(suggestion.showBufferingNotice(2_501, true, false));
+        assertFalse(suggestion.showBufferingNotice(2_502, true, true));
+        assertFalse(suggestion.showBufferingNotice(4_500, false, true));
+        assertFalse(suggestion.showBufferingNotice(5_000, true, true));
+    }
+
     @Test public void intermittentBufferingOffersSwitchWithoutTrippingContinuousWatchdog() {
         Media3BufferingSuggestion suggestion = new Media3BufferingSuggestion();
         Media3PlaybackWatchdog watchdog = new Media3PlaybackWatchdog(0, 30_000);

@@ -2,9 +2,12 @@ export const COVER_CACHE_NAME = 'sanye_android_covers_v1'
 export const COVER_CACHE_LIMITS = { entries: 240, bytes: 32 * 1024 * 1024, imageBytes: 2 * 1024 * 1024 }
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/avif', 'image/gif'])
 const bundledCovers = new Set<string>()
+const nativeQueueTimeoutMs = 5_000
 // 只由应用入口登记构建器导入的资源；来源和备份不能登记任意 data 地址。
 export function registerBundledCovers(values: string[]) { for (const value of values) bundledCovers.add(value) }
-const pending = new Map<string, Promise<Blob | undefined>>()
+// null 表示取消或排队超时，不应由 WebView 重新发起请求。
+type CoverBlob = Blob | null | undefined
+const pending = new Map<string, Promise<CoverBlob>>()
 const pendingPriorities = new Map<string, CoverPriority>()
 type CoverPriority = 0 | 1 | 2
 type CoverBridge = { isNativePlatform?: () => boolean; isPluginAvailable?: (name: string) => boolean; nativePromise?: (plugin: string, method: string, options: object) => Promise<{ data?: string; mime?: string }> }
@@ -26,13 +29,18 @@ async function nativeBlob(url: string): Promise<Blob | undefined> {
     const requestUrl = direct && new URL(direct).hostname === 'lz.sinaimg.cn' ? direct : url
     const result = await bridge.nativePromise!('SanyeCover', 'fetch', { url: requestUrl })
     if (!result.data || result.data.length > Math.ceil(COVER_CACHE_LIMITS.imageBytes / 3) * 4) return undefined
-    const bytes = Uint8Array.from(atob(result.data), value => value.charCodeAt(0))
-    return readBounded(new Response(bytes, { headers: { 'content-type': result.mime ?? '' } }))
+    const encoded = atob(result.data)
+    if (encoded.length > COVER_CACHE_LIMITS.imageBytes) return undefined
+    const bytes = new Uint8Array(encoded.length)
+    for (let index = 0; index < encoded.length; index++) bytes[index] = encoded.charCodeAt(index)
+    return validatedImage(bytes, normalizeImageMime(result.mime ?? null))
   } catch { return undefined }
 }
 const controllers = new Set<AbortController>()
-const networkWaiters: { url: string; resume: () => void }[] = []
+const networkWaiters: { url: string; resume: (priority?: CoverPriority) => void }[] = []
 let networkActive = 0
+let nativePrewarmActive = false
+let nativeHighPriorityActive = 0
 let generation = 0
 let writes: Promise<unknown> = Promise.resolve()
 let objectUrlsCreated = 0
@@ -91,6 +99,10 @@ async function readBounded(response: Response): Promise<Blob | undefined> {
   const bytes = new Uint8Array(size)
   let offset = 0
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
+  return validatedImage(bytes, declared)
+}
+
+function validatedImage(bytes: Uint8Array<ArrayBuffer>, declared: string): Blob | undefined {
   const detected = detectImageMime(bytes)
   if (!detected || (declared && declared !== detected)) return undefined
   return new Blob([bytes], { type: detected })
@@ -116,51 +128,67 @@ function detectImageMime(bytes: Uint8Array): string {
 function scheduleCoverRequests() {
   const native = usesNativeCoverFetch()
   while (networkActive < (native ? 4 : 2)) {
-    // 原生保留一个名额给当前详情或播放器，列表慢图和预热不会占满下载线程。
-    const minimum = native && networkActive === 3 ? 2 : 0
+    // 原生保留一个名额给详情或播放器，同一时间最多一次预热。
+    const reserve = networkActive === 3 && nativeHighPriorityActive === 0
+    const minimum = !native ? 0 : reserve ? 2 : nativePrewarmActive ? 1 : 0
     let next = -1
-    let best = minimum - 1
+    let best: CoverPriority | undefined
     for (const [index, waiter] of networkWaiters.entries()) {
       const priority = pendingPriorities.get(waiter.url) ?? 0
-      if (priority > best) { next = index; best = priority }
+      if (priority >= minimum && (best === undefined || priority > best)) { next = index; best = priority }
     }
-    if (next < 0) return
+    if (best === undefined) return
     networkActive++
-    networkWaiters.splice(next, 1)[0]!.resume()
+    if (native && best === 0) nativePrewarmActive = true
+    if (native && best === 2) nativeHighPriorityActive++
+    networkWaiters.splice(next, 1)[0]!.resume(best)
   }
 }
 
-async function loadBlob(url: string, epoch: number): Promise<Blob | undefined> {
+async function loadBlob(url: string, epoch: number): Promise<CoverBlob> {
   try {
     let cache: Cache | undefined
     try { if (storageAvailable()) cache = await caches.open(COVER_CACHE_NAME) } catch {}
-    const existing = await cache?.match(url)
-    if (existing) {
-      const blob = await readBounded(existing)
-      if (blob) return generation === epoch ? blob : undefined
-      await serialize(() => cache!.delete(url))
-    }
+    try {
+      const existing = await cache?.match(url)
+      if (existing) {
+        const blob = await readBounded(existing)
+        if (blob) return generation === epoch ? blob : null
+        void serialize(() => cache!.delete(url)).catch(() => undefined)
+      }
+    } catch {}
+    if (generation !== epoch) return null
     let blob: Blob | undefined
-    await new Promise<void>(resume => {
-      networkWaiters.push({ url, resume })
+    const native = usesNativeCoverFetch()
+    const priority = await new Promise<CoverPriority | undefined>(resolve => {
+      const timer = native ? setTimeout(() => {
+        networkWaiters.splice(networkWaiters.indexOf(waiter), 1)
+        resolve(undefined)
+      }, nativeQueueTimeoutMs) : undefined
+      const waiter = { url, resume: (priority?: CoverPriority) => { clearTimeout(timer); resolve(priority) } }
+      networkWaiters.push(waiter)
       scheduleCoverRequests()
     })
+    if (priority === undefined) return native ? null : undefined
     try {
-      if (generation !== epoch) return undefined
-      const controller = new AbortController()
-      controllers.add(controller)
-      const timer = setTimeout(() => controller.abort(), 8000)
-      try {
-        if (nativeBridge()) blob = await nativeBlob(url)
-        else {
-          try { blob = await readBounded(await fetch(url, { mode: 'cors', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal })) } catch {}
-        }
-      } finally { clearTimeout(timer); controllers.delete(controller) }
+      if (generation !== epoch) return native ? null : undefined
+      if (native) blob = await nativeBlob(url)
+      else {
+        const controller = new AbortController()
+        controllers.add(controller)
+        const timer = setTimeout(() => controller.abort(), 8000)
+        try {
+          blob = await readBounded(await fetch(url, { mode: 'cors', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal }))
+        } catch {} finally { clearTimeout(timer); controllers.delete(controller) }
+      }
     } finally {
       networkActive--
+      if (native && priority === 0) nativePrewarmActive = false
+      if (native && priority === 2) nativeHighPriorityActive--
       scheduleCoverRequests()
     }
-    if (!blob || generation !== epoch) return undefined
+    if (generation !== epoch) return native ? null : undefined
+    if (!blob) return undefined
     const image = blob
     if (!cache) return image
     void serialize(async () => {
@@ -183,13 +211,13 @@ async function loadBlob(url: string, epoch: number): Promise<Blob | undefined> {
       }
       await cache.put(url, new Response(image, { headers: { 'content-type': image.type, 'content-length': String(image.size) } }))
     }).catch(() => undefined)
-    return generation === epoch ? image : undefined
+    return image
   } catch { return undefined }
 }
 
-export interface CoverSource { src: string; cached: boolean; release: () => void }
+export interface CoverSource { src: string; cached: boolean; deferred?: boolean; release: () => void }
 
-function ensureBlob(url: string, priority: CoverPriority = 0): Promise<Blob | undefined> {
+function ensureBlob(url: string, priority: CoverPriority = 0): Promise<CoverBlob> {
   let job = pending.get(url)
   if (priority > (pendingPriorities.get(url) ?? -1)) {
     pendingPriorities.set(url, priority)
@@ -198,7 +226,10 @@ function ensureBlob(url: string, priority: CoverPriority = 0): Promise<Blob | un
   if (!job) {
     job = loadBlob(url, generation)
     pending.set(url, job)
-    void job.finally(async () => { await writes; if (pending.get(url) === job) { pending.delete(url); pendingPriorities.delete(url) } })
+    void job.then(async blob => {
+      if (blob) await writes
+      if (pending.get(url) === job) { pending.delete(url); pendingPriorities.delete(url) }
+    })
   }
   return job
 }
@@ -240,7 +271,7 @@ export async function getCoverSource(value: string, highPriority = false): Promi
   const url = cacheableCoverUrl(value)
   const blob = url && (storageAvailable() || nativeBridge()) ? await ensureBlob(url, highPriority ? 2 : 1) : undefined
   // 原生下载可能被图片站拒绝；保留经过 HTTPS 校验的图片地址，让 WebView 再试一次。
-  return coverSource(value, blob)
+  return blob === null ? { ...coverSource(''), deferred: true } : coverSource(value, blob)
 }
 
 export async function getCoverCacheStats(): Promise<{
@@ -274,6 +305,7 @@ export async function clearCoverCache(): Promise<boolean> {
   generation++
   void nativeBridge()?.nativePromise?.('SanyeCover', 'cancelAll', {}).catch(() => undefined)
   for (const controller of controllers) controller.abort()
+  for (const waiter of networkWaiters.splice(0)) waiter.resume()
   pending.clear()
   pendingPriorities.clear()
   if (!storageAvailable()) return false

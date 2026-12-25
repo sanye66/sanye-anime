@@ -20,7 +20,7 @@ import okhttp3.Response;
 final class CoverFetchPolicy {
     static final int MAX_BYTES = 2 * 1024 * 1024;
     static final int MAX_REDIRECTS = 3;
-    private static final ExecutorService DNS = new ThreadPoolExecutor(0, 2, 30, TimeUnit.SECONDS,
+    private static final ExecutorService DNS = new ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS,
             new SynchronousQueue<>(), runnable -> {
                 Thread thread = new Thread(runnable, "sanye-cover-dns");
                 thread.setDaemon(true);
@@ -45,7 +45,7 @@ final class CoverFetchPolicy {
 
     static OkHttpClient client(SubscriptionFetchPolicy.Resolver resolver) {
         return new OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
-                .callTimeout(8, TimeUnit.SECONDS).connectTimeout(5, TimeUnit.SECONDS).readTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(5, TimeUnit.SECONDS).connectTimeout(3, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS)
                 .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
                 .dns(host -> {
                     Future<InetAddress[]> lookup = null;

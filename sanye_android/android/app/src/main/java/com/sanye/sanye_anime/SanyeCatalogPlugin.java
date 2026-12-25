@@ -68,7 +68,7 @@ public class SanyeCatalogPlugin extends Plugin {
             result.put("busyTimeoutMs", pragmaLong(db, "PRAGMA busy_timeout"));
             JSArray plans = new JSArray();
             plans.put(queryPlan(db, "SELECT id FROM saved_media ORDER BY updated_at DESC, id DESC"));
-            plans.put(queryPlan(db, "SELECT id FROM watch_history ORDER BY updated_at DESC, media_url ASC, episode_id ASC, line_id ASC"));
+            plans.put(queryPlan(db, "SELECT media_url FROM watch_history ORDER BY updated_at DESC, media_url ASC, episode_id ASC, line_id ASC"));
             plans.put(queryPlan(db, "SELECT id FROM saved_media WHERE title = 'probe'"));
             result.put("queryPlans", plans);
             JSObject files = new JSObject();
@@ -897,14 +897,13 @@ public class SanyeCatalogPlugin extends Plugin {
 
         CatalogDatabase(android.content.Context context) {
             super(context, "sanye_catalog.db", null, DATABASE_VERSION);
+            setWriteAheadLoggingEnabled(true);
         }
 
         @Override
         public void onConfigure(SQLiteDatabase db) {
             super.onConfigure(db);
             db.setForeignKeyConstraintsEnabled(true);
-            db.execSQL("PRAGMA busy_timeout=5000");
-            if (!db.enableWriteAheadLogging()) Log.w(TAG, "本地片库未启用 WAL，继续使用默认日志模式");
         }
 
         @Override

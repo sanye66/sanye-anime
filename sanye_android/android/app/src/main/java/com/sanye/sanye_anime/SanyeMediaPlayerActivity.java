@@ -850,12 +850,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             @Override public void onEvents(@NonNull Player changed, @NonNull Player.Events events) {
                 if (!valid()) return;
                 video.setKeepScreenOn(current.isPlaying());
-                String message = !error.isEmpty() ? error : current.getPlaybackState() == Player.STATE_BUFFERING ? "正在缓冲…" : "";
-                if (!android.text.TextUtils.equals(status.getText(), message)) {
-                    status.setText(message);
-                }
-                updateStatusVisibility();
-                if (current.getPlaybackState() != Player.STATE_ENDED && checkBudget()) return;
+                if (checkBudget()) return;
                 emit(null, null, false);
                 if (current.getPlaybackState() == Player.STATE_ENDED) showEnded();
                 if (!current.getPlayWhenReady()) cancelAutoNext();
@@ -881,9 +876,8 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
                             + "降到" + Media3EnhancementPolicy.label(next));
                     return;
                 }
-                error = "播放失败（" + failure.getErrorCodeName() + "），请在工具中重试或换线";
+                error = "播放失败（" + failure.getErrorCodeName() + "）";
                 errorCode = failure.getErrorCodeName();
-                status.setText(error);
                 close("error", null);
             }
             @Override public void onPositionDiscontinuity(@NonNull Player.PositionInfo before, @NonNull Player.PositionInfo after, int reason) {
@@ -1057,7 +1051,7 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
             emit("transition", action == null && "error".equals(reason) ? "switch" : action, false);
             video.setUseController(false);
             video.setKeepScreenOn(false);
-            showTransition("正在切换，请稍候…", true);
+            showTransition("error".equals(reason) && !error.isEmpty() ? error : "正在切换，请稍候…", true);
             main.postDelayed(handoffTimeout, Media3Tuning.HANDOFF_TIMEOUT_MS);
             return;
         }
@@ -1156,6 +1150,10 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         bufferingSuggestion.reset();
         seekRetryVisible = false;
         if (switchLineButton != null) switchLineButton.setVisibility(View.GONE);
+        if (status != null) {
+            status.setText("");
+            updateStatusVisibility();
+        }
     }
 
     private void retryMedia(boolean seeking) {
@@ -1182,13 +1180,17 @@ public final class SanyeMediaPlayerActivity extends AppCompatActivity {
         if (switchLineButton == null || player == null || request == null) return;
         int state = player.getPlaybackState();
         if (state == Player.STATE_READY || state == Player.STATE_ENDED) seekBufferStartedAt = C.TIME_UNSET;
-        boolean interactive = firstFrame && foreground && hasWindowFocus() && !locked && !userSeeking
+        boolean interactive = foreground && hasWindowFocus() && !locked && !userSeeking
                 && !pictureInPicture && !pictureInPictureRequested && !endedPanel && !closing && !handoff;
         seekRetryVisible = seekBufferStartedAt != C.TIME_UNSET
-                && Media3PlaybackWatchdog.offerSeekRetry(now - seekBufferStartedAt, interactive, state == Player.STATE_BUFFERING);
-        boolean eligible = interactive && seekBufferStartedAt == C.TIME_UNSET
-                && (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
-                && player.getPlayWhenReady() && player.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE;
+                && Media3PlaybackWatchdog.offerSeekRetry(now - seekBufferStartedAt, firstFrame && interactive, state == Player.STATE_BUFFERING);
+        boolean playingRequested = player.getPlayWhenReady() && player.getPlaybackSuppressionReason() == Player.PLAYBACK_SUPPRESSION_REASON_NONE;
+        boolean showBuffering = bufferingSuggestion.showBufferingNotice(now, interactive && playingRequested, state == Player.STATE_BUFFERING);
+        String message = showBuffering && !seekRetryVisible ? (firstFrame ? "正在缓冲…" : "正在连接画面…") : "";
+        if (!android.text.TextUtils.equals(status.getText(), message)) status.setText(message);
+        updateStatusVisibility();
+        boolean eligible = firstFrame && interactive && seekBufferStartedAt == C.TIME_UNSET && playingRequested
+                && (state == Player.STATE_READY || state == Player.STATE_BUFFERING);
         boolean hasAlternateLine = request.getBoolean("hasAlternateLine", false);
         boolean offerSwitch = bufferingSuggestion.observe(now, eligible, state == Player.STATE_BUFFERING) && hasAlternateLine;
         MediaItem media = player.getCurrentMediaItem();

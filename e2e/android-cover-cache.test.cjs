@@ -51,7 +51,9 @@ test('原生首屏只下载一次，切换隔离旧结果并释放对象地址',
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const browser = await chromium.launch({ headless: true })
   const page = await browser.newPage()
-  await page.route('https://covers.sanye-cdn.com/**', route => route.abort())
+  await page.route('https://covers.sanye-cdn.com/**', route => {
+    if (!route.request().url().endsWith('/slow.png')) return route.abort()
+  })
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}`)
     await page.evaluate(async data => {
@@ -71,21 +73,26 @@ test('原生首屏只下载一次，切换隔离旧结果并释放对象地址',
       const { createApp, h, ref } = await import('/vue.js')
       const { default: Cover } = await import('/component.js')
       window.coverValue = ref('https://covers.sanye-cdn.com/old.png')
-      window.app = createApp({ render: () => h(Cover, { src: window.coverValue.value, loading: 'eager', onError: event => { window.errors++; window.errorTarget = event.target?.tagName } }) })
+      window.app = createApp({ render: () => h('div', [
+        h(Cover, { src: window.coverValue.value, loading: 'eager', onError: event => { window.errors++; window.errorTarget = event.target?.tagName } }),
+        h(Cover, { src: 'https://covers.sanye-cdn.com/below.png', class: 'below', width: 90, height: 120, style: 'position:absolute;top:1050px' }),
+      ]) })
       window.app.mount('#app')
     }, png.toString('base64'))
+    const cover = page.locator('img').first()
     await page.waitForFunction(() => !!window.nativeJobs['https://covers.sanye-cdn.com/old.png'] && document.querySelector('img').complete)
-    assert.match(await page.locator('img').getAttribute('src'), /placeholder\.svg$/, '下载期间应先显示随包占位封面')
+    assert.match(await cover.getAttribute('src'), /placeholder\.svg$/, '下载期间应先显示随包占位封面')
+    assert.equal(await page.locator('.below').getAttribute('src'), null)
     await page.evaluate(() => { window.coverValue.value = 'https://covers.sanye-cdn.com/new.png' })
     await page.waitForFunction(() => !!window.nativeJobs['https://covers.sanye-cdn.com/new.png'])
     await page.evaluate(() => window.nativeJobs['https://covers.sanye-cdn.com/new.png']())
     await page.waitForFunction(() => document.querySelector('img').naturalWidth === 1)
-    const current = await page.locator('img').getAttribute('src')
+    const current = await cover.getAttribute('src')
     assert.match(current, /^blob:/)
     assert.equal(await page.evaluate(() => window.browserRequests), 0)
     await page.evaluate(() => window.nativeJobs['https://covers.sanye-cdn.com/old.png']())
     await page.waitForFunction(async () => (await (await import('/cache.js')).getCoverCacheStats()).entries === 2)
-    assert.equal(await page.locator('img').getAttribute('src'), current)
+    assert.equal(await cover.getAttribute('src'), current)
     assert.deepEqual(await page.evaluate(() => [window.nativeRequests, window.errors, window.released]), [2, 0, 1])
     await page.evaluate(() => {
       window.Capacitor.nativePromise = () => Promise.reject(new Error('封面下载失败'))
@@ -93,6 +100,9 @@ test('原生首屏只下载一次，切换隔离旧结果并释放对象地址',
     })
     await page.waitForFunction(() => window.errors === 1)
     assert.deepEqual(await page.evaluate(() => [window.browserRequests, window.errorTarget]), [0, 'IMG'])
+    await page.evaluate(() => { window.coverValue.value = 'https://covers.sanye-cdn.com/slow.png' })
+    await page.waitForFunction(() => document.querySelector('img').src.endsWith('/slow.png'))
+    await page.waitForFunction(() => window.errors === 2 && document.querySelector('img').src.endsWith('/placeholder.svg'), null, { timeout: 4000 })
     assert.equal(await page.evaluate(() => { window.app.unmount(); return window.released }), 2)
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
 })
@@ -167,6 +177,60 @@ test('可见封面先于后台预热下载，已排队的同地址也会提升�
       return requests
     }, png.toString('base64'))
     assert.deepEqual(order.slice(3), ['promoted.png', 'visible.png', 'background.png'])
+  } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
+})
+
+test('原生预热只占一个下载名额，排队超时不会改用 WebView 请求', async () => {
+  const server = createServer((_request, response) => response.end('<!doctype html>'))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage()
+    await page.goto(`http://127.0.0.1:${server.address().port}`)
+    await page.clock.install()
+    await page.evaluate(code => { window.exports = {}; (0, eval)(code); window.coverCache = window.exports }, script)
+    await page.evaluate(() => {
+      const api = window.coverCache
+      const url = name => `https://covers.sanye-cdn.com/${name}.png`
+      window.nativeJobs = []
+      window.Capacitor = { isNativePlatform: () => true, isPluginAvailable: () => true,
+        nativePromise: (_plugin, method, options) => method === 'fetch' ? new Promise(resolve => {
+          window.nativeJobs.push({ name: options.url.split('/').at(-1), resolve })
+        }) : Promise.resolve({}) }
+      api.startCoverCache(url('background-1'))
+      api.startCoverCache(url('background-2'))
+      api.startCoverCache(url('background-3'))
+    })
+    await page.waitForFunction(() => window.nativeJobs.length === 1)
+    await page.evaluate(() => {
+      const api = window.coverCache
+      const url = name => `https://covers.sanye-cdn.com/${name}.png`
+      window.visible = [api.getCoverSource(url('visible-1')), api.getCoverSource(url('detail'), true), api.getCoverSource(url('visible-2'))]
+    })
+    await page.waitForFunction(() => window.nativeJobs.length === 4, null, { timeout: 5_000 })
+    const before = await page.evaluate(() => window.nativeJobs.map(job => job.name))
+    assert.ok(before.includes('detail.png'))
+    assert.ok(before.filter(name => name.startsWith('background')).length <= 1)
+    await page.evaluate(() => {
+      const schedule = window.setTimeout
+      window.setTimeout = (callback, wait, ...args) => {
+        if (wait === 5_000) window.pendingTimer = true
+        return schedule(callback, wait, ...args)
+      }
+      window.expired = window.coverCache.getCoverSource('https://covers.sanye-cdn.com/visible-3.png')
+    })
+    await page.waitForFunction(() => window.pendingTimer)
+    await page.clock.fastForward(5_100)
+    const result = await page.evaluate(async data => {
+      const { src, deferred } = await window.expired
+      window.nativeJobs.forEach(job => job.resolve({ mime: 'image/png', data }))
+      const sources = await Promise.all(window.visible)
+      sources.forEach(source => source.release())
+      return { src, deferred, requested: window.nativeJobs.map(job => job.name) }
+    }, png.toString('base64'))
+    assert.equal(result.src, '')
+    assert.equal(result.deferred, true)
+    assert.deepEqual(result.requested, before)
   } finally { await browser.close(); await new Promise(resolve => server.close(resolve)) }
 })
 

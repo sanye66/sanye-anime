@@ -196,8 +196,10 @@ test('安卓首帧持续等待时可提前尝试备用线路', { timeout: 20000 
     await openPlayer(page, app.origin)
     const changeSource = page.locator('.android-player-stage').getByRole('button', { name: '尝试备用线路' })
     assert.equal(await changeSource.count(), 0)
+    await page.locator('video').evaluate(element => element.dispatchEvent(new Event('playing')))
     await page.clock.fastForward(3500)
     await changeSource.waitFor({ timeout: 3000 })
+    assert.equal(await page.locator('.android-player-loading').count(), 0, '慢起播提示与连接占位不应重复显示')
     const box = await changeSource.boundingBox()
     assert.ok(box.width >= 44 && box.height >= 44)
     await mkdir(playerPolishOutput, { recursive: true })
@@ -205,6 +207,10 @@ test('安卓首帧持续等待时可提前尝试备用线路', { timeout: 20000 
     await changeSource.tap()
     await page.waitForFunction(url => document.querySelector('video')?.getAttribute('src') === url, alternate, { timeout: 4000 })
     assert.equal(await changeSource.count(), 0)
+    await page.getByText('正在切换线路…', { exact: true }).waitFor()
+    assert.equal(await page.locator('.android-player-loading').count(), 0, '换线期间只显示一条状态')
+    await page.locator('video').evaluate(element => element.dispatchEvent(new Event('loadeddata')))
+    assert.equal(await page.getByText('正在切换线路…', { exact: true }).count(), 0)
   } finally {
     await browser.close()
     await app.close()
@@ -243,73 +249,55 @@ test('放大后错误提示渲染在舞台内，且保留可点的重试入口',
   }
 })
 
-test('首帧之后的卡顿给出舞台内提示，恢复播放后自动消失', async () => {
+test('安卓播放只提示持续停滞，恢复或暂停后立即清除', async () => {
   const app = await serveApp()
   const browser = await chromium.launch({ headless: true })
   try {
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, colorScheme: 'dark' })
     await installBridge(page)
+    await page.clock.install()
     await openPlayer(page, app.origin)
     const alert = page.locator('.android-player-alert')
-    await page.evaluate(() => {
-      const startTimer = window.setTimeout.bind(window)
-      const stopTimer = window.clearTimeout.bind(window)
-      window.__stallTimerCanceled = false
-      window.setTimeout = (callback, delay, ...args) => {
-        if (delay === 12_000) { window.__stallTimer = callback; return 987654321 }
-        return startTimer(callback, delay, ...args)
-      }
-      window.clearTimeout = (id) => {
-        if (id === 987654321) { window.__stallTimerCanceled = true; return }
-        stopTimer(id)
-      }
-    })
-
-    // 首帧之前不提示（起播等待另有 10s/12s 的既有口径），首帧之后定格必须提示。
-    await page.locator('video').evaluate((element) => element.dispatchEvent(new Event('waiting')))
-    assert.equal(await alert.count(), 0, '首帧之前的 waiting 不该占用舞台内提示')
-    await page.locator('video').evaluate((element) => {
-      Object.defineProperty(element, 'paused', { configurable: true, get: () => false })
+    const video = page.locator('video')
+    await stubTimeline(page, 0)
+    await video.evaluate(element => element.dispatchEvent(new Event('waiting')))
+    assert.equal(await alert.count(), 0, '首帧之前的 waiting 不应显示缓冲提示')
+    await video.evaluate(element => {
+      window.__paused = false
+      Object.defineProperty(element, 'paused', { configurable: true, get: () => window.__paused })
       element.requestVideoFrameCallback = (callback) => { window.__firstFrameCallback = callback }
       element.dispatchEvent(new Event('playing'))
-      element.dispatchEvent(new Event('waiting'))
-    })
-    assert.equal(await alert.count(), 0, 'playing 早于首帧时仍应保留起播等待，不能误判为播放后卡顿')
-    assert.equal(await page.evaluate(() => window.__stallTimer), undefined)
-    await page.locator('video').evaluate((element) => {
       Object.defineProperty(element, 'seeking', { configurable: true, get: () => window.__seeking })
       window.__seeking = true
       element.dispatchEvent(new Event('loadeddata'))
+    })
+    assert.equal(await page.locator('.android-player-loading').count(), 1, 'playing 和定位期间的旧帧不能结束首帧等待')
+    await video.evaluate(element => {
       window.__seeking = false
       window.__firstFrameCallback()
       element.dispatchEvent(new Event('waiting'))
     })
-    await alert.waitFor({ timeout: 4000 })
-    assert.match(await alert.textContent(), /缓冲/, '定位时忽略的 loadeddata 应由首帧回调补上')
-    await page.locator('video').evaluate((element) => { window.__time = 1; element.dispatchEvent(new Event('timeupdate')) })
-    await page.locator('video').evaluate((element) => {
-      window.__time = 10
-      window.__paused = false
-      Object.defineProperty(element, 'currentTime', { configurable: true, get: () => window.__time })
-      Object.defineProperty(element, 'paused', { configurable: true, get: () => window.__paused })
-      element.dispatchEvent(new Event('loadeddata'))
+    await page.clock.fastForward(700)
+    assert.equal(await alert.count(), 0, '短暂缓冲不应闪出提示')
+    await video.evaluate(element => { window.__time = 0.2; element.dispatchEvent(new Event('timeupdate')) })
+    await page.clock.fastForward(900)
+    assert.equal(await alert.count(), 0, '恢复已取消上一次缓冲提示的计时')
+    await video.evaluate(element => element.dispatchEvent(new Event('waiting')))
+    await page.clock.fastForward(700)
+    assert.equal(await alert.textContent(), '正在缓冲…')
+
+    await video.evaluate(element => element.dispatchEvent(new Event('timeupdate')))
+    assert.equal(await alert.textContent(), '正在缓冲…', '时间未前进不能清掉卡顿提示')
+    await video.evaluate(element => { window.__time = 0.4; element.dispatchEvent(new Event('timeupdate')) })
+    assert.equal(await alert.count(), 0, '恢复后立即清除缓冲提示')
+    await video.evaluate(element => {
       window.__paused = true
+      element.dispatchEvent(new Event('pause'))
       element.dispatchEvent(new Event('waiting'))
     })
-    assert.equal(await alert.count(), 0, '暂停时的 waiting 不该触发缓冲提示或换线')
-    assert.equal(await page.evaluate(() => window.__stallTimer), undefined)
-    await page.evaluate(() => { window.__stallTimerCanceled = false })
-    await page.locator('video').evaluate((element) => { window.__paused = false; element.dispatchEvent(new Event('waiting')) })
-    await alert.waitFor({ timeout: 4000 })
-    assert.match(await alert.textContent(), /缓冲/, '首帧之后的卡顿必须给出缓冲提示')
-    assert.equal(await page.evaluate(() => typeof window.__stallTimer), 'function')
-
-    await page.locator('video').evaluate((element) => element.dispatchEvent(new Event('timeupdate')))
-    assert.match(await alert.textContent(), /缓冲/, '时间未前进不能清掉卡顿提示')
-    assert.equal(await page.evaluate(() => window.__stallTimerCanceled), false)
-    await page.locator('video').evaluate((element) => { window.__time = 10.2; element.dispatchEvent(new Event('timeupdate')) })
-    await page.waitForFunction(() => !document.querySelector('.android-player-alert'))
-    assert.equal(await page.evaluate(() => window.__stallTimerCanceled), true)
+    await page.clock.fastForward(12_000)
+    assert.equal(await alert.count(), 0, '暂停时的 waiting 不触发缓冲提示或换线')
+    assert.equal(await page.locator('.android-player-error').count(), 0)
   } finally {
     await browser.close()
     await app.close()
